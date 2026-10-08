@@ -1,0 +1,948 @@
+"""P1 window management: geometry rules, window model, manager, interaction, taskbar (§11 P1 gate).
+
+Two house rules carried over from P0, both learned the hard way:
+* no assertion depends on wall-clock text — the shell here runs with ``show_clock=False``;
+* resizes use ``pilot.resize_terminal`` rather than hand-made Resize messages.
+
+Drag tests aim at the *window layer* rather than the window being dragged: ``Pilot.hover`` positions are
+relative to the target widget, so a widget that moves mid-drag would move its own coordinate frame and
+make the expected delta drift. Layer-relative coordinates stay fixed.
+"""
+
+from __future__ import annotations
+
+import unittest
+from unittest import mock
+
+from textual.geometry import Size
+from textual.screen import ModalScreen
+
+from nhsd.app import NhsdApp
+from nhsd.settings import default_config
+from nhsd.shell.panel import DesktopPanel
+from nhsd.shell.taskbar import Taskbar, WindowButton
+from nhsd.shell.toosmall import TooSmallScreen
+from nhsd.shell.workspace import WorkspaceScreen
+from nhsd.wm import geometry
+from nhsd.wm.record import WindowRecord, WindowState
+from nhsd.wm.window import CloseButton, TitleBar, Window, WindowLayer
+from nhsd.widgets.keyhelp import KEY_HELP, KeyHelpScreen
+from tests.helpers import PlaceholderBody
+
+
+def shell_config():
+    config = default_config()
+    config.shell.show_clock = False
+    return config
+
+
+def make_app() -> NhsdApp:
+    return NhsdApp(shell_config())
+
+
+async def open_window(app, pilot, title="window", **kwargs) -> WindowRecord:
+    record = await app.screen.window_manager.open(PlaceholderBody(title), title=title, **kwargs)
+    await pilot.pause()
+    return record
+
+
+async def drag(app, pilot, target, press_offset, move_to_offset, area=None):
+    """Press on ``target``, move to a layer-relative position, release."""
+    layer = app.screen.query_one(WindowLayer)
+    await pilot.mouse_down(target, offset=press_offset)
+    await pilot.pause()
+    await pilot.hover(layer, offset=move_to_offset)
+    await pilot.pause()
+    await pilot.mouse_up(layer, offset=move_to_offset)
+    await pilot.pause()
+
+
+class GeometryTest(unittest.TestCase):
+    def test_accepted_p1_defaults_are_locked(self):
+        """Confirmed 2026-10-03 (architecture.md §14): default 48x12, minimum 32x8.
+
+        Change these only with a new decision — the values, not the mechanism, are the agreement.
+        """
+        self.assertEqual(geometry.DEFAULT_SIZE, (48, 12))
+        self.assertEqual(geometry.MINIMUM_SIZE, (32, 8))
+        self.assertEqual((geometry.CHROME_COLS, geometry.CHROME_ROWS), (2, 3))
+
+    def test_content_size_accounts_for_chrome(self):
+        self.assertEqual(geometry.content_size(48, 12), (46, 9))
+        self.assertEqual(geometry.content_size(2, 1), (0, 0))
+
+    def test_clamp_size_floors_at_minimum(self):
+        self.assertEqual(geometry.clamp_size(4, 2, 32, 8, 100, 40), (32, 8))
+
+    def test_clamp_size_ceils_at_area(self):
+        self.assertEqual(geometry.clamp_size(500, 500, 32, 8, 100, 40), (100, 40))
+
+    def test_clamp_size_survives_an_area_smaller_than_the_minimum(self):
+        # The too-small screen means this cannot reach the screen, but the maths must not explode.
+        self.assertEqual(geometry.clamp_size(10, 10, 32, 8, 20, 5), (32, 8))
+
+    def test_clamp_position_keeps_the_window_inside(self):
+        self.assertEqual(geometry.clamp_position(500, 500, 48, 12, 100, 40), (52, 28))
+        self.assertEqual(geometry.clamp_position(-10, -10, 48, 12, 100, 40), (0, 0))
+
+    def test_an_oversized_window_pins_to_the_origin(self):
+        self.assertEqual(geometry.clamp_position(30, 30, 120, 50, 100, 40), (0, 0))
+
+    def test_clamp_geometry_sizes_before_positioning(self):
+        x, y, cols, rows = geometry.clamp_geometry(90, 5, 40, 10, 32, 8, 100, 40)
+        self.assertEqual((cols, rows), (40, 10))
+        self.assertEqual((x, y), (60, 5))
+
+    def test_cascade_is_deterministic_and_staggered(self):
+        area = (100, 40)
+        self.assertEqual(geometry.cascade(0, 48, 12, *area), (0, 0))
+        self.assertEqual(geometry.cascade(1, 48, 12, *area), (2, 2))
+        self.assertEqual(geometry.cascade(1, 48, 12, *area), geometry.cascade(1, 48, 12, *area))
+
+    def test_cascade_wraps_so_windows_never_walk_off_the_desktop(self):
+        area = (80, 22)
+        self.assertEqual(
+            geometry.cascade(geometry.CASCADE_WRAP, 48, 12, *area),
+            geometry.cascade(0, 48, 12, *area),
+        )
+        for index in range(20):
+            x, y = geometry.cascade(index, 48, 12, *area)
+            self.assertGreaterEqual(x, 0)
+            self.assertLessEqual(x + 48, 80)
+            self.assertLessEqual(y + 12, 22)
+
+    def test_resize_zone_matches_only_the_corner(self):
+        zone = geometry.in_resize_zone
+        self.assertTrue(zone(47, 11, 48, 12))
+        self.assertTrue(zone(46, 10, 48, 12))
+        self.assertFalse(zone(10, 10, 48, 12))
+        self.assertFalse(zone(47, 2, 48, 12))
+
+    def test_max_size_is_the_area_floored_by_the_minimum(self):
+        self.assertEqual(geometry.max_size(100, 40, 32, 8), (100, 40))
+        # Rows are floored at the minimum (8) but capped at the area (10): 10 is the honest answer.
+        self.assertEqual(geometry.max_size(10, 10, 32, 8), (32, 10))
+
+
+class RecordTest(unittest.TestCase):
+    def test_defaults_use_the_documented_numbers(self):
+        record = WindowRecord(id="win-1", title="t")
+        self.assertEqual(record.geometry, (0, 0, 48, 12))
+        self.assertEqual((record.min_cols, record.min_rows), (32, 8))
+        self.assertEqual(record.state, WindowState.NORMAL)
+        self.assertTrue(record.is_visible)
+
+    def test_minimise_hides_without_losing_geometry(self):
+        record = WindowRecord(id="win-1", title="t", x=5, y=6, cols=40, rows=10)
+        self.assertTrue(record.minimise())
+        self.assertFalse(record.is_visible)
+        self.assertEqual(record.geometry, (5, 6, 40, 10))
+        self.assertFalse(record.minimise())
+
+    def test_restore_from_minimise(self):
+        record = WindowRecord(id="win-1", title="t", x=3, y=4)
+        record.minimise()
+        self.assertTrue(record.restore())
+        self.assertEqual(record.state, WindowState.NORMAL)
+        self.assertEqual((record.x, record.y), (3, 4))
+        self.assertFalse(record.restore())
+
+    def test_maximise_fills_the_area_and_remembers_the_previous_geometry(self):
+        record = WindowRecord(id="win-1", title="t", x=6, y=7, cols=40, rows=10)
+        self.assertTrue(record.maximise(80, 22))
+        self.assertEqual(record.geometry, (0, 0, 80, 22))
+        self.assertEqual(record.state, WindowState.MAXIMISED)
+        self.assertTrue(record.restore())
+        self.assertEqual(record.geometry, (6, 7, 40, 10))
+        self.assertIsNone(record.restore_geometry)
+
+    def test_maximise_from_minimised_becomes_visible(self):
+        record = WindowRecord(id="win-1", title="t")
+        record.minimise()
+        self.assertTrue(record.maximise(100, 30))
+        self.assertTrue(record.is_visible)
+
+    def test_content_size_tracks_the_record(self):
+        self.assertEqual(WindowRecord(id="win-1", title="t", cols=48, rows=12).content_size, (46, 9))
+
+    def test_no_widget_is_assumed(self):
+        self.assertIsNone(WindowRecord(id="win-1", title="t").widget)
+
+
+class ManagerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_open_registers_mounts_and_activates(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            self.assertEqual(manager.area, (100, 28))  # 30 rows minus panel and taskbar
+            self.assertEqual(manager.count, 0)
+            record = await open_window(app, pilot, "first")
+            self.assertEqual(manager.count, 1)
+            self.assertIs(manager.active, record)
+            self.assertIsInstance(record.widget, Window)
+            self.assertEqual(len(app.screen.query(Window)), 1)
+
+    async def test_first_window_fits_the_minimum_supported_desktop(self):
+        app = make_app()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            record = await open_window(app, pilot, "tiny terminal")
+            self.assertEqual(record.state, WindowState.NORMAL)
+            self.assertLessEqual(record.cols, 80)
+            self.assertLessEqual(record.rows, 22)
+            self.assertGreaterEqual(record.content_size[0], 20)
+            self.assertGreaterEqual(record.content_size[1], 3)
+
+    async def test_multiple_windows_cascade_and_coexist(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            first = await open_window(app, pilot, "a")
+            second = await open_window(app, pilot, "b")
+            third = await open_window(app, pilot, "c")
+            manager = app.screen.window_manager
+            self.assertEqual(manager.count, 3)
+            self.assertNotEqual(first.geometry, second.geometry)
+            self.assertNotEqual(second.geometry, third.geometry)
+            self.assertEqual(manager.z_order[-1], third)
+
+    async def test_focus_raises_and_marks_exactly_one_active(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            self.assertEqual([r.id for r in manager.z_order], [a.id, b.id])
+            manager.focus(a)
+            await pilot.pause()
+            self.assertIs(manager.active, a)
+            self.assertEqual([r.id for r in manager.z_order], [b.id, a.id])
+            actives = [r.id for r in manager.records if r.widget and r.widget.has_class("active")]
+            self.assertEqual(actives, [a.id])
+            self.assertIs(app.screen.focused, a.widget)
+
+    async def test_refocusing_the_active_window_keeps_it_on_top(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            manager.focus(a)
+            before = [r.id for r in manager.z_order]
+            self.assertTrue(manager.focus(a))
+            await pilot.pause()
+            self.assertEqual([r.id for r in manager.z_order], before)
+
+    async def test_cascade_restarts_when_the_desktop_empties(self):
+        """§4 (P7 amendment): the cascade staggers successive windows — and "successive" ends
+        with the last close. Measured on a real pty, the monotonically growing counter sent
+        every window opened after the first round down-right of the documented default slot;
+        with the desktop empty, the next window takes the first slot again."""
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a", cols=40, rows=10)
+            self.assertEqual((a.x, a.y), (0, 0))
+            manager.close(a)
+            await pilot.pause()
+            b = await open_window(app, pilot, "b", cols=40, rows=10)
+            self.assertEqual((b.x, b.y), (0, 0), "an empty desktop restarts the cascade")
+            c = await open_window(app, pilot, "c", cols=40, rows=10)
+            self.assertEqual((c.x, c.y), (2, 2), "while a busy one still staggers")
+
+    async def test_cycle_walks_windows_and_wraps(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            c = await open_window(app, pilot, "c")
+            manager.focus(a)
+            self.assertIs(manager.cycle(1), b)
+            self.assertIs(manager.cycle(1), c)
+            self.assertIs(manager.cycle(1), a)
+            self.assertIs(manager.cycle(-1), c)
+
+    async def test_cycle_skips_minimised_windows(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            manager.minimise(b)
+            manager.focus(a)
+            self.assertIs(manager.cycle(1), a)
+            self.assertIs(manager.cycle(-1), a)
+
+    async def test_minimise_hides_without_unmounting(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a")
+            window = record.widget
+            manager.minimise(record)
+            await pilot.pause()
+            self.assertEqual(len(manager.records), 1)
+            self.assertIs(record.widget, window)
+            self.assertTrue(window.has_class("minimised"))
+            self.assertEqual(window.region.width, 0)
+            self.assertIsNone(manager.active)
+
+    async def test_minimising_the_active_window_focuses_another(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            self.assertIs(manager.active, b)
+            manager.minimise(b)
+            await pilot.pause()
+            self.assertIs(manager.active, a)
+            manager.minimise(a)
+            await pilot.pause()
+            self.assertIsNone(manager.active)  # nothing visible left to focus
+            self.assertEqual(manager.count, 2)  # both still mounted, just hidden (§4)
+            manager.focus(b)  # the taskbar path: focusing a minimised window restores it
+            await pilot.pause()
+            self.assertIs(manager.active, b)
+            self.assertEqual(b.state, WindowState.NORMAL)
+
+    async def test_restore_brings_the_window_back(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a")
+            manager.minimise(record)
+            self.assertTrue(manager.restore(record))
+            await pilot.pause()
+            self.assertFalse(record.widget.has_class("minimised"))
+            self.assertGreater(record.widget.region.width, 0)
+
+    async def test_focusing_a_minimised_window_restores_it(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a")
+            manager.minimise(record)
+            manager.focus(record)
+            await pilot.pause()
+            self.assertIs(manager.active, record)
+            self.assertEqual(record.state, WindowState.NORMAL)
+
+    async def test_maximise_and_restore_through_the_manager(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=40, rows=10)
+            original = record.geometry
+            self.assertTrue(manager.maximise(record))
+            await pilot.pause()
+            self.assertEqual(record.geometry, (0, 0, 100, 28))
+            self.assertEqual(record.widget.region.size, Size(100, 28))
+            self.assertTrue(manager.restore(record))
+            await pilot.pause()
+            self.assertEqual(record.geometry, original)
+            self.assertEqual(record.widget.region.size, Size(original[2], original[3]))
+
+    async def test_close_removes_every_trace(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            self.assertIs(manager.active, b)
+            self.assertTrue(manager.close(a))  # close a *background* window
+            await pilot.pause(0.1)
+            self.assertEqual(manager.count, 1)
+            self.assertNotIn(a.id, [r.id for r in manager.z_order])
+            self.assertIs(manager.active, b)  # unaffected by closing another window
+            self.assertEqual(len(app.screen.query(Window)), 1)
+            self.assertEqual(app.query_one(Taskbar).window_count(), 1)
+            self.assertTrue(manager.close(b))  # closing the active one moves focus
+            await pilot.pause(0.1)
+            self.assertIsNone(manager.active)
+            self.assertEqual(app.query_one(Taskbar).window_count(), 0)
+
+    async def test_closing_the_last_window_leaves_an_empty_desktop(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a")
+            self.assertTrue(manager.close(record))
+            await pilot.pause(0.1)
+            self.assertIsNone(manager.active)
+            self.assertEqual(manager.count, 0)
+            self.assertFalse(app.screen.query(Window))
+            self.assertFalse(manager.close(record))
+            self.assertFalse(manager.close_active())
+
+    async def test_closing_an_unknown_record_is_not_a_crash(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            self.assertFalse(manager.close(WindowRecord(id="never-opened", title="t")))
+            self.assertEqual(manager.count, 0)
+
+    async def test_apply_desired_clamps_to_area_and_minimum(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=40, rows=10)
+            clamped = manager.apply_desired(record, 999, 999, 400, 400)
+            await pilot.pause()
+            self.assertEqual(clamped, (0, 0, 100, 28))
+            self.assertEqual(record.geometry, clamped)
+            self.assertEqual(record.widget.region.size, Size(100, 28))
+            small = manager.apply_desired(record, 0, 0, 5, 5)
+            await pilot.pause()
+            self.assertEqual((small[2], small[3]), (record.min_cols, record.min_rows))
+
+    async def test_negative_drag_is_clamped_not_lost(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a")
+            x, y, _, _ = manager.apply_desired(record, -40, -40, record.cols, record.rows)
+            self.assertEqual((x, y), (0, 0))
+
+    async def test_terminal_resize_reclamps_windows(self):
+        app = make_app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=100, rows=20)
+            manager.apply_desired(record, 39, 19, 100, 20)
+            await pilot.pause()
+            self.assertEqual(record.x, 39)  # inside the 140-wide area, so not moved
+            await pilot.resize_terminal(90, 30)
+            await pilot.pause()
+            self.assertEqual(manager.area, (90, 28))
+            self.assertLessEqual(record.x + record.cols, 90)
+            self.assertLessEqual(record.y + record.rows, 28)
+
+    async def test_reclamping_a_still_valid_window_reports_no_change(self):
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            await open_window(app, pilot, "a", cols=40, rows=10)
+            self.assertEqual(manager.clamp_all_to_area(), 0)
+
+    async def test_windows_changed_signal_drives_the_taskbar(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            seen: list = []
+            manager.windows_changed.subscribe(app.screen, lambda data: seen.append(data))
+            record = await open_window(app, pilot, "a")
+            self.assertTrue(seen)
+            self.assertIs(seen[-1], manager)
+            seen.clear()
+            manager.minimise(record)
+            # Signal subscribers are invoked through node.call_next, so delivery is a turn later —
+            # worth pinning, because P2 services will rely on the same mechanism.
+            self.assertEqual(seen, [])
+            await pilot.pause()
+            self.assertEqual(len(seen), 1)
+            manager.windows_changed.unsubscribe(app.screen)
+
+    async def test_taskbar_renders_the_same_state_as_the_model(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "alpha")
+            b = await open_window(app, pilot, "beta")
+            manager.focus(a)
+            await pilot.pause()
+            buttons = {button.record_id: button.label for button in app.query(WindowButton)}
+            self.assertEqual(buttons[a.id][0], "●")
+            self.assertEqual(buttons[b.id][0], "○")
+            self.assertIs(manager.active, a)
+
+    async def test_record_geometry_equals_the_widget_region(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=50, rows=14)
+            layer = app.screen.query_one(WindowLayer)
+            self.assertEqual(record.widget.region.width, 50)
+            self.assertEqual(record.widget.region.height, 14)
+            self.assertEqual(
+                (record.widget.region.x - layer.region.x, record.widget.region.y - layer.region.y),
+                (record.x, record.y),
+            )
+
+
+class InteractionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_click_anywhere_in_a_window_activates_it(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            self.assertIs(manager.active, b)
+            # (1, 6) is inside a but outside b: b was cascaded to (2, 2), so any point further right
+            # or lower belongs to b's z-layer and the compositor would rightly hand the click to it.
+            await pilot.click(a.widget, offset=(1, 6))
+            await pilot.pause()
+            self.assertIs(manager.active, a)
+
+    async def test_dragging_the_title_bar_moves_the_window(self):
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=40, rows=10)
+            start = record.geometry
+            layer = app.screen.query_one(WindowLayer)
+            title_bar = record.widget.query_one(TitleBar)
+            grab = (title_bar.region.x - layer.region.x + 3, title_bar.region.y - layer.region.y)
+            await drag(app, pilot, title_bar, (3, 0), (grab[0] + 17, grab[1]))
+            self.assertEqual((record.x, record.y), (start[0] + 17, start[1]))
+            self.assertEqual((record.cols, record.rows), (start[2], start[3]))
+
+    async def test_dragging_past_the_edge_is_clamped(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=40, rows=10)
+            title_bar = record.widget.query_one(TitleBar)
+            # Stay inside the layer: Pilot rejects a hover point outside the target widget, so the
+            # overshoot comes from the delta, not from an impossible coordinate.
+            await drag(app, pilot, title_bar, (3, 0), (99, 27))
+            self.assertLessEqual(record.x + record.cols, 100)
+            self.assertLessEqual(record.y + record.rows, 28)
+            self.assertGreaterEqual(record.y, 0)
+
+    async def test_dragging_the_corner_resizes(self):
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=40, rows=10)
+            start = record.geometry
+            layer = app.screen.query_one(WindowLayer)
+            grip = (start[0] + start[2] - 1, start[1] + start[3] - 1)
+            await drag(app, pilot, record.widget, grip, (grip[0] + 12, grip[1] + 6))
+            self.assertEqual((record.cols, record.rows), (52, 16))
+            self.assertEqual((record.x, record.y), (start[0], start[1]))
+
+    async def test_resize_cannot_go_below_the_minimum(self):
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=40, rows=10)
+            grip = (record.x + record.cols - 1, record.y + record.rows - 1)
+            await drag(app, pilot, record.widget, grip, (0, 0))
+            self.assertEqual((record.cols, record.rows), (record.min_cols, record.min_rows))
+
+    async def test_release_ends_the_drag(self):
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a")
+            layer = app.screen.query_one(WindowLayer)
+            title_bar = record.widget.query_one(TitleBar)
+            grab = (title_bar.region.x - layer.region.x + 3, title_bar.region.y - layer.region.y)
+            await drag(app, pilot, title_bar, (3, 0), (grab[0] + 8, grab[1]))
+            frozen = record.geometry
+            self.assertGreater(record.widget.move_events, 0)
+            await pilot.hover(layer, offset=(grab[0] + 40, grab[1] + 20))
+            await pilot.pause()
+            self.assertEqual(record.geometry, frozen)
+
+    async def test_terminal_shaped_events_drive_move_close_and_focus(self):
+        """Regression: real `MouseDown` events arrive with `event.widget is None`.
+
+        `Pilot.mouse_down` always fills `widget` in, so a widget-identity hit test passes the suite and
+        does nothing for a user. These events are built the way the terminal sends them — coordinates
+        only, `widget=None` — and the assertions check observable behaviour through the real message
+        plumbing rather than stubbing `post_message`.
+        """
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=40, rows=10)
+            window = record.widget
+            region = window.region
+
+            def event(screen_x: int, screen_y: int):
+                stub = mock.Mock(spec=["screen_x", "screen_y", "widget", "button"])
+                stub.screen_x, stub.screen_y, stub.widget, stub.button = screen_x, screen_y, None, 1
+                return stub
+
+            # 1. title-bar press + move, with widget=None, must actually move the window
+            start = record.geometry
+            window.on_mouse_down(event(region.x + 3, region.y + 1))
+            await pilot.pause()
+            window.on_mouse_move(event(region.x + 15, region.y + 3))
+            await pilot.pause()
+            self.assertEqual(record.geometry, (start[0] + 12, start[1] + 2, 40, 10))
+            window.on_mouse_up(event(region.x + 15, region.y + 3))
+            await pilot.pause()
+
+            # 2. after release, further motion must not keep dragging
+            settled = record.geometry
+            window.on_mouse_move(event(region.x + 60, region.y + 20))
+            await pilot.pause()
+            self.assertEqual(record.geometry, settled)
+
+            # 3. a press in the body must focus without arming a drag
+            body = event(region.x + 5, region.y + 6)
+            window.on_mouse_down(body)
+            await pilot.pause()
+            self.assertIsNone(window._drag)
+            self.assertIs(manager.active, record)
+
+            # 4. a press on the close cell, again with widget=None, must close the window
+            close_region = window.query_one(CloseButton).region
+            window.on_mouse_down(event(close_region.x + 1, close_region.y))
+            await pilot.pause(0.1)
+            self.assertEqual(manager.count, 0)
+
+    async def test_clicking_the_body_does_not_move_the_window(self):
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=40, rows=10)
+            start = record.geometry
+            layer = app.screen.query_one(WindowLayer)
+            body = record.widget.query_one(".window-content")
+            await pilot.mouse_down(body, offset=(5, 2))
+            await pilot.pause()
+            await pilot.hover(layer, offset=(start[0] + 30, start[1] + 20))
+            await pilot.pause()
+            await pilot.mouse_up(layer, offset=(start[0] + 30, start[1] + 20))
+            await pilot.pause()
+            self.assertEqual(record.geometry, start)
+
+    async def test_close_button_removes_the_window(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a")
+            await pilot.click(record.widget.query_one(CloseButton))
+            await pilot.pause(0.1)
+            self.assertEqual(manager.count, 0)
+            self.assertFalse(app.screen.query(Window))
+            self.assertEqual(app.query_one(Taskbar).window_count(), 0)
+
+    async def test_taskbar_button_focuses_and_restores(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "alpha")
+            b = await open_window(app, pilot, "beta")
+            manager.minimise(a)
+            await pilot.pause()
+            self.assertIs(manager.active, b)
+            button = [item for item in app.query(WindowButton) if item.record_id == a.id][0]
+            await pilot.click(button)
+            await pilot.pause()
+            self.assertIs(manager.active, a)
+            self.assertEqual(a.state, WindowState.NORMAL)
+
+    async def test_active_marker_follows_focus(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            self.assertEqual(a.widget.title_marker(), "○")
+            self.assertEqual(b.widget.title_marker(), "●")
+            manager.focus(a)
+            await pilot.pause()
+            self.assertEqual(a.widget.title_marker(), "●")
+            self.assertEqual(b.widget.title_marker(), "○")
+            self.assertTrue(a.widget.has_class("active"))
+            self.assertFalse(b.widget.has_class("active"))
+
+
+class KeyboardTest(unittest.IsolatedAsyncioTestCase):
+    async def test_tab_cycles_windows(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            manager.focus(a)
+            await pilot.press("tab")
+            await pilot.pause()
+            self.assertIs(manager.active, b)
+            await pilot.press("shift+tab")
+            await pilot.pause()
+            self.assertIs(manager.active, a)
+
+    async def test_ctrl_w_closes_the_active_window(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            await open_window(app, pilot, "a")
+            await pilot.press("ctrl+w")
+            await pilot.pause(0.1)
+            self.assertEqual(manager.count, 0)
+
+    async def test_ctrl_n_minimises_the_active_window(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a")
+            await pilot.press("ctrl+n")
+            await pilot.pause()
+            self.assertEqual(record.state, WindowState.MINIMISED)
+
+    async def test_window_keys_are_harmless_with_an_empty_desktop(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            for key in ("tab", "ctrl+w", "ctrl+n"):
+                await pilot.press(key)
+            await pilot.pause()
+            self.assertTrue(app.is_running)
+            self.assertEqual(app.screen.window_manager.count, 0)
+
+    async def test_ctrl_o_is_gone_with_the_p1_scaffolding(self):
+        """P2 replaced the demo window with real apps; the key must do nothing, not open a window."""
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("ctrl+o")
+            await pilot.pause()
+            self.assertEqual(app.screen.window_manager.count, 0)
+
+    async def test_q_still_quits_with_windows_open(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await open_window(app, pilot, "a")
+            await pilot.press("q")
+            await pilot.pause()
+            self.assertFalse(app.is_running)
+
+
+class KeyHelpTest(unittest.IsolatedAsyncioTestCase):
+    async def test_help_opens_as_a_modal_and_closes_on_escape(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            record = await open_window(app, pilot, "a")
+            await pilot.press("?")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, KeyHelpScreen)
+            self.assertIsInstance(app.screen, ModalScreen)
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, WorkspaceScreen)
+            # §4: focus must survive a modal pop.
+            self.assertIs(app.screen.focused, record.widget)
+
+    async def test_help_does_not_stack(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await pilot.press("?")
+            await pilot.pause()
+            stack_depth = len(app.screen_stack)
+            await pilot.press("?")
+            await pilot.pause()
+            self.assertEqual(len(app.screen_stack), stack_depth)
+
+    def test_every_documented_key_is_actually_bound(self):
+        """The help table cannot drift from the real bindings (§4)."""
+        bound = {
+            binding.key
+            for screen in (NhsdApp, WorkspaceScreen, KeyHelpScreen)
+            for binding in screen.BINDINGS
+        }
+        # `ctrl+p` is not a class binding: textual adds it to the *instance* when the command palette
+        # is enabled, which is exactly what P3 turns on (§11). A check on class vars alone would
+        # report the palette key as documented-but-unbound.
+        bound |= {binding.key for _key, binding in NhsdApp()._bindings}
+        unbound = {
+            key
+            for key, _ in KEY_HELP
+            if not key.startswith(("drag", "click")) and key not in bound
+        }
+        self.assertEqual(unbound, set())
+
+
+class TerminalSizeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_three_windows_are_usable_at_the_minimum_supported_size(self):
+        app = make_app()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            records = [await open_window(app, pilot, f"w{n}") for n in range(3)]
+            self.assertEqual(manager.area, (80, 22))
+            for record in records:
+                self.assertGreaterEqual(record.content_size[0], 10)
+                self.assertGreaterEqual(record.content_size[1], 3)
+                self.assertLessEqual(record.x + record.cols, 80)
+                self.assertLessEqual(record.y + record.rows, 22)
+            self.assertTrue(app.query("#window-layer"))
+            self.assertTrue(app.query(DesktopPanel))
+
+    async def test_too_small_takes_precedence_and_preserves_the_windows(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a")
+            await pilot.resize_terminal(70, 20)
+            await pilot.pause()
+            self.assertIsInstance(app.screen, TooSmallScreen)
+            self.assertEqual(manager.count, 1)
+            self.assertIs(manager.active, record)
+            await pilot.resize_terminal(100, 30)
+            await pilot.pause()
+            self.assertIsInstance(app.screen, WorkspaceScreen)
+            self.assertEqual(app.screen.window_manager.count, 1)
+            self.assertIs(app.screen.focused, record.widget)
+
+    async def test_shrinking_below_the_windows_clamps_instead_of_orphaning(self):
+        app = make_app()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "a", cols=120, rows=30)
+            manager.apply_desired(record, 15, 9, 120, 30)
+            await pilot.resize_terminal(100, 26)
+            await pilot.pause()
+            self.assertLessEqual(record.cols, 100)
+            self.assertLessEqual(record.rows, 24)
+            self.assertLessEqual(record.x + record.cols, 100)
+            self.assertGreaterEqual(record.y, 0)
+
+    async def test_desktop_area_is_rows_minus_the_two_strips(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertEqual(app.screen.window_manager.area, (100, 28))
+            await pilot.resize_terminal(110, 35)
+            await pilot.pause()
+            self.assertEqual(app.screen.window_manager.area, (110, 33))
+
+
+class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
+    async def test_no_windows_means_no_buttons(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertEqual(app.query_one(Taskbar).window_count(), 0)
+
+    async def test_one_button_per_window(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await open_window(app, pilot, "alpha")
+            await open_window(app, pilot, "beta")
+            await pilot.pause()
+            labels = [button.label for button in app.query(WindowButton)]
+            self.assertEqual(len(labels), 2)
+            self.assertTrue(any("alpha" in label for label in labels))
+            self.assertTrue(any("beta" in label for label in labels))
+
+    async def test_active_and_inactive_markers_are_both_present(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            labels = [button.label for button in app.query(WindowButton)]
+            self.assertTrue(any(label.startswith("●") for label in labels), labels)
+            self.assertTrue(any(label.startswith("○") for label in labels), labels)
+            manager.focus(a)
+            await pilot.pause()
+            manager.focus(b)
+            await pilot.pause()
+            self.assertEqual(len(list(app.query(WindowButton))), 2)  # never duplicated
+
+    async def test_minimised_marker(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_window(app, pilot, "solo")
+            manager.minimise(record)
+            await pilot.pause()
+            labels = [button.label for button in app.query(WindowButton)]
+            self.assertTrue(any(label.startswith("-") for label in labels), labels)
+
+    async def test_closed_window_leaves_no_stale_button(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "alpha")
+            await open_window(app, pilot, "beta")
+            manager.close(a)
+            await pilot.pause(0.1)
+            taskbar = app.query_one(Taskbar)
+            self.assertEqual(taskbar.window_count(), 1)
+            labels = [button.label for button in app.query(WindowButton)]
+            self.assertEqual(len(labels), 1)
+            self.assertIn("beta", labels[0])
+
+    async def test_clicking_the_active_window_button_does_nothing(self):
+        """Confirmed 2026-10-03: taskbar clicks focus/restore, they do not toggle minimise."""
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "alpha")
+            b = await open_window(app, pilot, "beta")
+            manager.focus(b)
+            await pilot.pause()
+            before = [r.id for r in manager.z_order]
+            button = [item for item in app.query(WindowButton) if item.record_id == b.id][0]
+            await pilot.click(button)
+            await pilot.pause()
+            self.assertIs(manager.active, b)
+            self.assertEqual(b.state, WindowState.NORMAL)
+            self.assertEqual([r.id for r in manager.z_order], before)
+            self.assertEqual(app.query_one(Taskbar).window_count(), 2)
+
+    def test_taskbar_keeps_its_p0_hint_surface(self):
+        taskbar = Taskbar()
+        taskbar.set_context(source=None, debug=False)
+        self.assertIn("defaults only", taskbar.build_text())
+        taskbar.set_context(source="/tmp/x.json", debug=True)
+        text = taskbar.build_text()
+        self.assertIn("/tmp/x.json", text)
+        self.assertIn("debug", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

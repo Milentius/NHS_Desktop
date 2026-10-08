@@ -1,0 +1,155 @@
+"""The application shell (§1). Kept small on purpose — anything desktop-specific lives in shell/services/."""
+
+from __future__ import annotations
+
+import asyncio
+import signal
+from typing import Optional
+
+from textual.app import App
+from textual.binding import Binding
+from textual.geometry import Size
+from textual.screen import Screen
+
+from nhsd.apps.registry import AppCommandProvider
+from nhsd.settings import Config, default_config
+from nhsd.shell.toosmall import TooSmallScreen
+from nhsd.shell.workspace import WorkspaceScreen
+
+
+class NhsdApp(App[None]):
+    """nhsd's one and only Textual application."""
+
+    TITLE = "nhsd"
+    SUB_TITLE = "P8 desktop"
+
+    ENABLE_COMMAND_PALETTE = True  # P3: the palette is the launcher (§11)
+    COMMANDS = {AppCommandProvider}  # one provider, so keys and palette read the same list (§3)
+
+    # §11 P8: the one restart flag. `main()` re-execs nhsd after a run that ends with this set
+    # True; every other exit route leaves it False, so restart is the same single shutdown
+    # path with a remembered answer at the process boundary — never a second exit mechanism.
+    restart_requested: bool = False
+
+    CSS = """
+    Screen {
+        background: $surface;
+    }
+    """
+
+    BINDINGS = [
+        Binding("q", "quit_desktop", "Quit nhsd", priority=True),
+    ]
+
+    def __init__(
+        self,
+        config: Optional[Config] = None,
+        *,
+        debug: bool = False,
+        config_source: str = "",
+        config_warnings: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__()
+        self.config = config if config is not None else default_config()
+        self.debug_mode = debug
+        self.config_source = config_source
+        self.config_warnings = tuple(config_warnings)
+        # §6/§11 P7: services `main()` hands down; absent (tests) means *no session at all*.
+        self.config_service = None
+        self.session_service = None
+        # None until the first evaluation: only a threshold crossing may push or pop (§7).
+        self._too_small: Optional[bool] = None
+        self.size_actions: list[str] = []
+        self._signal_handlers: list[int] = []
+
+    def get_default_screen(self) -> Screen:
+        """Without screen switching: `switch_screen` is unsafe before the stack settles in
+        8.2.8, so the too-small state pushes on top of what this returns."""
+        return WorkspaceScreen(
+            self.config,
+            debug=self.debug_mode,
+            config_source=self.config_source,
+            config_service=self.config_service,
+            session_service=self.session_service,
+        )
+
+    def on_mount(self) -> None:
+        self._evaluate_size(self.size)
+        self._install_signal_handlers()
+        for warning in self.config_warnings:
+            # markup=False: a path may contain "[", and warning text is data, not markup (§9).
+            self.notify(warning, title="Configuration", severity="warning", markup=False)
+
+    def _install_signal_handlers(self) -> None:
+        """§7: without these the pty came back raw (measured P1); removed on unmount."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # pragma: no cover - no loop, nothing to attach to
+            return
+        for signal_name in ("SIGHUP", "SIGTERM"):
+            signal_number = getattr(signal, signal_name, None)
+            if signal_number is None:  # pragma: no cover - platform without the signal
+                continue
+            try:
+                # `interactive=False`: a dead SSH link has nobody to answer a veto (§7).
+                loop.add_signal_handler(signal_number, self.action_quit_desktop, False)
+            except (NotImplementedError, RuntimeError, OSError):  # pragma: no cover - not main thread
+                continue
+            self._signal_handlers.append(signal_number)
+
+    def _remove_signal_handlers(self) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        for signal_number in self._signal_handlers:
+            try:
+                loop.remove_signal_handler(signal_number)
+            except (NotImplementedError, RuntimeError, OSError):  # pragma: no cover
+                pass
+        self._signal_handlers.clear()
+
+    def on_unmount(self) -> None:
+        self._remove_signal_handlers()
+
+    def action_quit(self) -> None:
+        """Textual's built-in `ctrl+q` routes through nhsd's one shutdown path, veto included."""
+        self.action_quit_desktop()
+
+    def on_resize(self, event) -> None:
+        self._evaluate_size(event.size)
+
+    def _evaluate_size(self, size: Size) -> str:
+        """Single point where the 80x24 floor is enforced (§7); only a threshold crossing may
+        push or pop, so a twenty-event drag costs nothing (§7 repaint-storm trap)."""
+        terminal = self.config.terminal
+        too_small = size.width < terminal.min_cols or size.height < terminal.min_rows
+        if too_small == self._too_small:
+            return "noop"
+        self._too_small = too_small
+        self.use_command_palette = not too_small  # §4: nothing can open below the floor
+        if too_small:
+            self.size_actions.append("push")
+            self.push_screen(TooSmallScreen(terminal.min_cols, terminal.min_rows, actual=size))
+            return "push"
+        if isinstance(self.screen, TooSmallScreen):
+            self.size_actions.append("pop")
+            self.pop_screen()
+            return "pop"
+        return "noop"
+
+    def action_quit_desktop(self, interactive: bool = True) -> None:
+        """The one shutdown path (§11 P7): `q`/`ctrl+q`/signals end here. 'Logout' means exit
+        nhsd and hand the terminal back (§7) — never tear down the SSH session. The screen gets
+        one veto (dirty changes, §5); the session save lives on the single teardown path every
+        exit reaches, so `App.exit()` here is the whole goodbye."""
+        if interactive:
+            for screen in self.screen_stack:
+                veto = getattr(screen, "quit_veto", None)
+                if callable(veto) and veto():
+                    return  # the dialog owns the decision; it saves, then re-enters exit
+        self.exit()
+
+    @property
+    def is_too_small(self) -> bool:
+        return bool(self._too_small)

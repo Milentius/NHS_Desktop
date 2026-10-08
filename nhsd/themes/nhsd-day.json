@@ -1,0 +1,29 @@
+{
+  "_note": "A light theme that still reads correctly in 8 colours: the ansi map keeps the terminal's own palette and marks panels by weight, not hue (§14: colour is never the only cue).",
+  "name": "nhsd-day",
+  "dark": false,
+  "colors": {
+    "primary": "#0178D4",
+    "secondary": "#004578",
+    "accent": "#A86400",
+    "warning": "#B26A00",
+    "error": "#A32D4B",
+    "success": "#2E7D46",
+    "foreground": "#1A1A1A",
+    "background": "#F2F2F2",
+    "surface": "#E4E4E4",
+    "panel": "#D2D2D2"
+  },
+  "ansi": {
+    "primary": "blue",
+    "secondary": "cyan",
+    "accent": "yellow",
+    "warning": "yellow",
+    "error": "red",
+    "success": "green",
+    "foreground": "default",
+    "background": "default",
+    "surface": "default",
+    "panel": "default"
+  }
+}

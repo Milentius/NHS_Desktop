@@ -1,0 +1,244 @@
+"""Bottom strip (§2: taskbar.py).
+
+P0 showed key hints only. P1 adds one button per managed window: which windows exist, which one is
+active, and a click target to focus or restore it (§4). It is still a single row, still normal flow —
+windows never overlap it (§4). P8 adds one non-window button to the row: `⏻ session`, the taskbar's
+door to the session menu (restart / power, §11 P8) — the doc's "smallest thing that is discoverable".
+"""
+
+from __future__ import annotations
+
+from typing import Iterable, Optional
+
+from rich.markup import escape
+from textual.containers import Horizontal
+from textual.message import Message
+from textual.widgets import Static
+
+from nhsd.util.text import fit
+from nhsd.wm.record import WindowRecord, WindowState
+
+# P3 turned the palette into the launcher (§11), so this names `ctrl+p` rather than the three app keys:
+# one hint that reaches every app, and the direct keys stay documented in the `?` overlay. At the 80x24
+# floor the row also carries the config path, so the hint line has to stay short (§7).
+HINTS = "[b]q[/] quit · [b]?[/] help · [b]ctrl+p[/] apps · [b]ctrl+r[/] run"
+BUTTON_WIDTH = 14
+
+
+class WindowButton(Static):
+    """One window in the taskbar. Marker character carries state so it reads without colour."""
+
+    DEFAULT_CSS = """
+    WindowButton {
+        width: auto;
+        max-width: 14;
+        height: 1;
+        padding: 0 1;
+    }
+    WindowButton:hover {
+        background: $boost;
+    }
+    WindowButton.active {
+        background: $primary;
+        color: $text;
+        text-style: bold;
+    }
+    """
+
+    class Clicked(Message):
+        def __init__(self, record_id: str) -> None:
+            super().__init__()
+            self.record_id = record_id
+
+    def __init__(self, record: WindowRecord) -> None:
+        self.label = self._label_for(record, active=False)
+        super().__init__(self.label)
+        self.record_id = record.id
+
+    def on_mouse_down(self, event) -> None:
+        self.post_message(WindowButton.Clicked(self.record_id))
+
+    # Deliberately not `_render`: Textual's Widget._render() is internal, and shadowing it with a
+    # two-argument helper breaks every layout that touches this widget.
+    @staticmethod
+    def _label_for(record: WindowRecord, active: bool) -> str:
+        if record.state is WindowState.MINIMISED:
+            marker = "-"
+        elif active:
+            marker = "●"
+        else:
+            marker = "○"
+        return f"{marker} {escape(fit(record.title, BUTTON_WIDTH - 2))}"
+
+    def sync(self, record: WindowRecord, active: bool) -> None:
+        self.set_class(active, "active")
+        label = self._label_for(record, active)
+        if label != self.label:  # §8: unchanged text emits no bytes over the wire
+            self.label = label
+            self.update(label)
+
+
+class TaskbarHints(Static):
+    DEFAULT_CSS = """
+    TaskbarHints {
+        width: auto;
+        height: 1;
+    }
+    """
+
+    def __init__(self) -> None:
+        super().__init__(HINTS)
+        self._source = ""
+        self._debug = False
+        # P7: which workspace is on screen. None until the shell says so — a single-workspace
+        # desktop (the WM default, and every pre-P7 test) shows no indicator at all.
+        self._workspace: Optional[tuple[int, int]] = None
+
+    def set_context(self, *, source: str | None, debug: bool) -> None:
+        """Show which config file is in force — the first thing to check when settings look ignored."""
+        self._source = str(source) if source else "defaults only"
+        self._debug = debug
+        self.refresh_text()
+
+    def set_workspace(self, index: int, count: int) -> None:
+        """Name the workspace the buttons belong to (§4: taskbar state follows the active one)."""
+        self._workspace = (index, count) if count > 1 else None
+        self.refresh_text()
+
+    def build_text(self) -> str:
+        marker = " [yellow]debug[/]" if self._debug else ""
+        head = ""
+        if self._workspace is not None:
+            index, count = self._workspace
+            head = f"[b]ws {index + 1}/{count}[/b] · "
+        return f"{head}{HINTS} · cfg:[dim]{escape(self._source)}[/dim]{marker}"
+
+    def refresh_text(self) -> None:
+        self.update(self.build_text())
+
+
+class SessionButton(Static):
+    """§11 P8: the taskbar's door to the session menu (restart / suspend / reboot / power off).
+
+    One small button, because the actions behind it are *chosen in a menu and confirmed naming
+    the machine* — the affordance only has to be discoverable. `ctrl+delete` opens the same menu
+    without the mouse (§7: mouse optional), and `widgets/keyhelp.py` documents both.
+    """
+
+    DEFAULT_CSS = """
+    SessionButton {
+        width: auto;
+        height: 1;
+        padding: 0 1;
+    }
+    SessionButton:hover {
+        background: $boost;
+    }
+    """
+
+    LABEL = "⏻ session"
+
+    class Clicked(Message):
+        """Post up, never act sideways (§1): the screen owns menus, the strip owns clicks."""
+
+    def __init__(self) -> None:
+        super().__init__(self.LABEL)
+
+    def on_mouse_down(self, event) -> None:
+        self.post_message(SessionButton.Clicked())
+
+
+class WindowButtons(Horizontal):
+    DEFAULT_CSS = """
+    WindowButtons {
+        width: 1fr;
+        height: 1;
+        overflow-x: hidden;
+    }
+    WindowButtons > Static {
+        height: 1;
+    }
+    """
+
+
+class Taskbar(Horizontal):
+    """Container so window buttons and hints share one row without overlaying anything."""
+
+    DEFAULT_CSS = """
+    Taskbar {
+        width: 1fr;
+        height: 1;
+        padding: 0 1;
+        background: $panel;
+        color: $foreground;
+    }
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hints = TaskbarHints()
+        self.buttons_area = WindowButtons(id="window-buttons")
+        self._buttons: dict[str, WindowButton] = {}
+        # P7: a sync landing before `#window-buttons` truly exists — mid start-up, or after a
+        # prune, where `mount()` raises on its own `is_attached` check and `is_mounted` is no
+        # help because it stays stale-True (§0) — is remembered here and flushed by `on_mount`.
+        self._pending_sync: tuple[tuple[WindowRecord, ...], str | None] | None = None
+
+    def compose(self):
+        yield self.buttons_area
+        yield SessionButton()
+        yield self.hints
+
+    def on_mount(self) -> None:
+        if self._pending_sync is not None:
+            records, active_id = self._pending_sync
+            self._pending_sync = None
+            self.sync_windows(records, active_id)
+
+    # -- P0-compatible surface -----------------------------------------------------
+
+    def set_context(self, *, source: Optional[str], debug: bool) -> None:
+        self.hints.set_context(source=source, debug=debug)
+
+    def set_workspace(self, index: int, count: int) -> None:
+        """P7: which workspace the buttons below belong to (§4: taskbar follows the active one)."""
+        self.hints.set_workspace(index, count)
+
+    def build_text(self) -> str:
+        """Kept from P0: the hint line, for tests and for a one-call snapshot of the strip."""
+        return self.hints.build_text()
+
+    def refresh_text(self) -> None:
+        self.hints.refresh_text()
+
+    # -- P1 window list ------------------------------------------------------------
+
+    def sync_windows(self, records: Iterable[WindowRecord], active_id: str | None) -> None:
+        """Add, update and remove buttons so the strip can never hold a stale window (§4).
+
+        Order is order-of-opening and deliberately does *not* follow z-order: a taskbar that
+        reshuffles every time focus moves makes click targets move under the cursor.
+        """
+        if not self.buttons_area.is_attached:
+            # Called mid-start-up or mid-prune: `is_mounted` is not the guard — it stays stale-True
+            # after a prune (the §0 P7 measurement), while `mount()` itself raises exactly when not
+            # *attached*. So ask the question the mount will ask, keep the newest view, and flush
+            # it when `on_mount` lands (§8's one-sync-per-change makes last-write-wins correct).
+            self._pending_sync = (tuple(records), active_id)
+            return
+        seen: set[str] = set()
+        for record in records:
+            seen.add(record.id)
+            button = self._buttons.get(record.id)
+            if button is None:
+                button = WindowButton(record)
+                self._buttons[record.id] = button
+                self.buttons_area.mount(button)
+            button.sync(record, record.id == active_id)
+        for record_id in list(self._buttons):
+            if record_id not in seen:
+                button = self._buttons.pop(record_id)
+                button.remove()
+
+    def window_count(self) -> int:
+        return len(self._buttons)

@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nhsd"
+dynamic = ["version"]
+description = "Terminal-native desktop environment for a small ARM SBC, driven over SSH."
+readme = "README.md"
+requires-python = ">=3.13"
+# Exactly two runtime dependencies (architecture.md §10). Anything else needs a named milestone and a
+# written justification; `pip` here means inside .venv only (§0) — never --break-system-packages.
+# Pinned to the versions architecture.md §0 was re-verified against, so nobody codes against an
+# unchecked API surface. Exact pinning confirmed by the user on 2026-10-03 (§14 "Confirmed"); loosening
+# is a deliberate later decision, not a drift.
+dependencies = [
+    "textual==8.2.8",
+    "rich==15.0.0",
+]
+
+[project.scripts]
+nhsd = "nhsd.__main__:main"
+# P8 (§7 mitigation 1): the tmux survival wrapper. A second *door*, not a second dependency —
+# stdlib `os.execvp` and the box's own tmux. `tests/test_architecture.py` pins this set exactly.
+nhsd-tmux = "nhsd.tmux_wrapper:main"
+
+# P1 (§11): discovery replaces the hand-maintained package list, which silently omitted every new
+# subpackage (nhsd.wm, nhsd.widgets, and later nhsd.apps). tests/test_architecture.py verifies the
+# pattern covers every package that actually exists on disk.
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["nhsd*"]
+
+# P6: themes are files (§6), so the JSON next to `nhsd/themes/__init__.py` must ship with the package.
+[tool.setuptools.package-data]
+"nhsd.themes" = ["*.json"]
+
+[tool.setuptools.dynamic]
+version = { attr = "nhsd.__version__" }

@@ -1,0 +1,140 @@
+"""Settings schema: defaults, merge, modest validation, override-only diff (§6)."""
+
+from __future__ import annotations
+
+import dataclasses
+import unittest
+
+from nhsd.settings import (
+    Config,
+    default_config,
+    default_map,
+    is_note_key,
+    overrides_of,
+    validate,
+)
+
+
+class DefaultsTest(unittest.TestCase):
+    def test_documented_defaults(self):
+        config = default_config()
+        self.assertEqual((config.terminal.min_cols, config.terminal.min_rows), (80, 24))
+        self.assertEqual(config.shell.clock_seconds, 1.0)
+        self.assertTrue(config.shell.show_clock)
+
+    def test_defaults_are_not_shared_state(self):
+        first = default_config()
+        first.shell.clock_seconds = 9
+        self.assertEqual(default_config().shell.clock_seconds, 1.0)
+
+    def test_default_map_shape_is_shallow(self):
+        # §6: two nesting levels max, and arrays only for enumerations of scalars. The section names
+        # come from the schema rather than a literal list, so P2's service settings do not read as a
+        # violation — the invariant is the *shape*, not the P0 key set.
+        mapped = default_map()
+        self.assertEqual(
+            sorted(mapped), sorted(field.name for field in dataclasses.fields(Config))
+        )
+        for name, section in mapped.items():
+            self.assertIsInstance(section, dict, f"{name} must be a flat section, not a bare value")
+            for key, value in section.items():
+                self.assertNotIsInstance(
+                    value, dict, f"{name}.{key} is a third nesting level (§6 keeps the file legible)"
+                )
+                self.assertNotIsInstance(
+                    value, list, f"{name}.{key} is an array; §6 allows only scalar enumerations"
+                )
+
+
+class MergeTest(unittest.TestCase):
+    def test_partial_override_keeps_other_defaults(self):
+        config, warnings = validate({"terminal": {"min_cols": 120}})
+        self.assertEqual(config.terminal.min_cols, 120)
+        self.assertEqual(config.terminal.min_rows, 24)  # untouched default
+        self.assertEqual(warnings, [])
+
+    def test_section_that_is_not_a_dict_is_flagged(self):
+        config, warnings = validate({"terminal": 5})
+        self.assertEqual(config.terminal.min_cols, 80)
+        self.assertTrue(warnings)
+
+    def test_non_dict_document_degrades_to_defaults(self):
+        config, warnings = validate(["not", "a", "mapping"])
+        self.assertIsInstance(config, Config)
+        self.assertEqual(config.terminal.min_cols, 80)
+        self.assertTrue(any("object" in warning for warning in warnings))
+
+
+class ValidationTest(unittest.TestCase):
+    def test_unknown_key_warns_but_does_not_crash(self):
+        config, warnings = validate({"bogus": True, "terminal": {"nope": 1}})
+        self.assertEqual(config.terminal.min_cols, 80)
+        self.assertEqual(len(warnings), 2)
+        self.assertTrue(any("bogus" in warning for warning in warnings))
+        self.assertTrue(any("terminal.nope" in warning for warning in warnings))
+
+    def test_note_keys_are_silently_ignored(self):
+        config, warnings = validate({"_note": "battery saver off", "terminal": {"_why": "x"}})
+        self.assertEqual(config.terminal.min_cols, 80)
+        self.assertEqual(warnings, [])
+
+    def test_is_note_key(self):
+        self.assertTrue(is_note_key("_note"))
+        self.assertFalse(is_note_key("note"))
+
+    def test_wrong_type_keeps_default_and_warns(self):
+        config, warnings = validate({"terminal": {"min_cols": "wide"}})
+        self.assertEqual(config.terminal.min_cols, 80)
+        self.assertTrue(any("min_cols" in warning for warning in warnings))
+
+    def test_boolean_is_not_accepted_as_number(self):
+        config, warnings = validate({"terminal": {"min_cols": True}})
+        self.assertEqual(config.terminal.min_cols, 80)
+        self.assertTrue(warnings)
+
+    def test_float_for_int_setting_is_truncated(self):
+        config, warnings = validate({"terminal": {"min_cols": 100.9}})
+        self.assertEqual(config.terminal.min_cols, 100)
+        self.assertEqual(warnings, [])
+
+    def test_clock_seconds_must_be_positive(self):
+        config, warnings = validate({"shell": {"clock_seconds": 0}})
+        self.assertEqual(config.shell.clock_seconds, 1.0)
+        self.assertTrue(any("clock_seconds" in warning for warning in warnings))
+
+    def test_floor_cannot_be_lowered_below_supported_minimum(self):
+        config, warnings = validate({"terminal": {"min_cols": 40, "min_rows": 10}})
+        self.assertEqual((config.terminal.min_cols, config.terminal.min_rows), (80, 24))
+        self.assertTrue(any("80x24" in warning for warning in warnings))
+
+    def test_raising_the_floor_is_allowed(self):
+        config, warnings = validate({"terminal": {"min_cols": 100, "min_rows": 30}})
+        self.assertEqual((config.terminal.min_cols, config.terminal.min_rows), (100, 30))
+        self.assertEqual(warnings, [])
+
+    def test_string_switch_is_flagged_not_coerced(self):
+        config, warnings = validate({"shell": {"show_clock": "yes"}})
+        self.assertTrue(config.shell.show_clock)  # default retained
+        self.assertTrue(any("show_clock" in warning for warning in warnings))
+
+
+class OverridesTest(unittest.TestCase):
+    def test_defaults_produce_no_overrides(self):
+        self.assertEqual(overrides_of(default_config()), {})
+
+    def test_only_changed_keys_are_written(self):
+        config, _ = validate({"terminal": {"min_cols": 100}, "shell": {"show_clock": False}})
+        self.assertEqual(
+            overrides_of(config), {"terminal": {"min_cols": 100}, "shell": {"show_clock": False}}
+        )
+
+    def test_round_trip_through_validate(self):
+        config, _ = validate({"shell": {"clock_seconds": 2.5}})
+        saved = overrides_of(config)
+        restored, warnings = validate(saved)
+        self.assertEqual(restored.shell.clock_seconds, 2.5)
+        self.assertEqual(warnings, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,29 @@
+{
+  "_note": "nhsd's default. The colors map is what 256-colour and truecolour terminals get; the ansi map is the explicit 8-colour downgrade (§6).",
+  "name": "nhsd-night",
+  "dark": true,
+  "colors": {
+    "primary": "#0178D4",
+    "secondary": "#004578",
+    "accent": "#ffa62b",
+    "warning": "#ffa62b",
+    "error": "#ba3c5b",
+    "success": "#4EBF71",
+    "foreground": "#e0e0e0",
+    "background": "#121212",
+    "surface": "#1e1e1e",
+    "panel": "#2a2a2a"
+  },
+  "ansi": {
+    "primary": "blue",
+    "secondary": "cyan",
+    "accent": "yellow",
+    "warning": "yellow",
+    "error": "red",
+    "success": "green",
+    "foreground": "default",
+    "background": "default",
+    "surface": "default",
+    "panel": "default"
+  }
+}

@@ -1,0 +1,325 @@
+"""Configuration schema and default values: the single source of default truth (§6).
+
+Validation is intentionally modest — every key here must already have a consumer. Adding a knob
+without a consumer is the creep §10 warns about.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass, field
+
+
+@dataclass
+class TerminalSettings:
+    """Minimum-size policy (§14 decision 3)."""
+
+    min_cols: int = 80
+    min_rows: int = 24
+
+
+@dataclass
+class ShellSettings:
+    """The P0 shell's visible surface (§8 clock cadence) and §4's workspace count."""
+
+    clock_seconds: float = 1.0
+    show_clock: bool = True
+    show_hostname: bool = True
+    show_terminal_info: bool = True
+    show_metrics: bool = True
+    # §4: N workspaces, default 2, configurable 1–4. The consumer is the window manager's mount
+    # set (`WindowManager.workspaces`), live through `WorkspaceScreen._on_config_changed` (§11 P7).
+    workspaces: int = 2
+
+
+@dataclass
+class SystemSettings:
+    """Cadence for the P2 system service (§8 update-interval table)."""
+
+    sample_seconds: float = 3.0
+    disk_seconds: float = 30.0
+    disk_timeout_seconds: float = 5.0
+    history_samples: int = 60
+
+
+@dataclass
+class LauncherSettings:
+    """Limits for captured subprocess output (§8: cap output volume everywhere)."""
+
+    output_lines: int = 500
+    output_line_bytes: int = 512
+    terminate_grace_seconds: float = 2.0
+
+
+@dataclass
+class FilesSettings:
+    """Bounds for filesystem enumeration (§8: "bounds + depth limits mandatory")."""
+
+    max_entries: int = 2000
+    max_read_bytes: int = 262144
+    # How many entries one worker hop enumerates. The scan is incremental so the UI can paint between
+    # batches (§8: a 100k directory must not be one blocking call).
+    scan_batch: int = 1000
+    # Rows materialised in the table at a time. `max_entries` bounds what is *kept*; this bounds what
+    # is *drawn* — the §11 P4 rule that a directory listing is not a widget list.
+    page_rows: int = 100
+    # §9's mutation boundary: deletes, renames and new folders are only allowed at or below here.
+    # Empty means `$HOME`; a relative value is invalid and ignored (§6's rule for every path setting).
+    root: str = ""
+    # Where the trash lives. Empty means the XDG data dir (§6), i.e. ~/.local/share/nhsd/trash.
+    trash_dir: str = ""
+    # §8: FileMonitor is a poller, watched directories only, 1–2 s.
+    watch_seconds: float = 1.5
+
+
+@dataclass
+class NotifySettings:
+    """§5: the notification history is bounded, never a growing log."""
+
+    history_limit: int = 100
+
+
+@dataclass
+class ThemeSettings:
+    """§6: which theme is selected, and the capability override for lying terminals (§7)."""
+
+    # The id of a theme file (§6 "Themes as files"). A name that does not resolve falls back to the
+    # service's default with a warning — the desktop must never fail to paint over a typo.
+    name: str = "nhsd-night"
+    # "auto" trusts the detection (Rich's `$TERM`/`$COLORTERM` read); anything else forces the
+    # downgrade tier — "standard" pins the 8-colour ANSI presentation even on a truecolour terminal.
+    color_system: str = "auto"
+
+
+#: Accepted values of `theme.color_system`; anything else is warned about and reset (§6).
+COLOR_SYSTEM_CHOICES: tuple[str, ...] = ("auto", "none", "standard", "eight_bit", "truecolor")
+
+
+@dataclass
+class Config:
+    terminal: TerminalSettings = field(default_factory=TerminalSettings)
+    shell: ShellSettings = field(default_factory=ShellSettings)
+    system: SystemSettings = field(default_factory=SystemSettings)
+    launcher: LauncherSettings = field(default_factory=LauncherSettings)
+    files: FilesSettings = field(default_factory=FilesSettings)
+    notify: NotifySettings = field(default_factory=NotifySettings)
+    theme: ThemeSettings = field(default_factory=ThemeSettings)
+
+
+def default_config() -> Config:
+    """Fresh default instance — never a shared mutable."""
+    return Config()
+
+
+# Nested sections the validator knows how to build. A settings block missing from here is reported as
+# "not a section", so the list must grow with `Config`.
+SECTIONS: tuple[type, ...] = (
+    TerminalSettings,
+    ShellSettings,
+    SystemSettings,
+    LauncherSettings,
+    FilesSettings,
+    NotifySettings,
+    ThemeSettings,
+)
+
+
+def default_map() -> dict:
+    """Defaults as a plain dict, which is what the JSON layer merges against."""
+    return dataclasses.asdict(default_config())
+
+
+def is_note_key(key: str) -> bool:
+    """Keys starting with ``_`` are the documented comment slot (§6)."""
+    return key.startswith("_")
+
+
+def _coerce(value: object, kind: type, path: str, warnings: list[str]) -> object:
+    if kind is bool:
+        if isinstance(value, bool):
+            return value
+        warnings.append(f"{path}: expected true/false, got {type(value).__name__}")
+        return None
+    if kind is int:
+        # bool is an int subclass, but "true" is not a number of columns.
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            warnings.append(f"{path}: expected a number, got {value!r}")
+            return None
+        return int(value)
+    if kind is float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            warnings.append(f"{path}: expected a number, got {value!r}")
+            return None
+        return float(value)
+    if kind is str:
+        if isinstance(value, str):
+            return value
+        warnings.append(f"{path}: expected a string, got {value!r}")
+        return None
+    warnings.append(f"{path}: unhandled type {kind}")  # pragma: no cover - schema has no such field
+    return None
+
+
+def _build(cls: type, data: dict, prefix: str, warnings: list[str]):
+    kwargs: dict[str, object] = {}
+    field_types = {f.name: f.type for f in dataclasses.fields(cls)}
+    for key, value in data.items():
+        if is_note_key(key):
+            continue
+        if key not in field_types:
+            warnings.append(f"{prefix}{key}: unknown setting (ignored)")
+            continue
+        expected = field_types[key]
+        if dataclasses.is_dataclass(value) or isinstance(value, dict):
+            nested_cls = _resolve_type(expected)
+            if nested_cls is None:
+                warnings.append(f"{prefix}{key}: not a section (ignored)")
+                continue
+            kwargs[key] = _build(
+                nested_cls, value if isinstance(value, dict) else {}, f"{prefix}{key}.", warnings
+            )
+        else:
+            coerced = _coerce(value, _resolve_scalar(expected), f"{prefix}{key}", warnings)
+            if coerced is not None:
+                kwargs[key] = coerced
+    return cls(**kwargs)
+
+
+def _resolve_type(annotation):
+    """Field annotations are strings under ``from __future__ import annotations``."""
+    name = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
+    for candidate in SECTIONS:
+        if candidate.__name__ == name:
+            return candidate
+    return None
+
+
+def _resolve_scalar(annotation) -> type:
+    name = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
+    return {"int": int, "float": float, "bool": bool, "str": str}.get(name, str)
+
+
+def validate(raw: dict) -> tuple[Config, list[str]]:
+    """Merge a raw mapping over the defaults and report problems without raising (§6)."""
+    warnings: list[str] = []
+    if not isinstance(raw, dict):
+        return default_config(), ["config file must contain a JSON object; using defaults"]
+    merged = _deep_merge(default_map(), raw)
+    config = _build(Config, merged, "", warnings)
+    _sanitise(config, warnings)
+    return config, warnings
+
+
+def _sanitise(config: Config, warnings: list[str]) -> None:
+    """Keep values inside the range the shell can actually render."""
+    if config.shell.clock_seconds <= 0:
+        warnings.append("shell.clock_seconds must be > 0; reset to 1")
+        config.shell.clock_seconds = 1.0
+    # 80x24 is the supported floor; a lower value would draw the desktop on terminals the
+    # architecture declares unsupported, so it is clamped up rather than trusted.
+    if config.terminal.min_cols < 80 or config.terminal.min_rows < 24:
+        warnings.append("terminal.min_cols/min_rows cannot go below the supported 80x24 floor; clamped")
+        config.terminal.min_cols = max(80, config.terminal.min_cols)
+        config.terminal.min_rows = max(24, config.terminal.min_rows)
+    # Service cadences: a zero or negative interval would spin the event loop, and an unbounded
+    # buffer is the memory failure §8 calls out, so both are clamped rather than honoured.
+    _positive(config.system.sample_seconds, "system.sample_seconds", 3.0, config, warnings)
+    _positive(config.system.disk_seconds, "system.disk_seconds", 30.0, config, warnings)
+    _positive(config.system.disk_timeout_seconds, "system.disk_timeout_seconds", 5.0, config, warnings)
+    _bounded(config.system, "history_samples", 2, 600, 60, warnings)
+    _bounded(config.launcher, "output_lines", 10, 5000, 500, warnings)
+    _bounded(config.launcher, "output_line_bytes", 40, 4096, 512, warnings)
+    _positive(config.launcher.terminate_grace_seconds, "launcher.terminate_grace_seconds", 2.0, config, warnings)
+    _bounded(config.files, "max_entries", 1, 20000, 2000, warnings)
+    _bounded(config.files, "max_read_bytes", 1024, 8 * 1024 * 1024, 262144, warnings)
+    _bounded(config.files, "scan_batch", 50, 20000, 1000, warnings)
+    _bounded(config.files, "page_rows", 10, 2000, 100, warnings)
+    _positive(config.files.watch_seconds, "files.watch_seconds", 1.5, config, warnings)
+    _path_setting(config.files, "root", "files.root", warnings)
+    _path_setting(config.files, "trash_dir", "files.trash_dir", warnings)
+    _bounded(config.notify, "history_limit", 1, 1000, 100, warnings)
+    # §4: workspaces are 1..4. Outside that range the desktop would either promise switching it
+    # cannot show or refuse a configured single-workspace box, so out-of-range is clamped with a
+    # warning, never honoured (§6: a bad value degrades, it does not brick the only UI).
+    _bounded(config.shell, "workspaces", 1, 4, 2, warnings)
+    # §6: a theme name is only validated to be a non-empty string here — whether it *exists* is the
+    # theme service's question, because themes are discovered from files at run time, and an unknown
+    # name falls back with a warning rather than rewriting the user's file (§11 P6).
+    if not config.theme.name.strip():
+        warnings.append("theme.name must not be empty; reset to nhsd-night")
+        config.theme.name = "nhsd-night"
+    _one_of(config.theme, "color_system", COLOR_SYSTEM_CHOICES, "theme.color_system", warnings)
+
+
+def _path_setting(section, name: str, path: str, warnings: list[str]) -> None:
+    """A configured directory must be absolute or absent, exactly the §6 rule for the XDG variables.
+
+    A relative root would be measured against whatever cwd the desktop happened to start in, and §9's
+    mutation boundary must not depend on that.
+    """
+    value = getattr(section, name)
+    if not isinstance(value, str):
+        warnings.append(f"{path}: expected a string, ignored")
+        setattr(section, name, "")
+        return
+    if value and not value.startswith("/"):
+        warnings.append(f"{path} must be an absolute path; ignored")
+        setattr(section, name, "")
+
+
+def _bounded(section, name: str, low: int, high: int, fallback: int, warnings: list[str]) -> None:
+    value = getattr(section, name)
+    if isinstance(value, int) and low <= value <= high:
+        return
+    section_name = type(section).__name__.removesuffix("Settings").lower()
+    warnings.append(f"{section_name}.{name} must be between {low} and {high}; reset to {fallback}")
+    setattr(section, name, fallback)
+
+
+def _one_of(section, name: str, choices: tuple[str, ...], path: str, warnings: list[str]) -> None:
+    """An enumerated string: anything outside the list is warned about and reset (§6)."""
+    value = getattr(section, name)
+    if value in choices:
+        return
+    warnings.append(f"{path} must be one of {', '.join(choices)}; reset to {choices[0]}")
+    setattr(section, name, choices[0])
+
+
+def _positive(value: float, path: str, fallback: float, config: Config, warnings: list[str]) -> None:
+    if value > 0:
+        return
+    warnings.append(f"{path} must be > 0; reset to {fallback}")
+    section_name, field_name = path.split(".")
+    setattr(getattr(config, section_name), field_name, fallback)
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    """Recursive dict merge where the override wins (§6)."""
+    result = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def overrides_of(config: Config) -> dict:
+    """Only the keys whose value differs from the default (§6: keep the user file readable)."""
+    full = dataclasses.asdict(config)
+    defaults = default_map()
+
+    def diff(actual: dict, base: dict, prefix: str = "") -> dict:
+        changed: dict = {}
+        for key, value in actual.items():
+            if key not in base:
+                changed[key] = value
+            elif isinstance(value, dict) and isinstance(base[key], dict):
+                nested = diff(value, base[key], f"{prefix}{key}.")
+                if nested:
+                    changed[key] = nested
+            elif value != base[key]:
+                changed[key] = value
+        return changed
+
+    return diff(full, defaults)

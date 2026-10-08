@@ -1,0 +1,23 @@
+# Environment (architecture.md §2: never commit a virtualenv)
+.venv/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Test / coverage artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Build artifacts
+*.egg-info/
+build/
+dist/
+
+# Local scratch
+*.swp
+.DS_Store
+
+# AI workspace / temporary tooling
+.qwen/

@@ -1,0 +1,438 @@
+"""§11 P3 — launcher, registry, app lifecycle.
+
+The gate this file has to answer, item by item:
+
+* `ctrl-p` finds apps by fuzzy name;
+* opening the same app twice focuses it instead of stacking a second window;
+* an app added by a registry line *only* shows up everywhere with no other change;
+* `AppSpec` geometry and `DesktopContext` are what the desktop actually opens through.
+
+Nothing here asserts on wall-clock text (§0 project rule): windows are inspected through the window
+manager's records, and the palette settles through `wait_until` rather than a fixed sleep.
+"""
+
+from __future__ import annotations
+
+import re
+import unittest
+from unittest import mock
+
+from textual.app import App
+from textual.command import CommandPalette
+from textual.events import Resize
+from textual.geometry import Size
+from textual.screen import Screen
+from textual.widgets import OptionList
+
+from nhsd.app import NhsdApp
+from nhsd.apps import AppSpec, registry
+from nhsd.shell.context import DesktopContext
+from nhsd.shell.toosmall import TooSmallScreen
+from nhsd.shell.workspace import WorkspaceScreen
+from nhsd.wm.geometry import DEFAULT_SIZE, MINIMUM_SIZE
+from nhsd.wm.window import WindowLayer
+from tests.helpers import PlaceholderBody, wait_until
+
+#: A registry-only app: it is declared in this file and nowhere in `nhsd/` (§11 P3 gate).
+PROBE_ID = "probe"
+
+
+def probe_spec(**changes) -> AppSpec:
+    """An `AppSpec` for a widget that lives in the test, not in `nhsd/apps/`."""
+    defaults = {
+        "id": PROBE_ID,
+        "title": "Probe",
+        "category": "test",
+        "glyphs": ("p", "◈"),
+        "factory": lambda desktop: PlaceholderBody("probe"),
+    }
+    defaults.update(changes)
+    return AppSpec(**defaults)
+
+
+def palette_options(palette: CommandPalette) -> list[str]:
+    """The text of every option currently in the palette, help line folded in."""
+    listing = palette.query_one(OptionList)
+    return [str(listing.get_option_at_index(index).prompt) for index in range(listing.option_count)]
+
+
+async def resize(pilot, columns: int, rows: int) -> None:
+    pilot.app.post_message(Resize.from_dimensions(Size(columns, rows), None))
+    await pilot.pause()
+
+
+async def open_palette(pilot, *keys: str) -> CommandPalette:
+    """`ctrl+p`, then type. The palette is a screen, so it is asserted, never assumed."""
+    await pilot.press("ctrl+p")
+    await pilot.pause()
+    for key in keys:
+        await pilot.press(key)
+    screen = pilot.app.screen
+    assert isinstance(screen, CommandPalette), f"ctrl+p did not open the palette ({screen!r})"
+    return screen
+
+
+async def choose(pilot, *keys: str) -> None:
+    """Narrow the palette by typing, then take the match until the palette is gone.
+
+    Enter is pressed until the palette closes because a single result is both a selection and a run:
+    Textual consumes the first Enter to highlight/choose and only then executes (§0: consume the
+    framework's behaviour rather than assuming one keystroke does everything).
+    """
+    palette = await open_palette(pilot, *keys)
+    listing = palette.query_one(OptionList)
+    assert await wait_until(lambda: listing.option_count > 0, pilot), "no palette match arrived"
+    for _ in range(3):
+        if not isinstance(pilot.app.screen, CommandPalette):
+            return
+        await pilot.press("enter")
+        await pilot.pause()
+
+
+class DesktopAppTest(unittest.IsolatedAsyncioTestCase):
+    """Shared wiring for the tests that need a live desktop."""
+
+    size = (100, 30)
+
+    async def asyncSetUp(self) -> None:
+        self.app = NhsdApp()
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.workspace = self.app.screen
+        self.manager = self.workspace.window_manager
+        self.addAsyncCleanup(self._close)
+
+    async def _close(self) -> None:
+        try:
+            await self._session.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - cleanup of a torn-down app is best effort
+            pass
+
+
+class RegistryShapeTest(unittest.TestCase):
+    """§3: the whole plugin system in v1 is a Python list of `AppSpec`."""
+
+    def test_the_registry_is_a_tuple_of_specs(self):
+        self.assertIsInstance(registry.APPS, tuple)
+        self.assertTrue(registry.APPS, "an empty registry is a desktop with no apps")
+        for app_spec in registry.APPS:
+            self.assertIsInstance(app_spec, AppSpec)
+
+    def test_every_spec_declares_itself_completely(self):
+        seen: set[str] = set()
+        for app_spec in registry.APPS:
+            with self.subTest(app=app_spec.id):
+                self.assertTrue(
+                    app_spec.id.islower() and app_spec.id.isalnum(),
+                    "ids are stable keys, used by bindings and session files (§3)",
+                )
+                self.assertNotIn(app_spec.id, seen, "two apps cannot share an id")
+                seen.add(app_spec.id)
+                self.assertTrue(app_spec.title.strip())
+                self.assertTrue(app_spec.category.strip())
+                self.assertEqual(len(app_spec.glyphs), 2, "(collapsed, expanded) per §3")
+                self.assertTrue(all(isinstance(glyph, str) and glyph for glyph in app_spec.glyphs))
+                self.assertTrue(callable(app_spec.factory))
+                self.assertIsInstance(app_spec.singleton, bool)
+
+    def test_an_app_spec_is_immutable(self):
+        """§3 declares it frozen: one shared instance is read by palette, keys and context alike."""
+        app_spec = registry.spec("about")
+        with self.assertRaises(Exception):
+            app_spec.title = "renamed"  # type: ignore[misc]
+
+    def test_lookup_finds_and_misses_by_id(self):
+        for app_spec in registry.APPS:
+            self.assertIs(registry.spec(app_spec.id), app_spec)
+        self.assertIsNone(registry.spec("no-such-app"))
+
+    def test_specs_do_not_restate_the_geometry_defaults(self):
+        """§14 confirmed 48x12 / 32x8 in `wm/geometry.py`; a spec overrides only when it must."""
+        for app_spec in registry.APPS:
+            with self.subTest(app=app_spec.id):
+                self.assertIsNone(app_spec.default_size)
+                self.assertIsNone(app_spec.min_size)
+
+    def test_app_keys_only_name_registered_apps(self):
+        """The direction §3 allows: keys may name fewer apps than exist, never more.
+
+        Requiring a key per app would contradict the gate ("a new app added by registry line only"),
+        which `PaletteTest.test_a_registry_line_alone_is_enough` proves the other way. What must not
+        happen is a binding pointing at an id the registry does not know — that is a key that only ever
+        notifies "not installed".
+        """
+        keyed = {
+            match.group(1)
+            for binding in WorkspaceScreen.BINDINGS
+            if (match := re.fullmatch(r"open_app\('([^']+)'\)", binding.action))
+        }
+        self.assertTrue(keyed, "the P2 app keys vanished")
+        registered = {app_spec.id for app_spec in registry.APPS}
+        self.assertLessEqual(
+            keyed, registered, f"keys name unregistered apps: {sorted(keyed - registered)}"
+        )
+        for shipped in ("about", "system", "files"):
+            self.assertIn(shipped, keyed, f"{shipped} lost its documented key (§7)")
+
+
+class DesktopContextTest(DesktopAppTest):
+    """§3: the single object an app receives, and the only way it reaches the desktop."""
+
+    def test_the_context_exposes_exactly_the_desktop(self):
+        desktop = self.workspace.context
+        self.assertIsInstance(desktop, DesktopContext)
+        self.assertIs(desktop.app, self.app)
+        self.assertIs(desktop.config, self.workspace.config)
+        self.assertIs(desktop.wm, self.manager)
+        self.assertIs(desktop.launcher, self.workspace.launcher)
+        self.assertIs(desktop.system, self.workspace.system)
+        self.assertIs(desktop.files, self.workspace.files)
+        self.assertIs(desktop.notify, self.workspace.notify_service)
+
+    async def test_for_app_finds_the_desktop_behind_another_screen(self):
+        # The palette is pushed on top of the workspace, so `app.screen` is not the desktop and the
+        # context still has to be resolvable from the app alone (§3, §4).
+        self.app.push_screen(Screen())
+        await self.pilot.pause()
+        self.assertIsNot(self.app.screen, self.workspace)
+        self.assertIs(DesktopContext.for_app(self.app), self.workspace.context)
+        self.app.pop_screen()
+        await self.pilot.pause()
+
+    async def test_for_app_without_a_workspace_is_none(self):
+        class BareApp(App[None]):
+            ENABLE_COMMAND_PALETTE = False
+
+            def get_default_screen(self) -> Screen:
+                return Screen()
+
+        app = BareApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            self.assertIsNone(DesktopContext.for_app(app))
+
+    async def test_open_app_returns_the_window_and_stamps_the_record(self):
+        window = await self.workspace.context.open_app("about")
+        await self.pilot.pause()
+        self.assertIs(window, self.manager.active.widget)
+        self.assertEqual(window.record.app_id, "about")
+        self.assertEqual(window.record.title, registry.spec("about").title)
+
+    async def test_an_unknown_id_notifies_rather_than_raising(self):
+        before = len(self.workspace.notify_service.history)
+        window = await self.workspace.context.open_app("no-such-app")
+        await self.pilot.pause()
+        self.assertIsNone(window)
+        self.assertEqual(self.manager.count, 0)
+        self.assertEqual(len(self.workspace.notify_service.history), before + 1)
+        self.assertEqual(self.workspace.notify_service.history[-1].severity.value, "warning")
+
+    async def test_post_exit_is_a_notification_route(self):
+        """§3's `post_exit(message, **params)`, confirmed 2026-10-05 to mean *post*, not *exit*.
+
+        An app must be able to tell the user something without importing the shell (§1 rule 4).
+        """
+        self.workspace.context.post_exit(
+            "something happened", title="Probe", severity="warning", source="probe"
+        )
+        await self.pilot.pause()
+        note = self.workspace.notify_service.history[-1]
+        self.assertEqual(note.title, "Probe")
+        self.assertEqual(note.body, "something happened")
+        self.assertEqual(note.severity.value, "warning")
+        self.assertEqual(note.source, "probe")
+        self.assertTrue(self.app.is_running, "post_exit must not exit the desktop")
+
+
+class SpecGeometryTest(DesktopAppTest):
+    """`AppSpec` geometry is honoured by the window manager, then clamped like anything else (§4)."""
+
+    async def test_default_size_from_the_spec_is_used(self):
+        record = await self.manager.open_spec(
+            probe_spec(default_size=(36, 9)), self.workspace.context
+        )
+        await self.pilot.pause()
+        self.assertEqual((record.cols, record.rows), (36, 9))
+
+    async def test_minimum_size_from_the_spec_is_used(self):
+        record = await self.manager.open_spec(
+            probe_spec(min_size=(34, 10)), self.workspace.context
+        )
+        await self.pilot.pause()
+        self.assertEqual((record.min_cols, record.min_rows), (34, 10))
+
+    async def test_no_spec_size_falls_back_to_the_geometry_defaults(self):
+        record = await self.manager.open_spec(probe_spec(), self.workspace.context)
+        await self.pilot.pause()
+        self.assertEqual((record.cols, record.rows), DEFAULT_SIZE)
+        self.assertEqual((record.min_cols, record.min_rows), MINIMUM_SIZE)
+
+    async def test_an_oversized_spec_is_clamped_into_the_desktop(self):
+        record = await self.manager.open_spec(
+            probe_spec(default_size=(500, 500), min_size=(200, 200)), self.workspace.context
+        )
+        await self.pilot.pause()
+        area_cols, area_rows = self.manager.area
+        self.assertLessEqual(record.cols, area_cols)
+        self.assertLessEqual(record.rows, area_rows)
+        self.assertLessEqual(record.y + record.rows, area_rows)
+
+    async def test_the_opened_content_is_the_factorys_own_widget(self):
+        record = await self.manager.open_spec(probe_spec(), self.workspace.context)
+        await self.pilot.pause()
+        self.assertIsInstance(record.content, PlaceholderBody)
+
+
+class SingletonTest(DesktopAppTest):
+    """§3: `singleton: bool = True  # re-open focuses existing window`."""
+
+    async def test_reopening_a_singleton_focuses_it_instead_of_stacking(self):
+        desktop = self.workspace.context
+        first = await desktop.open_app("about")
+        await self.pilot.press("ctrl+s")
+        await self.pilot.pause()
+        self.assertEqual(self.manager.active.app_id, "system")
+        again = await desktop.open_app("about")
+        await self.pilot.pause()
+        self.assertIs(again, first, "a second window was built for a singleton app")
+        self.assertEqual(self.manager.count, 2)
+        self.assertEqual(self.manager.active.app_id, "about")
+
+    async def test_a_non_singleton_app_stacks_a_second_window(self):
+        desktop = self.workspace.context
+        with mock.patch.object(registry, "APPS", registry.APPS + (probe_spec(singleton=False),)):
+            await desktop.open_app(PROBE_ID)
+            await desktop.open_app(PROBE_ID)
+            await self.pilot.pause()
+        self.assertEqual(self.manager.count, 2)
+        self.assertEqual([record.app_id for record in self.manager.records], [PROBE_ID, PROBE_ID])
+
+    async def test_closing_the_window_forgets_the_app_id(self):
+        desktop = self.workspace.context
+        window = await desktop.open_app("files")
+        await self.pilot.pause()
+        self.assertIsNotNone(self.manager.record_for_app("files"))
+        self.assertTrue(self.manager.close(window.record))
+        await self.pilot.pause()
+        self.assertIsNone(self.manager.record_for_app("files"))
+        reopened = await desktop.open_app("files")
+        await self.pilot.pause()
+        self.assertIsNot(reopened, window, "a closed singleton must open fresh")
+
+
+class PaletteTest(DesktopAppTest):
+    """§11 P3 gate: `ctrl-p` finds apps by fuzzy name, and opens them."""
+
+    def test_the_registry_is_the_only_provider(self):
+        """§3's "one Provider": the palette lists the apps and nothing else."""
+        from nhsd.apps.registry import AppCommandProvider
+
+        self.assertTrue(NhsdApp.ENABLE_COMMAND_PALETTE, "P3 enables the palette (§11)")
+        self.assertEqual(NhsdApp.COMMANDS, {AppCommandProvider})
+
+    async def test_ctrl_p_lists_every_registered_app(self):
+        palette = await open_palette(self.pilot)
+        listing = palette.query_one(OptionList)
+        self.assertTrue(
+            await wait_until(lambda: listing.option_count == len(registry.APPS), self.pilot),
+            f"the palette showed {listing.option_count}, expected {len(registry.APPS)}",
+        )
+        options = "\n".join(palette_options(palette))
+        for app_spec in registry.APPS:
+            self.assertIn(app_spec.title, options)
+            self.assertIn(app_spec.glyphs[1], options, "the palette icon is the expanded glyph (§3)")
+
+    async def test_fuzzy_typing_finds_the_app(self):
+        palette = await open_palette(self.pilot, "s", "y", "s")
+        listing = palette.query_one(OptionList)
+        self.assertTrue(
+            await wait_until(lambda: listing.option_count == 1, self.pilot),
+            f"'sys' matched {palette_options(palette)}",
+        )
+        self.assertIn("System", str(listing.get_option_at_index(0).prompt))
+
+    async def test_choosing_a_command_opens_its_window(self):
+        await choose(self.pilot, "f", "i", "l", "e", "s")
+        self.assertIsInstance(self.app.screen, WorkspaceScreen, "the palette did not close")
+        self.assertEqual(self.manager.count, 1)
+        self.assertEqual(self.manager.active.app_id, "files")
+
+    async def test_choosing_the_same_app_twice_focuses_the_first_window(self):
+        await choose(self.pilot, "s", "y", "s")
+        system_window = self.manager.active.widget
+        await choose(self.pilot, "a", "b", "o", "u", "t")
+        self.assertEqual(self.manager.count, 2)
+        await choose(self.pilot, "s", "y", "s")
+        self.assertEqual(self.manager.count, 2, "the palette stacked a second System window")
+        self.assertIs(self.manager.active.widget, system_window)
+        layer = self.workspace.query_one(WindowLayer)
+        self.assertIs(layer.children[-1], system_window, "focus must raise (§4)")
+
+    async def test_cancelling_the_palette_opens_nothing(self):
+        await open_palette(self.pilot, "s")
+        await self.pilot.press("escape")
+        await self.pilot.pause()
+        self.assertIsInstance(self.app.screen, WorkspaceScreen)
+        self.assertEqual(self.manager.count, 0)
+
+    async def test_a_registry_line_alone_is_enough(self):
+        """§11 P3 gate: a new app shows up everywhere with no other change.
+
+        `probe_spec` is declared in this file; nothing in `nhsd/` mentions its id. Appending it to
+        `APPS` must be all it takes for the palette to list it and for `open_app` to build and reuse it.
+        """
+        with mock.patch.object(registry, "APPS", registry.APPS + (probe_spec(),)):
+            expected = len(registry.APPS)
+            palette = await open_palette(self.pilot)
+            listing = palette.query_one(OptionList)
+            self.assertTrue(
+                await wait_until(lambda: listing.option_count == expected, self.pilot),
+                "the extra app never reached the palette",
+            )
+            self.assertIn("Probe", "\n".join(palette_options(palette)))
+
+            await choose(self.pilot, "p", "r", "o", "b", "e")
+            self.assertEqual(self.manager.count, 1)
+            self.assertEqual(self.manager.active.app_id, PROBE_ID)
+            self.assertEqual(self.manager.active.title, "Probe")
+
+            # The keyboard's door reaches the same list, with no binding added anywhere.
+            await self.workspace.action_open_app(PROBE_ID)
+            await self.pilot.pause()
+            self.assertEqual(self.manager.count, 1, "the registry line was not enough for reuse")
+
+
+class PaletteSizeGateTest(unittest.IsolatedAsyncioTestCase):
+    """§4: below the floor nothing that could own a window is mounted, so the key is dead, not misled."""
+
+    async def test_palette_is_closed_below_the_minimum_size(self):
+        app = NhsdApp()
+        async with app.run_test(size=(79, 23)) as pilot:
+            await pilot.pause()
+            self.assertIsInstance(app.screen, TooSmallScreen)
+            self.assertFalse(app.use_command_palette, "P3 must not offer apps there")
+            await pilot.press("ctrl+p")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, TooSmallScreen)
+            self.assertEqual(len(app.screen_stack), 2, "a palette screen was pushed below the floor")
+
+    async def test_the_key_returns_with_the_desktop(self):
+        app = NhsdApp()
+        async with app.run_test(size=(79, 23)) as pilot:
+            await pilot.pause()
+            await resize(pilot, 100, 30)
+            self.assertIsInstance(app.screen, WorkspaceScreen)
+            self.assertTrue(app.use_command_palette)
+            palette = await open_palette(pilot)
+            listing = palette.query_one(OptionList)
+            self.assertTrue(
+                await wait_until(lambda: listing.option_count == len(registry.APPS), pilot)
+            )
+            await pilot.press("escape")
+            await pilot.pause()
+            self.assertIsInstance(app.screen, WorkspaceScreen)
+
+
+if __name__ == "__main__":
+    unittest.main()
