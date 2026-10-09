@@ -278,13 +278,32 @@ class LayeringTest(unittest.TestCase):
         self.assertEqual(offenders, [], "assignments to Textual MessagePump internals (§0 P7 addendum)")
 
     def test_settings_and_util_are_pure(self):
-        for relative in ("settings.py", "util/paths.py", "util/text.py"):
+        for relative in ("settings.py", "util/paths.py", "util/text.py", "util/osc52.py"):
             path = PACKAGE_ROOT / relative
             self.assertEqual(
                 {name for name in imported_names(path) if name in {"textual", "rich"}},
                 set(),
                 f"{relative} must not depend on the UI layer",
             )
+
+    def test_the_clipboard_has_exactly_one_output_seam(self):
+        """§11 P9: OSC 52 leaves through the app's driver and nowhere else.
+
+        Two pinned facts: `util/osc52.py` never names stdout, `print`, or `os.write` (it hands the
+        sequence to `app._driver.write`, the channel Textual owns); and no other module in the
+        package builds an OSC 52 prefix by hand — one seam, so the cap cannot be bypassed by a
+        second emitter (the §1 rule against parallel mechanisms, applied to the wire).
+        """
+        helper = (PACKAGE_ROOT / "util" / "osc52.py").read_text(encoding="utf-8")
+        for forbidden in ("sys.stdout", "sys.stderr", "print(", "os.write"):
+            self.assertNotIn(forbidden, helper, "osc52 must not touch the terminal directly")
+        builders = []
+        for path in sorted(PACKAGE_ROOT.rglob("*.py")):
+            if "__pycache__" in path.parts or path.name == "osc52.py":
+                continue
+            if "\\x1b]52" in path.read_text(encoding="utf-8"):
+                builders.append(str(path.relative_to(PROJECT_ROOT)))
+        self.assertEqual(builders, [], "a second OSC 52 emitter would bypass the bounded seam")
 
     def test_p2_apps_exist_and_are_small(self):
         """§2: one app = one subpackage of at most three files. They arrived with P2 (§11)."""
@@ -625,9 +644,12 @@ class ShellShapeTest(unittest.TestCase):
     def test_app_module_stays_small(self):
         lines = len((PACKAGE_ROOT / "app.py").read_text(encoding="utf-8").splitlines())
         # P8 adds exactly one documented thing here (the `restart_requested` flag main() reads),
-        # which lifts the floor 150 → 155; the guard measures drift toward a god object, not a
-        # line count of record. The next phase that needs more belongs in shell/ or services/.
-        self.assertLessEqual(lines, 160, "app.py is drifting into a god object (§2)")
+        # which lifts the floor 150 → 155; P9 adds exactly one too — the `copy_to_clipboard`
+        # override, which must live on the App class because it *is* the seam 8.2.8's widgets
+        # call (the policy itself lives in `util/osc52.py`), lifting 160 → 190. The guard
+        # measures drift toward a god object, not a line count of record; the next phase that
+        # needs more belongs in shell/ or services/.
+        self.assertLessEqual(lines, 190, "app.py is drifting into a god object (§2)")
 
     def test_no_backup_or_duplicate_files(self):
         junk = [

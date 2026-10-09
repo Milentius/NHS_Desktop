@@ -49,6 +49,7 @@ from nhsd.services.files import (
 )
 from nhsd.services.notify import Severity
 from nhsd.util import paths
+from nhsd.util import osc52
 from nhsd.util.text import fit, human_bytes
 from nhsd.widgets.dialog import ConfirmScreen, PromptScreen
 
@@ -75,7 +76,7 @@ SORT_CYCLE: tuple[tuple[str, bool], ...] = (
 
 KEY_HINT = (
     "[dim]enter open · backspace up · s sort(n s m t ↑↓) · r refresh · f filter · esc clear · t hidden · "
-    "p peek · d trash · n new folder · m rename · h tree · , . page[/dim]"
+    "p peek · d trash · n new folder · m rename · h tree · c copy path · C copy name · , . page[/dim]"
 )
 
 
@@ -301,6 +302,14 @@ class FilesView(Vertical):
         Binding("n", "new_folder", "New folder"),
         Binding("m", "rename_entry", "Rename"),
         Binding("h", "toggle_tree", "Tree"),
+        # §11 P9: copy is what P4 left incomplete. `c` takes the cursor row's path, `C` its name —
+        # plain printable chords because the table consumes no letters (the same reachability the
+        # whole Files key set relies on). Measured in 8.2.8: a classic terminal sends Shift+C as the
+        # byte 'C', which the parser names `"C"` — *not* `"upper_c"` (that name only arrives from
+        # kitty-protocol clients) — so the binding is the capital letter itself (§0 P6's wire rule:
+        # ask what byte the terminal sends, then what name the parser gives it).
+        Binding("c", "copy_path", "Copy path"),
+        Binding("C", "copy_name", "Copy name"),
         Binding("comma", "page_prev", "Prev page"),
         Binding("full_stop", "page_next", "Next page"),
         Binding("question_mark", "toggle_keys", "Keys"),
@@ -820,6 +829,42 @@ class FilesView(Vertical):
         self._paint_detail()
         if peek.error:
             self._report(peek.error, severity="warning")
+
+    # -- clipboard (§11 P9: the copy actions P4 deferred) -------------------------------------
+
+    def action_copy_path(self) -> None:
+        """`c` — the cursor row's full path, as data, onto the user's terminal clipboard."""
+        entry = self.current()
+        if entry is None:
+            self._report("Nothing selected", severity="warning")
+            return
+        target = self._path / entry.name
+        self._copy_osc52(str(target), f"path {self._service.display_path(target)}")
+
+    def action_copy_name(self) -> None:
+        """`C` — the row's name alone (the same truth the table shows, unsanitised: §9 confines
+        *display* to the screen; the clipboard carries what the filesystem holds)."""
+        entry = self.current()
+        if entry is None:
+            self._report("Nothing selected", severity="warning")
+            return
+        self._copy_osc52(entry.name, f"name {entry.display}")
+
+    def _copy_osc52(self, text: str, subject: str) -> None:
+        """One seam for every copy (§11 P9): the bounded OSC 52 helper writes through the app's
+        own output channel, and the notification names the decision and the size — the subject
+        line below is the row's already-on-screen display form, never raw clipboard text (§9)."""
+        outcome = osc52.emit(self.app, text)
+        if outcome.status is osc52.Status.COPIED:
+            self._report(f"Copied {subject}", title="Clipboard")
+        elif outcome.status is osc52.Status.TOO_LARGE:
+            self._report(
+                f"{outcome.payload_bytes:,} bytes is over the clipboard limit of "
+                f"{osc52.MAX_CLIPBOARD_BYTES:,}; nothing was copied",
+                severity="warning", title="Clipboard",
+            )
+        else:  # EMPTY: a row always has a name, but a view handed a blank says so rather than lying
+            self._report("Nothing to copy", severity="warning", title="Clipboard")
 
     # -- changes: trash, rename, mkdir (§9) -----------------------------------------------------
 

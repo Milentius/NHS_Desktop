@@ -21,6 +21,9 @@ KEY_HELP: list[tuple[str, str]] = [
     ("ctrl+r", "run a command"),
     # P8 session survival & power: the menu is one door (taskbar `⏻ session` click opens it too).
     ("ctrl+delete", "session menu — restart desktop / suspend / reboot / power off"),
+    # P9 clipboard: the framework copy key, live whenever a text widget (editor area, prompt
+    # input) or a mouse selection owns it; bounded OSC 52 out of the seam either way.
+    ("ctrl+c", "copy selected text to the terminal clipboard"),
     ("ctrl+a", "about window"),
     ("ctrl+s", "system monitor"),
     ("ctrl+f", "file listing"),

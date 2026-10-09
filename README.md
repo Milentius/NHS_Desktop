@@ -1,6 +1,6 @@
 # nhsd
 
-A terminal-native desktop environment for a small ARM SBC, driven over SSH. Currently **Phase 8 (P8)**:
+A terminal-native desktop environment for a small ARM SBC, driven over SSH. Currently **Phase 9 (P9)**:
 the P1 window manager, the P2 services/apps and the P3 launcher (an app registry behind Textual's command
 palette on `ctrl+p`, `DesktopContext` as the one object applications receive, singleton window reuse
 handled by the window manager), the P4 file manager — bounded, paged, keyboard-driven, confined to
@@ -20,7 +20,7 @@ the windows, geometry, workspaces and dirty-editor buffers a quit left behind �
 `architecture.md` §11. And P8: the desktop survives your *connection* too — `nhsd-tmux` wraps the
 session so a dropped SSH link resumes instead of killing the desktop, `ctrl+delete` opens a session
 menu that can restart the desktop without touching the SSH session, and shutdown/reboot/suspend
-ask the machine by name and print the command for you if polkit says no (§7, §9).
+ask the machine by name and print the command for you if polkit says no (§7, §9). And P9: text reaches the user's terminal clipboard over OSC 52 — `c`/`C` in Files, `ctrl+c` on any selection — capped, data-not-markup, with paste arriving as ordinary terminal input; no X11, no daemon, no new dependency.
 
 Architecture is the source of truth. This file is the developer note.
 
@@ -62,7 +62,9 @@ nhsd --debug         # verbose logging to the cache log file, debug marker in th
 nhsd --config PATH   # use PATH instead of ~/.config/nhsd/config.json
 ```
 
-`q` quits. `ctrl+c` also quits (handled by Textual). A second command joins the first in P8:
+`q` and `ctrl+q` quit. `ctrl+c` is the desktop's **copy** chord (P9): 8.2.8 routes it to the
+focused text widget's selection, and with nothing selected Textual answers with a hint rather
+than quitting. A second command joins the first in P8:
 
 ```
 nhsd-tmux            # start the desktop under the tmux survival wrapper (§7, P8)
@@ -190,7 +192,8 @@ is what makes that lookup work, and it disappears with the record — so there i
 go stale.
 
 Below the 80×24 floor the palette is switched off (`App.use_command_palette`): `TooSmallScreen` promises
-only `q` and `ctrl+c`, and a launcher that lists apps it cannot open would be a lie over SSH.
+only `q` and `ctrl+q` (P9's key audit fixed the screen's stale `ctrl+c` claim — on 8.2.8 that chord
+copies), and a launcher that lists apps it cannot open would be a lie over SSH.
 
 ## File manager (P4)
 
@@ -210,6 +213,7 @@ folders-only tree, on the keyboard.
 | `n` / `m` | new folder / rename |
 | `p` | peek at the selected file's contents (bounded, never an unbounded `open().read()`) |
 | `h` | hide or show the navigation tree |
+| `c` / `C` | copy the cursor row's **path** / **name** to the terminal clipboard (P9) |
 | `?` | this list, inside the window |
 
 Nothing needs the mouse; clicking is a convenience.
@@ -259,6 +263,10 @@ only way the WM's key can win there; §0 P6 addendum) raises Save / Don't Save /
 exactly as it was, and so does a failed Save. Big files: a 5 MB / 314k-line file reads on a worker thread and feeds the
 document 128 KB at a time with loop yields between, so keys, painting and timers keep running (§8's
 discipline, measured against Textual's own 500 ms slow boundary in `tests/test_editor.py`).
+P9 gave it the clipboard: `ctrl+c` copies the exact selection — newlines, whitespace, Unicode —
+through the bounded OSC 52 seam, and the `ctrl+x` cut asks the size question *before* deleting
+(the framework cuts first; a refused over-cap cut would have eaten the text, so the view reclaims
+the chord with a priority guard, the same P6 mechanism as `ctrl+w`).
 
 **Settings** (`ctrl+g`) is the config schema wearing a UI (§6: "the settings app is the primary
 editor"). One row per field, grouped by section, `*` marking each value that differs from its default.
@@ -360,7 +368,38 @@ launcher like any other child, exactly §9's rules: never `shell=True`, never el
 password prompt. The confirmation dialog *names the machine* (§7) — "Reboot sbc-four? this SSH
 session and every window on it end with it…" — and when polkit refuses, the notification prints
 the exact command for you to run yourself. No retry loop, no crash, desktop stays up and keeps
-taking keys. (Copying that command is P9's clipboard seam; the notification is enough until then.)
+taking keys. (P9 shipped the clipboard seam the command was promised to; copying a printed
+command out of a toast needs the notification history to grow an action — that is P13's, not here.)
+
+## Clipboard (P9)
+
+Text leaves the desktop for the user's terminal clipboard over **OSC 52** — one escape sequence per
+copy, written through Textual's own output channel (`App._driver.write`, the same seam 8.2.8's
+built-in clipboard writer uses), never `print`/`sys.stdout` (Textual owns the terminal, §0). The
+encoder lives in `nhsd/util/osc52.py`: pure stdlib base64, UTF-8 with `surrogateescape` so an
+undecodable filename byte in is that byte out, and framing `ESC ] 52 ; c ; <base64> ST`. One seam
+guards every emitter — an architecture test greps the package to prove no second one exists.
+
+- **Copy sources, in order of what 8.2.8's real selection APIs back** (the full investigation is
+  recorded in `architecture/09-clipboard.md`): Files `c`/`C` copy the cursor row's path/name (the
+  table is *not* text-selectable in 8.2.8 — `ALLOW_SELECT = False` — so this uses the row cursor,
+  not an invented drag layer); the editor copies `TextArea.selected_text` — exact bytes, newlines
+  and Unicode intact, empty selection copies nothing; any focused `Input` (prompts, filters)
+  copies its selection; mouse-drag selection over ordinary text (`Static` content) copies through
+  the screen's own `ctrl+c` — all of it the same capped sequence.
+- **`ctrl+c` is copy now, and it is honest about it.** The driver clears `ISIG`, so the classic
+  wire's 0x03 byte reaches the focused widget as a keystroke (pty-proven, like every chord here);
+  with nothing selected Textual's system binding answers with a quit *hint*. `q`/`ctrl+q` quit.
+- **The payload is bounded: 64 KiB of UTF-8** (`MAX_CLIPBOARD_BYTES`), the same cap class as P7's
+  session text. Over it: **refused whole** — never truncated, because half a selection appearing
+  in the clipboard is the surprise §11 forbids. The refusal is notified by *size* ("Selection is
+  65,553 bytes; the clipboard carries at most 65,536"), never by content, and the editor's guarded
+  cut refuses *before* the buffer changes.
+- **Paste is not a mechanism here** (§11's own rule): the driver enables bracketed paste, the
+  terminal sends `\x1b[200~…\x1b[201~`, and the text lands in whatever widget has focus, as typed
+  input. Nothing polls, nothing queries the clipboard back, no daemon, no X11/Wayland — and no
+  third dependency. Clipboard contents flow to the wire and nowhere else: not the session file,
+  not logs, not notification bodies.
 
 ## Configuration
 
@@ -426,6 +465,13 @@ threshold crossings, so dragging a terminal edge does not thrash repaints.
   manually `tmux new-session -A -s nhsd -- nhsd`) and a dropped SSH session, even a killed desktop,
   becomes a re-attach instead of a funeral; client-side `ServerAliveInterval 30` /
   `ServerAliveCountMax 3` stops NAT from dropping an idle session in the first place.
+- **Clipboard copy is best-effort at the client.** A terminal that ignores OSC 52 — or a tmux with
+  `set-clipboard off` — keeps its old clipboard; NHSD's contract is that the exact bytes left
+  through the app's channel, and the clipboard policy after that is the client's (§7's way with
+  every capability). There is no *read-back*: OSC 52 queries stay unbuilt because nothing here
+  could prove the round trip (the phase's own rule), and clipboard history remains §13's deferred
+  decision. The prompt `Input`'s framework cut still deletes-then-copies without the editor's size
+  guard — single-line widgets, recorded rather than silently altered.
 - Textual devtools are not attached by `--debug`: `textual-dev` is not a declared dependency and this
   Textual version exposes no devtools API on `App`. `--debug` means verbose file logging plus a shell
   marker.

@@ -13,8 +13,10 @@ from textual.screen import Screen
 
 from nhsd.apps.registry import AppCommandProvider
 from nhsd.settings import Config, default_config
+from nhsd.shell.context import DesktopContext
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
+from nhsd.util import osc52
 
 
 class NhsdApp(App[None]):
@@ -149,6 +151,34 @@ class NhsdApp(App[None]):
                 if callable(veto) and veto():
                     return  # the dialog owns the decision; it saves, then re-enters exit
         self.exit()
+
+    def copy_to_clipboard(self, text: str) -> None:
+        """§11 P9: the desktop's clipboard seam replaces 8.2.8's unbounded BEL sequence — every
+        framework-originated copy (focused `TextArea`/`Input` `ctrl+c`, screen mouse-selection
+        `copy_text`) lands here: capped, ST-terminated, reported by size and never by content (§9).
+        Accepted text also enters Textual's in-memory paste register (`_clipboard`), the delivered
+        widgets' own `ctrl+v` machinery; nothing goes to disk, the session, or a log. Oversized
+        text is refused whole — and never stored, not even in memory."""
+        outcome = osc52.emit(self, text)
+        if outcome.status is osc52.Status.COPIED:
+            self._clipboard = text
+            self._report_clipboard(
+                f"Copied {outcome.payload_bytes:,} bytes to the terminal clipboard", "info")
+        elif outcome.status is osc52.Status.TOO_LARGE:
+            self._report_clipboard(
+                f"Selection is {outcome.payload_bytes:,} bytes; the clipboard carries at most "
+                f"{osc52.MAX_CLIPBOARD_BYTES:,} — copy less text", "warning")
+        # EMPTY (no real selection) is a silent no-op: copying nothing is not a clipboard write.
+
+    def _report_clipboard(self, message: str, severity: str) -> None:
+        """Clipboard facts reach the user through the notification service (§5/§10); the message
+        is size and decision only — copied text is never echoed into a toast or the history."""
+        context = DesktopContext.for_app(self)
+        if context is not None:
+            context.notify.push("Clipboard", message, severity, source="clipboard")
+        else:  # standalone (headless tests with no mounted desktop): the app's own surface
+            self.notify(message, title="Clipboard",
+                        severity="information" if severity == "info" else severity, markup=False)
 
     @property
     def is_too_small(self) -> bool:

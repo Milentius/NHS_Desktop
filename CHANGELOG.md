@@ -4,6 +4,78 @@ Lines for `nhsd`, by roadmap phase (`architecture.md` §11). §11's cross-phase 
 after P1 leaves a line here; P0 and P1 are backfilled in P2 because the rule arrived with the phase that
 first needed a history.
 
+## P9 — Clipboard integration (2026-10-08)
+
+* **One bounded OSC 52 seam, and it is Textual's own channel.** `nhsd/util/osc52.py` (pure stdlib
+  `base64`, no Textual import, added to the architecture test's util-purity list) builds the exact
+  `ESC ] 52 ; c ; <base64> ST` sequence and writes it through `app._driver.write` — the same
+  driver queue 8.2.8's renderer and its own (unbounded, **BEL**-terminated) `App.copy_to_clipboard`
+  use. `NhsdApp.copy_to_clipboard` therefore *overrides* the framework method, which is what every
+  framework-originated copy already calls (the focused `TextArea`/`Input`'s `ctrl+c`, the screen's
+  mouse-selection `copy_text`, the `super+c` aliases): capped, ST, and an oversized payload is
+  **refused whole** — no sequence exists to send, nothing truncates into the user's clipboard
+  (§11's "stated, tested refusal"). An architecture test greps the package to prove no *second*
+  OSC 52 emitter can grow beside the seam, and pins that `osc52` names no stdout, no `print`, no
+  `os.write`. UTF-8 with `surrogateescape`: the odd byte a filename carried in is the byte that
+  leaves; the base64 alphabet carries no CR/LF/ESC, so copied content cannot forge the framing.
+* **The cap is 64 KiB of payload** (`MAX_CLIPBOARD_BYTES`) — not a new number: §11 P7's
+  `SESSION_TEXT_CAP` is the desktop's existing verdict on one bounded burst over this wire, and
+  §8's cap-output rule is satisfied by construction (one WriterThread item, worst case ~87 KiB on
+  the link; measured in a running app at **1.31 ms** to build and emit one maximum copy — 87,393
+  bytes of wire — **0.93 ms median / 1.03 ms max** across a 20-copy burst, worst loop heartbeat
+  gap **11 ms** against Textual's 500 ms slow boundary — §13's "keep tiny bounded operations
+  inline where the architecture says they are safe"). Refusals and successes notify
+  through the **notification service**, by *size* only ("Copied 65,536 bytes", "Selection is
+  65,553 bytes; the clipboard carries at most 65,536") — clipboard content never enters a toast
+  body, a log (`osc52` produces zero log records, pinned by test), the session file or any disk
+  state; accepted text still lands in 8.2.8's own in-memory paste register so the delivered
+  `ctrl+v` keeps working, refused text does not.
+* **Copy sources are exactly the selections 8.2.8 really has** (the investigation the plan
+  demanded, recorded in full in `architecture/09-clipboard.md`): `TextArea.selected_text` (public,
+  endpoint-order-independent, newline/Unicode exact, `''` when empty), `Input.selected_text`, the
+  screen's drag-selection over `ALLOW_SELECT` content — and *no* text selection on `DataTable` or
+  `Tree`, because 8.2.8 sets `ALLOW_SELECT = False` on both, which is why Files copies the
+  **cursor row** P4 already models: `c` the path, `C` the name, measured to bind on `"C"` — the
+  classic wire's Shift+C is the byte `'C'` and that is the key name, not `upper_c` (§0 P6's rule
+  caught this one *before* shipping). No selection framework was invented; no editor chord was
+  re-made either — `ctrl+c` in the editor is the `TextArea`'s own binding feeding the seam. The
+  one addition is a guard on `ctrl+x`: 8.2.8's cut deletes *then* copies, so with a cap an
+  oversized cut would destroy what it refuses to carry; `EditorView` reclaims the chord (the P6
+  priority mechanism) and asks the seam's size question first — refused means the buffer is
+  untouched, proven headless and on the wire.
+* **Paste stayed paste (§11's own rule).** The driver's bracketed-paste frames (`ESC [ 200 ~ …
+  ESC [ 201 ~`) written into a real pty's input channel land in the focused `TextArea`/`Input` as
+  ordinary text — verified in the harness, asserted down to the disk file the dirty buffer did
+  *not* touch. No OSC 52 query, no clipboard polling, no daemon, no X11/Wayland, no `pyperclip`:
+  the dependency set is still exactly `textual==8.2.8` + `rich==15.0.0`. The phase's key audit
+  also corrected two stale *quit* claims (README, `TooSmallScreen`): on this Textual, `ctrl+c`
+  copies or hints, it does not quit — `q`/`ctrl+q` do.
+* **Suite: 816 → 846 tests.** `tests/test_clipboard.py` (29): the encoding asserted as complete
+  byte sequences with a hand-derived control case, ST-vs-BEL pinned, sizes/cap-boundary/oversize
+  as data, the `emit` contract against a real `Driver.write`, and every copy source driven through
+  the real desktop with `app._driver.write` captured — the escape test *fails if the base64 is
+  wrong*, which is the §11 gate's own wording. `test_architecture` +1 (the one-seam guard), the
+  app.py size floor moved 160 → 190 for the one method that must live on the `App` class, and the
+  keyhelp table grew its honest `ctrl+c` line.
+* **Real-pty harness: 92 → 129 checks** (fifteen numbered checks per required `TERM`, plus
+  terminal-restore and no-write-to-disk annotations and the closing zombie gate): every
+  clipboard claim is decided on the **raw bytes received on the PTY output channel** — clear
+  before the action, locate the OSC 52 sequences (a BEL-tolerant finder, so a regression to 8.2.8's
+  BEL writer cannot pass silently), base64-decode, compare byte-exact. Files path/name copies with
+  Unicode and spaces; the editor selection with its newline; the guarded cut's bytes *and* an
+  unchanged file on disk; a prompt `Input` copy; the 64 KiB maximum payload carried whole with the
+  palette answering keys right after; one byte over refused with **zero** sequences on the wire
+  and the size named on screen; an oversized cut refusing with the buffer intact; twenty keyboard
+  copies flat on the desktop's fd/thread counts; `q` → 0 → session file → restart → restored Files
+  window → `q` → 0; terminal restored at every boundary; no truecolour at the floor; no zombies.
+  The harness also gained a `--p9-only` entry so the section can re-run without the full sweep.
+* **Deliberately not here:** no OSC 52 read-back (nothing could prove the round trip), no
+  clipboard history (§13 keeps that deferred), no copy-from-toast (P8's printed power command
+  waits for the notification history to grow an action — P13's seam), no drag-selection beyond
+  what 8.2.8 already provides. **P10 (VT screen model), P11 (terminal-widget integration) and
+  P12 (conformance hardening) remain future work** — P9 only guarantees that when P12's child
+  programs want OSC 52 in "the same plumbing", the plumbing exists and is one bounded seam.
+
 ## P8 — Session survival & power (2026-10-08)
 
 * **§7 mitigation 1 is now a command: `nhsd-tmux`.** `nhsd/tmux_wrapper.py` (the second declared

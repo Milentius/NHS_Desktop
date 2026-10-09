@@ -40,6 +40,7 @@ from textual.widgets import Static
 from nhsd.apps.editor.text_area import EditorTextArea
 from nhsd.services.files import DocumentSave, FileService
 from nhsd.services.notify import Severity
+from nhsd.util import osc52
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -72,7 +73,7 @@ CLOSE_CHOICES: tuple[tuple[str, str, str], ...] = (
     ("cancel", "c", "Cancel"),
 )
 
-HINT = "[dim]ctrl+o open · ctrl+s save · ctrl+j save as[/dim]"
+HINT = "[dim]ctrl+o open · ctrl+s save · ctrl+j save as · ctrl+c copy · ctrl+x cut[/dim]"
 
 
 class EditorView(Vertical):
@@ -122,6 +123,11 @@ class EditorView(Vertical):
         Binding("ctrl+shift+s", "save_as", "Save As"),
         Binding("ctrl+j", "save_as", "Save As"),
         Binding("ctrl+o", "open_prompt", "Open"),
+        # §11 P9: `ctrl+x` belongs to the TextArea (cut), but cut copies *after* deleting — an
+        # oversized selection would leave the buffer for a clipboard that refused it. The view
+        # reclaims the chord (priority, the delivered `ctrl+w` mechanism) to ask the size question
+        # first; every other part of the cut stays the text widget's own.
+        Binding("ctrl+x", "cut_guarded", "Cut", priority=True),
         # Escape parks the one-off status note (busy/errors); keys stay with the TextArea otherwise.
         Binding("escape", "clear_note", "Clear"),
     ]
@@ -414,6 +420,35 @@ class EditorView(Vertical):
         self._paint_status()
         if want_close:
             self._permit_close()
+
+    # -- clipboard (§11 P9) ---------------------------------------------------------------
+
+    def action_cut_guarded(self) -> None:
+        """Size-checked cut. 8.2.8's `TextArea.action_cut` deletes *first* and hands the removed
+        text to the clipboard after — with a cap on the clipboard, an oversized selection would
+        have vanished from the buffer for a copy that never happened. The guard asks the seam's
+        exact size question before any edit runs: within cap, the framework's own cut proceeds
+        (undo history, cursor, the lot); over it, a notification names the bytes and nothing in
+        the buffer changes. Copy needs no guard of its own — `ctrl+c` is the text widget's, and
+        its `app.copy_to_clipboard` call is already the bounded seam."""
+        area = self.area
+        if area is None or self._loading:
+            return
+        candidate = area.selected_text
+        if not candidate:
+            # No selection: the framework's cut takes the whole line plus its newline. Measure
+            # exactly that, so "refused" still means "the buffer was not touched".
+            row = area.cursor_location[0]
+            candidate = area.document.get_line(row) + "\n"
+        probe = osc52.payload_for(candidate)
+        if probe.status is osc52.Status.TOO_LARGE:
+            self._report(
+                f"Cut would copy {probe.payload_bytes:,} bytes over the clipboard limit of "
+                f"{osc52.MAX_CLIPBOARD_BYTES:,}; the buffer was not touched",
+                severity="warning", title="Clipboard",
+            )
+            return
+        area.action_cut()  # the copy half of this lands in the app's bounded seam
 
     # -- the close decision (§11 P6: a dirty editor cannot be closed silently) -----------
 

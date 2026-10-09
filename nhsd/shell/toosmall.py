@@ -53,7 +53,9 @@ class TooSmallScreen(Screen):
             f"  nhsd needs at least [b]{self._min_cols} x {self._min_rows}[/] columns x rows.\n"
             f"  This terminal is [b]{cols} x {rows}[/].\n\n"
             "  Enlarge the window, or use a wider SSH client.\n"
-            "  [b]q[/] quit    [b]ctrl+c[/] quit\n\n"
+            # P9's key audit: on 8.2.8 `ctrl+c` is the *copy* chord (App routes it to a quit hint,
+            # never an exit), so the honest exit keys are the ones actually bound: `q` and `ctrl+q`.
+            "  [b]q[/] quit    [b]ctrl+q[/] quit\n\n"
             "[dim]The desktop returns automatically once the terminal is large enough.[/]"
         )
 
