@@ -139,7 +139,12 @@ clipboard model" line above stays **parked** exactly as written. **P15 (global f
 index) delivered 2026-10-11** — `15-global-search-index.md` carries the delivered note and
 addendum; the "Global search index (`sqlite3` FTS)" mapping row above is closed on its *path*
 half exactly as reorganised ("the *path* index ships first and content FTS is a recorded
-split"), and that split stays **recorded, not dropped**. P16+ remain plans.
+split"), and that split stays **recorded, not dropped**. **P16 (`.desktop` application discovery)
+delivered 2026-10-11** — `16-desktop-app-discovery.md` carries the delivered note and addendum;
+the "App-manifest discovery from `.desktop` files" mapping row above is closed, and the §13
+plugin-system / entry-point line stays **parked** exactly as written — P16 ships read-only
+discovery of *external* programs as runtime data (`app_id = None`), which is the honest form of
+"let the desktop see the machine" and does not open the plugin door. P17+ remain plans.
 
 | # | File | Objective (one line) |
 |---|---|---|
@@ -151,7 +156,7 @@ split"), and that split stays **recorded, not dropped**. P16+ remain plans.
 | P13 | `13-notifications-tray-audit.md` | Notification tray + capabilities/audit closeout |
 | P14 | `14-file-operations-completion.md` | Copy / move / rename-collision / open-with — **delivered** |
 | P15 | `15-global-search-index.md` | Bounded background file-name index + search app — **delivered** |
-| P16 | `16-desktop-app-discovery.md` | `.desktop` manifest discovery (stdlib parse) |
+| P16 | `16-desktop-app-discovery.md` | `.desktop` manifest discovery (stdlib parse) — **delivered** |
 | P17 | `17-package-management-app.md` | apt/dpkg read view + print-the-command actions |
 | P18 | `18-editor-search-replace.md` | Editor find/replace + go-to-line (single buffer) |
 | P19 | `19-widget-dashboard.md` | `widgets/metric.py` earned + dashboard composition |

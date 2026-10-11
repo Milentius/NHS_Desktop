@@ -17,9 +17,12 @@ from typing import TYPE_CHECKING, Optional
 from textual.command import DiscoveryHit, Hit, Hits, Provider
 
 from nhsd.apps import AppSpec, about, editor, files, search, settings, system, terminal
+from nhsd.services.applications import DesktopApp
+from nhsd.widgets.process import ProcessOutput
 
 if TYPE_CHECKING:  # pragma: no cover - typing only; see `AppCommandProvider._open` for the cycle note
     from nhsd.shell.context import DesktopContext
+    from nhsd.wm.record import WindowRecord
 
 #: The registered apps, in the order the keyboard introduces them (§3).
 APPS: tuple[AppSpec, ...] = (
@@ -108,4 +111,111 @@ class AppCommandProvider(Provider):
         return open_app
 
 
-__all__ = ["APPS", "AppCommandProvider", "palette_label", "spec"]
+def _desktop_for(app) -> Optional["DesktopContext"]:
+    """The live desktop behind a provider, resolved *when the command runs* (§3's cycle note).
+
+    `DesktopContext` is imported here, not at module scope: `shell/context.py` imports this
+    module to turn ids into specs, and a module-level import in both directions is a cycle.
+    """
+    from nhsd.shell.context import DesktopContext
+
+    return DesktopContext.for_app(app)
+
+
+async def launch_application(desktop: "DesktopContext", entry: DesktopApp) -> "Optional[WindowRecord]":
+    """Launch one discovered application through the desktop's *existing* doors (§11 P16).
+
+    There is no second subprocess mechanism here: the argv produced by `entry.argv()` (field
+    codes resolved at launch, no shell, no interpolation, §9) rides either the
+    `LauncherService` capture path — the same `launch(argv)` + `ProcessOutput` window `ctrl+r`
+    opens — or, for `Terminal=true` entries, the desktop's own terminal window built around the
+    same argv (`terminal.create_with_argv`, the established `launch_pty` PTY lifecycle). The
+    window is opened through `WindowManager.open`, so taskbar, focus and teardown are the WM's
+    ordinary single paths, and `app_id` stays `None`: a discovered application is launched data,
+    §3's rule for external programs, not a registered app.
+
+    A refusal is visible and safe: an entry whose argv cannot be produced notifies and opens
+    nothing; a program that cannot spawn settles as a `FAILED` launch the launcher already
+    reports (notification + the error stays on screen in the window it describes).
+    """
+    argv = entry.argv()
+    if not argv:
+        desktop.notify.push(
+            "Applications",
+            f"{entry.name}: cannot be launched safely (no usable Exec argv)",
+            "warning",
+            source="applications",
+        )
+        return None
+    title = entry.name
+    if entry.terminal:
+        content = terminal.create_with_argv(desktop, argv, title=title)
+        return await desktop.wm.open(content, title=title)
+    launch = await desktop.launcher.launch(argv, title=title)
+    content = ProcessOutput(launch, desktop.launcher, desktop.config.launcher)
+    return await desktop.wm.open(content, title=content.window_title)
+
+
+class ApplicationsCommandProvider(Provider):
+    """Discovered system applications as their own palette provider (§11 P16).
+
+    Deliberately separate from `AppCommandProvider` in every way the phase names: it lists
+    runtime data from `ApplicationService`, never `APPS` (the registry stays the sole source of
+    first-party apps, §3); every hit says `system app · <desktop-id>` so an external program is
+    visibly not an nhsd application; choosing one routes through `launch_application` with an
+    `app_id = None` window. It registers on the **workspace screen** (`WorkspaceScreen.COMMANDS`),
+    which is what keeps `NhsdApp.COMMANDS` — the registry's one provider — exactly as P3 pinned
+    it. The provider reads the service's cache only: no keystroke touches the filesystem
+    (§8), and an unscanned or empty desktop is the normal no-hits state, not an error.
+    """
+
+    def _entries(self) -> tuple[DesktopApp, ...]:
+        desktop = _desktop_for(self.app)
+        if desktop is None or desktop.applications is None:
+            return ()
+        return desktop.applications.apps
+
+    async def discover(self) -> Hits:
+        """The cached applications, shown before the user types anything."""
+        for entry in self._entries():
+            name = entry.palette_label
+            yield DiscoveryHit(
+                name, self._launch(entry), text=name, help=entry.help_text
+            )
+
+    async def search(self, query: str) -> Hits:
+        """Fuzzy-match the palette label the way Textual's own providers do (§0: one string)."""
+        matcher = self.matcher(query)
+        for entry in self._entries():
+            name = entry.palette_label
+            score = matcher.match(name)
+            if score > 0:
+                yield Hit(
+                    score,
+                    matcher.highlight(name),
+                    self._launch(entry),
+                    text=name,
+                    help=entry.help_text,
+                )
+
+    def _launch(self, entry: DesktopApp):
+        """The palette callback for one discovered application, late-bound like `_open`."""
+
+        async def run() -> None:
+            desktop = _desktop_for(self.app)
+            if desktop is None:
+                # No workspace under the palette: nothing could own the window (§3).
+                return
+            await desktop.launch_application(entry)
+
+        return run
+
+
+__all__ = [
+    "APPS",
+    "AppCommandProvider",
+    "ApplicationsCommandProvider",
+    "launch_application",
+    "palette_label",
+    "spec",
+]

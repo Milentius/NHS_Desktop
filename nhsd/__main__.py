@@ -104,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         _note_devtools(logger)
 
     from nhsd.app import NhsdApp  # noqa: E402 - lazy by design
+    from nhsd.services.applications import ApplicationService  # noqa: E402 - lazy with the app
 
     app = NhsdApp(
         config,
@@ -118,6 +119,10 @@ def main(argv: list[str] | None = None) -> int:
     # here, at the launch path, rather than by the screen: tests construct `NhsdApp` without one,
     # and nothing in the suite ever touches the user's real `~/.local/state/nhsd`.
     app.session_service = SessionService()
+    # §11 P16: `.desktop` discovery is built here too, never by the screen — a bare `NhsdApp()`
+    # (every headless test, every embedder) has no service and so reads no host directory; only
+    # the launched desktop scans. The scan itself is a single background worker on the workspace.
+    app.applications_service = ApplicationService()
     app.run()
     # §11 P8: "restart desktop" — the standard P7 save already ran on the exit path; the session
     # file is the handoff, and re-exec gives a wedged UI a *fresh interpreter* on the same tty.

@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Optional
 
 from nhsd.apps import registry
+from nhsd.services.applications import ApplicationService
 from nhsd.services.config import ConfigService
 from nhsd.services.files import FileService
 from nhsd.services.launcher import LauncherService
@@ -26,6 +27,7 @@ from nhsd.wm.manager import WindowManager
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, keeps this module light to import
     from nhsd.app import NhsdApp
+    from nhsd.services.applications import DesktopApp
     from nhsd.wm.window import Window
 
 
@@ -44,6 +46,7 @@ class DesktopContext:
         system: SystemService,
         files: FileService,
         notify: NotifyService,
+        applications: Optional[ApplicationService] = None,
     ) -> None:
         self.app = app
         self.config = config
@@ -57,6 +60,11 @@ class DesktopContext:
         self.system = system
         self.files = files
         self.notify = notify
+        # §11 P16: discovered desktop entries are runtime data the Applications palette provider
+        # reads. Optional and *not scanned by default* — the P7 `session_service` convention: a
+        # context built without one (tests, embedders) sees no host directory at all, so nothing
+        # on the machine is read unless the launch path asked for it.
+        self.applications = applications
 
     @classmethod
     def for_app(cls, app: "NhsdApp") -> Optional["DesktopContext"]:
@@ -128,6 +136,22 @@ class DesktopContext:
         no shell string, no path assembled into a command (§9: `ctrl+r` stays the desktop's
         only typed-command point)."""
         return await self.open_app(spec_id, path=path)
+
+    async def launch_application(
+        self, entry: "DesktopApp"
+    ) -> Optional["Window"]:
+        """§11 P16: the launch door for a *discovered* `.desktop` application.
+
+        This is `open_app`'s sibling for the external kind: §3's "a launched command is a
+        *window*, managed like an app but not an `AppSpec`". The argv is produced by the
+        entry's own field-code expansion at launch time (never during discovery) and handed to
+        `LauncherService` as a list — no shell, no interpolation — while the actual widget
+        building and `Terminal=true` routing live in `apps/registry.py::launch_application`, the
+        one module allowed to name the terminal app (§2). Returning the `Window` (or `None` on a
+        refusal) keeps the provider's contract identical to `open_app`'s.
+        """
+        record = await registry.launch_application(self, entry)
+        return record.widget if record is not None else None
 
     def post_exit(
         self,

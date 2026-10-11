@@ -59,6 +59,8 @@ class NhsdApp(App[None]):
         # §6/§11 P7: services `main()` hands down; absent (tests) means *no session at all*.
         self.config_service = None
         self.session_service = None
+        # §11 P16: the same for `.desktop` discovery — absent means *no host scan at all*.
+        self.applications_service = None
         # None until the first evaluation: only a threshold crossing may push or pop (§7).
         self._too_small: Optional[bool] = None
         self.size_actions: list[str] = []
@@ -73,6 +75,7 @@ class NhsdApp(App[None]):
             config_source=self.config_source,
             config_service=self.config_service,
             session_service=self.session_service,
+            applications=self.applications_service,
         )
 
     def on_mount(self) -> None:

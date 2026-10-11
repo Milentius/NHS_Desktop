@@ -1,6 +1,6 @@
 # nhsd
 
-A terminal-native desktop environment for a small ARM SBC, driven over SSH. Currently **Phase 15 (P15)**:
+A terminal-native desktop environment for a small ARM SBC, driven over SSH. Currently **Phase 16 (P16)**:
 the P1 window manager, the P2 services/apps and the P3 launcher (an app registry behind Textual's command
 palette on `ctrl+p`, `DesktopContext` as the one object applications receive, singleton window reuse
 handled by the window manager), the P4 file manager — bounded, paged, keyboard-driven, confined to
@@ -20,7 +20,7 @@ the windows, geometry, workspaces and dirty-editor buffers a quit left behind �
 `architecture.md` §11. And P8: the desktop survives your *connection* too — `nhsd-tmux` wraps the
 session so a dropped SSH link resumes instead of killing the desktop, `ctrl+delete` opens a session
 menu that can restart the desktop without touching the SSH session, and shutdown/reboot/suspend
-ask the machine by name and print the command for you if polkit says no (§7, §9). And P9: text reaches the user's terminal clipboard over OSC 52 — `c`/`C` in Files, `ctrl+c` on any selection — capped, data-not-markup, with paste arriving as ordinary terminal input; no X11, no daemon, no new dependency. And P10: the real terminal's core now exists as a pure library — `nhsd/term/` is a documented VT100/xterm-subset **screen model + byte-stream parser** (cells, attrs, cursor, scroll region, wrapping, tabs, alternate screen, SGR incl. 256-colour and truecolour as data, bounded everything), chunk-invariance-tested and benchmark-gated, with zero Textual and zero pty contact; and P11 mounts that model in the Terminal window: `ctrl+t` now parses and paints the pty stream (full-screen programs as window content), with the P7 line face kept as `terminal.mode = "line"`. And **P12 hardens it into something trustworthy**: a recorded **xterm-ops conformance subset** (byte streams → asserted model state, every case chunk- and byte-split-invariant) proved the parser against real-program edge cases and fixed two defects in `nhsd/term/`; **24-bit colour is verified passthrough at the truecolour tier** and correctly degraded to nearest-256 / nearest-16 at the lower tiers on a real PTY, with the standing `TERM=xterm` no-raw-RGB assertion holding at the floor *and* claimed-256; a **child program's OSC 52 now reaches the same bounded clipboard seam** (validated as untrusted input first, oversized refused — never flooded); and a sustained-traffic + escape-flood **soak on the real wire** keeps fds/threads bounded with zero zombies. The terminal project (P10+P11+P12) is complete, **except sixel/kitty-image output and *full* xterm compliance, both still deliberately parked** (§10 refuses pillow; the documented subset is the contract). And **P13 closes the observability gaps**: the taskbar carries a notification tray (`▲ n`, the unread count, updated by the one existing signal and no new timer), `ctrl+b` opens the bounded history as a `ModalScreen` — severity as a word, ●/○ unread markers, `enter`/`a`/`c` for read / all-read / clear with unit-tested semantics (clearing cannot swallow the next push; eviction evicts unread state), and P7's boot-restored notifications ride the same list; the About panel now states the *actual* watched directories and a live capabilities readout (colour tier, `kmous` mouse capability, DEC 2026 synchronized output, `TERM`/`COLORTERM`, per-window child `TERM` claims) whose tier is the same `detect_capability` call `--version` prints — still exactly four CLI flags, still two dependencies, and DBus/daemon/toasts/tray-icon protocols stay **parked**. And **P14 finishes the file manager**: `y` copies — a file or a whole tree, byte-exact, through a bounded resumable worker — into a prompted directory, `Y` duplicates in place under a free `(copy)` name, `v` moves (one `os.rename`, and **cross-device is refused** by recorded policy with the source provably untouched), `m` onto an existing name asks once through the `ConfirmScreen` family and replaces only after the *identity* it showed is confirmed at the rename instant, `enter` on a file opens it in the editor, and `O` lists the registry's path-opening apps — launched by id, never by command string. P4's deferred mutation surface is complete; the trash is still the only deletion this codebase performs. And **P15 answers "where is that file?" without a terminal-and-`find`**: `ctrl+backslash` opens Search — a bounded background index of file and directory *names and paths* under configured roots, in a disposable stdlib-`sqlite3` cache (`~/.cache/nhsd/search/index.sqlite3`; delete it and the next open rebuilds), walked in resumable P4-shaped hops that never freeze the loop (measured: 100,000 paths cold-indexed in 7–15 s across runs with the UI under Textual's own responsiveness boundary — p95 overshoot 11–33 ms against its 500 ms — and a paired control proving that assertion can fail). Queries run one bounded `LIKE` pre-filter into `textual.fuzzy`'s own engine (the ranking is Textual's; no second search engine was built), and `enter` on a result opens it through **P14's proven path** — registry id, `open_app(id, path=…)`, dirty-guard intact. Watched roots update incrementally from events, everything else refreshes on demand, and nothing re-walks the tree periodically (§8). `/` is never a root; the trash and nhsd's own cache are never walked; symlinks are found, not followed; content search/FTS and `locate`-style system indexing stay recorded non-goals.
+ask the machine by name and print the command for you if polkit says no (§7, §9). And P9: text reaches the user's terminal clipboard over OSC 52 — `c`/`C` in Files, `ctrl+c` on any selection — capped, data-not-markup, with paste arriving as ordinary terminal input; no X11, no daemon, no new dependency. And P10: the real terminal's core now exists as a pure library — `nhsd/term/` is a documented VT100/xterm-subset **screen model + byte-stream parser** (cells, attrs, cursor, scroll region, wrapping, tabs, alternate screen, SGR incl. 256-colour and truecolour as data, bounded everything), chunk-invariance-tested and benchmark-gated, with zero Textual and zero pty contact; and P11 mounts that model in the Terminal window: `ctrl+t` now parses and paints the pty stream (full-screen programs as window content), with the P7 line face kept as `terminal.mode = "line"`. And **P12 hardens it into something trustworthy**: a recorded **xterm-ops conformance subset** (byte streams → asserted model state, every case chunk- and byte-split-invariant) proved the parser against real-program edge cases and fixed two defects in `nhsd/term/`; **24-bit colour is verified passthrough at the truecolour tier** and correctly degraded to nearest-256 / nearest-16 at the lower tiers on a real PTY, with the standing `TERM=xterm` no-raw-RGB assertion holding at the floor *and* claimed-256; a **child program's OSC 52 now reaches the same bounded clipboard seam** (validated as untrusted input first, oversized refused — never flooded); and a sustained-traffic + escape-flood **soak on the real wire** keeps fds/threads bounded with zero zombies. The terminal project (P10+P11+P12) is complete, **except sixel/kitty-image output and *full* xterm compliance, both still deliberately parked** (§10 refuses pillow; the documented subset is the contract). And **P13 closes the observability gaps**: the taskbar carries a notification tray (`▲ n`, the unread count, updated by the one existing signal and no new timer), `ctrl+b` opens the bounded history as a `ModalScreen` — severity as a word, ●/○ unread markers, `enter`/`a`/`c` for read / all-read / clear with unit-tested semantics (clearing cannot swallow the next push; eviction evicts unread state), and P7's boot-restored notifications ride the same list; the About panel now states the *actual* watched directories and a live capabilities readout (colour tier, `kmous` mouse capability, DEC 2026 synchronized output, `TERM`/`COLORTERM`, per-window child `TERM` claims) whose tier is the same `detect_capability` call `--version` prints — still exactly four CLI flags, still two dependencies, and DBus/daemon/toasts/tray-icon protocols stay **parked**. And **P14 finishes the file manager**: `y` copies — a file or a whole tree, byte-exact, through a bounded resumable worker — into a prompted directory, `Y` duplicates in place under a free `(copy)` name, `v` moves (one `os.rename`, and **cross-device is refused** by recorded policy with the source provably untouched), `m` onto an existing name asks once through the `ConfirmScreen` family and replaces only after the *identity* it showed is confirmed at the rename instant, `enter` on a file opens it in the editor, and `O` lists the registry's path-opening apps — launched by id, never by command string. P4's deferred mutation surface is complete; the trash is still the only deletion this codebase performs. And **P15 answers "where is that file?" without a terminal-and-`find`**: `ctrl+backslash` opens Search — a bounded background index of file and directory *names and paths* under configured roots, in a disposable stdlib-`sqlite3` cache (`~/.cache/nhsd/search/index.sqlite3`; delete it and the next open rebuilds), walked in resumable P4-shaped hops that never freeze the loop (measured: 100,000 paths cold-indexed in 7–15 s across runs with the UI under Textual's own responsiveness boundary — p95 overshoot 11–33 ms against its 500 ms — and a paired control proving that assertion can fail). Queries run one bounded `LIKE` pre-filter into `textual.fuzzy`'s own engine (the ranking is Textual's; no second search engine was built), and `enter` on a result opens it through **P14's proven path** — registry id, `open_app(id, path=…)`, dirty-guard intact. Watched roots update incrementally from events, everything else refreshes on demand, and nothing re-walks the tree periodically (§8). `/` is never a root; the trash and nhsd's own cache are never walked; symlinks are found, not followed; content search/FTS and `locate`-style system indexing stay recorded non-goals. And **P16 lets the desktop see the machine**: `services/applications.py` discovers the system's `.desktop` entries (stdlib parsing — `XDG_DATA_DIRS` plus `~/.local/share/applications`, spec precedence so a user entry shadows the system one) and lists them under a **new, visibly separate "Applications" palette provider** marked `system app · <id>` — the P3 registry stays the sole source of first-party apps and `NhsdApp.COMMANDS` still holds exactly one provider. A `.desktop` `Exec` is *parsed, never evaluated*: an argument vector built with spec quoting/field-code rules (`%f %u %F %U %i %c %k` resolve at launch against context NHSD actually has — no context means the placeholder is removed, never invented; `$()`, backticks, `;` and `|` stay literal bytes), which reaches `LauncherService` as argv through the same no-shell door as `ctrl+r`. `TryExec` is honoured by resolution and never executed; `Hidden`/`NoDisplay` skip; icons map to a single text glyph (no image decoding); a malformed file degrades to a bounded warning and can never hide a valid app or block boot; a launched window is `app_id = None` run data (§3); and a **`Terminal=true` entry opens NHSD's own terminal window** with the entry's argv on the established pty. One background scan at mount — no keystroke reads the filesystem, no periodic rewalk, no new dependency, no new settings key, no plugin system.
 
 Architecture is the source of truth. This file is the developer note.
 
@@ -192,14 +192,18 @@ its own subpackage, which declares its `SPEC`, and one line in that list (`archi
 enforces both halves: the registry and the directories on disk must agree, and nothing outside `apps/`
 may name an application at all.
 
-`ctrl+p` opens Textual's palette with the registry as its **only** provider, so what you can type is
-exactly what is installed; fuzzy matching is Textual's own (`textual.fuzzy`), not a second search UI.
-`ctrl+r` (run a command) is deliberately *not* in that list — §9 requires a typed command to be visibly
-separate from app entries, and a key that opens its own prompt is the separation.
+`ctrl+p` opens Textual's palette. Its app commands come from the registry as the **only app-level**
+provider (`NhsdApp.COMMANDS`), so what you can type is exactly what is installed; fuzzy matching is
+Textual's own (`textual.fuzzy`), not a second search UI. P16 adds one *screen-level* provider
+("Applications") for discovered `.desktop` entries, registered on `WorkspaceScreen.COMMANDS` so the
+app-level set stays exactly the registry's (see the P16 section). `ctrl+r` (run a command) is
+deliberately *not* in either list — §9 requires a typed command to be visibly separate from app
+entries, and a key that opens its own prompt is the separation.
 
 Every application receives one object, `nhsd/shell/context.py::DesktopContext` — `app`, `config`,
-`launcher`, `system`, `files`, `notify`, `wm`, plus `open_app(id)` and `post_exit(message, …)` for
-notifying the user without importing the shell. Nothing else is reachable from inside an app window.
+`launcher`, `system`, `files`, `notify`, `wm` (and P16's `applications`), plus `open_app(id)`,
+`launch_application(entry)` and `post_exit(message, …)` for acting on the desktop without importing
+the shell. Nothing else is reachable from inside an app window.
 
 Re-use and geometry live in the window manager now: `WindowManager.open_spec(spec, context)` builds the
 widget through `spec.factory(context)`, wraps it, positions it with the spec's sizes (clamped into the
@@ -537,6 +541,54 @@ not valid UTF-8 are skipped and counted; the file manager still browses them.
 subprocess dependencies, indexing anything outside the configured roots, multi-user
 indexing, periodic full rewalks, and any second search UI — the palette stays the app
 launcher, this stays the file finder, and both read the one registry (§3).
+
+## Desktop application discovery (P16)
+
+The palette grows a **second, separate provider — "Applications"** — listing the machine's own
+`.desktop` entries as launchable items, read with a stdlib parser (no freedesktop library, §10).
+This is "let the desktop see the machine" without turning it into a plugin system: first-party
+apps stay the P3 registry's alone, discovered programs are *runtime data*, and `NhsdApp.COMMANDS`
+is still exactly `{AppCommandProvider}` — the new provider is registered on the workspace screen,
+so no first-party behaviour or test changes.
+
+| What | Rule |
+|---|---|
+| **Where** | `~/.local/share/applications` (from `$XDG_DATA_HOME`) first, then `$XDG_DATA_DIRS` (default `/usr/local/share:/usr/share`) + `applications`. Missing/unreadable roots are skipped, not errors. One directory level — no menu-subtree walk. |
+| **Precedence** | the desktop id (filename minus `.desktop`) is claimed by the highest-precedence root: a user entry shadows the system one, the first data dir wins over later ones, and each id appears exactly once. |
+| **Keys** | a documented subset — `Name`, `Exec`, `TryExec`, `Icon`, `Categories`, `Terminal`, `NoDisplay`, `Hidden` — read from the `[Desktop Entry]` group only (a `[Desktop Action]` second `Exec` never overwrites the real one). Unknown keys are harmless. |
+| **Skip** | `Hidden=true`/`NoDisplay=true`; a missing/empty `Name` or `Exec`; and a `TryExec` that is not a runnable program (resolved by `PATH`/path semantics — and **never executed**, which a probe test proves by a marker file that never appears). |
+| **Icons** | the `Icon` name and categories map to **one text glyph** (`▸_`, `✎`, `◍`, `⚙`, …, default `◇`); no image is opened or decoded (§10 refuses pillow). |
+
+**`Exec` is parsed, never evaluated — the safety boundary.** A `.desktop` `Exec` is *not* a shell
+command, so it is turned into an argument vector by a dedicated desktop-entry grammar (spec
+quoting, the eight documented backslash escapes, `%%`, and field codes recognised even inside
+quotes as whole arguments), not by `shlex`/a shell. Field codes expand **at launch time**:
+`%f %F %u %U` take real file/URL context — and a palette launch supplies none, so the spec's rule
+is removal (NHSD never invents a target path or reinterprets a URL as a command); `%i` is the
+documented `--icon <name>` pair (a path icon expands to nothing); `%c`/`%k` stay whole single
+arguments; the deprecated `%d %D %n %N %v %m` expand to nothing. `$HOME`, `$(id)`, backticks, `;`,
+`|`, `*` are literal argument bytes. Unknown codes, broken quoting, an interpolated program name,
+and over-long vectors are refused predictably. The resulting `argv` list reaches `LauncherService`
+unchanged — the same no-`shell=True`, no-`-c` door `ctrl+r` uses, and the standing
+`test_architecture` exec-safety test covers this module too.
+
+**Launching is the existing architecture, not a second mechanism.** Selection only launches on an
+explicit act and opens through `WindowManager.open` with `app_id = None` (§3: a launched command is
+run data, not a registered app). A batch/non-terminal entry runs through `LauncherService.launch`
+into the same `ProcessOutput` capture window `ctrl+r` builds; a **`Terminal=true` entry runs in
+NHSD's own terminal window** (`create_with_argv` hands the entry's argv to the unchanged `launch_pty`
+PTY lifecycle) rather than an unrelated emulator or a silent no-terminal launch. A missing
+executable or a stale entry that vanished since the scan settles as a `FAILED` launch with the
+launcher's ordinary notification — never a crash, never an orphan.
+
+Discovery is **one bounded background scan at mount** — no periodic rewalk, no filesystem read on
+a palette keystroke (the provider reads the service's cache), and an empty/unscanned result is a
+normal state. A malformed entry degrades to a bounded, deduplicated warning (≤3 + a summary) in
+the notification history; a garbage file never hides a valid app or blocks boot. The service is
+injected at the launch path only (as `session_service` is), so the headless suite never reads the
+machine's real `/usr/share/applications`. **Out of scope by design:** MIME/file associations,
+`.desktop` writing/installing, menu hierarchies, icon image rendering, an entry-point plugin
+system, and an app store — all recorded non-goals.
 
 ## Configuration
 

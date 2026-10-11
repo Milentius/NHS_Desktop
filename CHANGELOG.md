@@ -4,6 +4,73 @@ Lines for `nhsd`, by roadmap phase (`architecture.md` §11). §11's cross-phase 
 after P1 leaves a line here; P0 and P1 are backfilled in P2 because the rule arrived with the phase that
 first needed a history.
 
+## P16 — `.desktop` application discovery (2026-10-11)
+
+* **The desktop now sees the machine.** `services/applications.py` (stdlib only — §10 refused a
+  freedesktop library) discovers the system's `.desktop` entries from `$XDG_DATA_DIRS` (default
+  `/usr/local/share:/usr/share`) and `~/.local/share/applications`, with the desktop-file
+  precedence the spec expects: the user directory shadows a system entry, the first data dir wins
+  over later ones, and each desktop id appears exactly once. A tolerant line parser reads the
+  documented subset (`Name`, `Exec`, `TryExec`, `Icon`, `Categories`, `Terminal`, `NoDisplay`,
+  `Hidden` — `[Desktop Entry]` group only, so a `[Desktop Action]` second `Exec` never overwrites
+  the real one), and **never raises**: invalid UTF-8, broken quoting, stray lines, missing keys
+  and unreadable files degrade to bounded, per-(path, reason) deduplicated warnings; a garbage
+  file cannot hide a valid application or cost the desktop a keystroke. `TryExec` is honoured by
+  *resolution* — `PATH` semantics for a name, a runnable-file check for an absolute path — and is
+  never executed, pinned by a probe script whose marker file provably never appears. `Hidden`/
+  `NoDisplay` skip; empty `Name`/`Exec` skip. Discovery never writes, never shells, never blocks:
+  measured on this box at **~3 ms for 7 files**, on exactly one background worker at mount (no
+  interval, no periodic rewalk, no keystroke rescans — the provider reads the cache).
+* **`Exec` is parsed, never evaluated — the phase's critical boundary.** A separate desktop-entry
+  grammar (not `shlex`, not a shell): spec quoting, the eight backslash escapes, `%%`, and field
+  codes recognised *as codes* even inside quotes; `$()`, backticks, `;`, `|`, `*` and `$HOME` are
+  literal bytes of one argument and stay that way. `%f %F %u %U` expand from launch context NHSD
+  *has*; with none — the palette case — they are removed (never a fabricated path, never a URL
+  reinterpreted as a command). `%i` is the documented `--icon <name>` pair for a bare themed name
+  (a path icon expands to nothing); `%c`/`%k` stay whole single arguments; the deprecated
+  `%d %D %n %N %v %m` expand to nothing. Unknown codes, unterminated quotes, a bare trailing `%`,
+  an invalid escape, a code-led/interpolated program word, and a list-code glued inside a larger
+  token are refused predictably; the argv is bounded at 128 slots, so a field-code storm collapses
+  safely. Expansion happens **at launch time**, and the result reaches `LauncherService` as an
+  argv list — `tests/test_applications_palette.py` asserts the exact vector that would hit
+  `create_subprocess_exec`/`launch_pty`, with no `sh`, no `-c`, and no unresolved code anywhere;
+  the standing exec-safety architecture test runs unchanged.
+* **A separate palette provider, the existing doors, `app_id = None`.** Discovered apps surface as
+  a second `textual.command.Provider` registered at *screen* level (`WorkspaceScreen.COMMANDS`),
+  which is what lets the P3 pin stand untouched: `NhsdApp.COMMANDS` is still exactly
+  `{AppCommandProvider}`, the first-party registry keeps one provider and all its semantics, and
+  every discovered hit reads `system app · <desktop-id>` next to its glyph so external programs
+  are visibly not nhsd apps. Icons map to a single text glyph (no image decoding — §10 holds).
+  Selection launches only on the explicit act, through the established routes: batch output rides
+  `LauncherService.launch` into the same `ProcessOutput` capture window `ctrl+r` builds;
+  **`Terminal=true` routes through NHSD's own terminal window** (`apps/terminal.create_with_argv`
+  hands the entry's argv to the unchanged `launch_pty` PTY lifecycle instead of `$SHELL`) — proven
+  live with a recording launcher and on the real pty with htop. Windows open via `WindowManager.open`
+  with `app_id = None`: a launched application is run data, §3's rule for external programs, never
+  a registry registration.
+* **Resilience, as the degrade rule demands.** An empty or unscanned discovery is a normal state
+  (the provider yields nothing); a missing binary or a stale entry that vanished since the scan
+  settles as a `FAILED` launch with the launcher's ordinary notification — no crash, no orphan,
+  no half-registered app; garbage in the scan tree does not prevent boot (asserted headless and
+  on the real pty, whose notification history carried exactly one bounded set of warnings). The
+  service is *injected at the launch path* (`main()` builds it; a bare `NhsdApp()` — every test,
+  every embedder — reads no host directory), following P7's `session_service` convention, which is
+  also what keeps the deterministic suite off the machine's real `/usr/share/applications`.
+* **Suite: 1206 → 1294 tests:** `tests/test_applications.py` +68 (parser keys/unknowns,
+  skip rules, malformed lines, invalid UTF-8, unreadable file, `TryExec` found/missing/
+  non-executable/never-run, multi-root precedence and user-shadow, garbage beside valid,
+  field-code grammar and safety cases, cache and warning non-accumulation, bounds) and
+  `tests/test_applications_palette.py` +20 (exact-argv-at-the-launcher with metacharacters and
+  Unicode, no shell/`-c` wrapper, no unresolved codes, `Terminal=true` routing stub + live
+  `launch_pty` proof, provider separation and `app_id=None`, empty/garbage/missing/stale
+  resilience, no-rescan-per-keystroke, the provider-registration pins). Existing registry,
+  palette, launcher, terminal and architecture-boundary suites run unchanged and green. A
+  real-PTY session (`.qwen/tmp/pty_p16.py`) listed this machine's actual apps, launched a real
+  `echo` to a real capture window, ran and killed real htop through the terminal window, degraded
+  its garbage fixtures to bounded warnings, and exited 0 with the tty restored, no survivors and
+  no zombies. Dependencies unchanged; the CLI is still exactly four flags; no new settings key,
+  no MIME engine, no menu hierarchy, no plugin system — those stay recorded non-goals.
+
 ## P15 — Global file search index (2026-10-11)
 
 * **"Where is that file?" over SSH, without a terminal-and-`find`.** `services/search.py` keeps a

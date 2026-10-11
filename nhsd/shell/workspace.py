@@ -36,6 +36,8 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.timer import Timer
 
+from nhsd.apps.registry import ApplicationsCommandProvider
+from nhsd.services.applications import ApplicationService
 from nhsd.services.config import ConfigService, LoadedConfig
 from nhsd.services.files import FileService
 from nhsd.services.launcher import (
@@ -130,6 +132,12 @@ class WorkspaceScreen(Screen):
     }
     """
 
+    # §11 P16: the second palette provider, registered at *screen* level — the desktop's own.
+    # `NhsdApp.COMMANDS` stays the registry's single first-party provider (§3's pin, and the
+    # standing palette test); discovered applications belong to the workspace, where their
+    # service's cache lives, and appear wherever the desktop itself is the calling screen.
+    COMMANDS = {ApplicationsCommandProvider}
+
     BINDINGS = [
         Binding("tab", "cycle_windows(1)", "Next window"),
         Binding("shift+tab", "cycle_windows(-1)", "Previous window"),
@@ -198,6 +206,7 @@ class WorkspaceScreen(Screen):
         config_source: str = "",
         config_service: Optional[ConfigService] = None,
         session_service: Optional[SessionService] = None,
+        applications: Optional[ApplicationService] = None,
     ) -> None:
         super().__init__()
         self._config = config
@@ -217,6 +226,10 @@ class WorkspaceScreen(Screen):
         # service means no restore and no save: the desktop starts clean every time, which is the
         # honest default for anything that did not ask for a session.
         self.session_service = session_service
+        # §11 P16: the same convention for `.desktop` discovery — `main()` builds the service, a
+        # screen without one never reads a host directory, and the Applications provider simply
+        # has no hits. Absence is the tested default; discovery is the launched desktop's state.
+        self.applications = applications
         # The theme service owns no Signal and touches no widget (§5): pure data answers to the
         # shell's questions, and the shell is what registers and applies the result.
         self.theme_service = ThemeService(config.theme)
@@ -317,6 +330,7 @@ class WorkspaceScreen(Screen):
             system=self.system,
             files=self.files,
             notify=self.notify_service,
+            applications=self.applications,
         )
         self._manager.windows_changed.subscribe(self, self._windows_changed)
         self.notify_service.notifications_changed.subscribe(self, self._bridge_notification)
@@ -327,6 +341,7 @@ class WorkspaceScreen(Screen):
         self._start_sweep()
         self._sync_taskbar()
         self._restore_session()
+        self._start_applications_scan()
 
     def on_unmount(self) -> None:
         """No timer, no subscription, no child process and no unsaved session may outlive the
@@ -714,6 +729,47 @@ class WorkspaceScreen(Screen):
         self._sweep = self.set_interval(
             self._sweep_seconds, self._on_system_tick, name="nhsd-system"
         )
+
+    def _start_applications_scan(self) -> None:
+        """§11 P16: one background desktop-entry scan at mount, and only one.
+
+        It runs on a worker (never on the loop, never per keystroke, and there is no interval
+        and no periodic rewalk — §8). Absent service means absent scan. The provider reads the
+        service's cache, so the palette is fully usable while this runs; a mid-scan open simply
+        shows what is there (possibly nothing yet), which is a normal state, not an error.
+        Malformed entries are reported through the notification service once (bounded, the
+        theme/session precedent, §6) — a bad file says so and the valid ones still appear.
+        """
+        if self.applications is None:
+            return
+        self.run_worker(self._applications_scan(), exclusive=True, group="applications-scan")
+
+    async def _applications_scan(self) -> None:
+        try:
+            await asyncio.to_thread(self.applications.refresh)
+        except Exception as error:  # noqa: BLE001 - discovery must never brick the desktop (§6)
+            LOG.warning("applications: scan failed (%s)", type(error).__name__)
+            self.notify_service.push(
+                "Applications",
+                f"application discovery failed ({type(error).__name__}); first-party apps unaffected",
+                "warning",
+                source="applications",
+            )
+            return
+        warnings = self.applications.drain_warnings()
+        for problem in warnings[:3]:
+            # A bounded set of the entries the service skipped — report, don't hide (§6). Paths
+            # and names are untrusted text, so markup is off (§9).
+            self.notify_service.push(
+                "Applications", problem, "warning", source="applications"
+            )
+        if len(warnings) > 3:
+            self.notify_service.push(
+                "Applications",
+                f"{len(warnings) - 3} more desktop entries were skipped",
+                "info",
+                source="applications",
+            )
 
     def _rearm_sweep(self) -> None:
         if self._sweep is not None and getattr(self, "_sweep_seconds", None) != self._config.system.sample_seconds:

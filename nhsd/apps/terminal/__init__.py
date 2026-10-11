@@ -9,6 +9,7 @@ what no longer exists is any desktop UI that reaches it (§0 P7 addendum for the
 
 from nhsd.apps import AppSpec
 from nhsd.apps.terminal.view import TerminalView
+from nhsd.util.text import strip_control
 
 TITLE = TerminalView.window_title
 
@@ -29,6 +30,27 @@ def create(desktop) -> TerminalView:
     )
 
 
+def create_with_argv(desktop, argv, title: str = "") -> TerminalView:
+    """§11 P16: the same window, running one *given* argv instead of `$SHELL`.
+
+    This is the `Terminal=true` door for discovered desktop entries: the exact `argv` (never a
+    command string, §9) goes to the same `launch_pty` path with the same PTY lifecycle, resize
+    discipline and close-with-window teardown every other terminal window has. `title` re-titles
+    the session line and the fallback window title; the empty title is "this is still a Terminal
+    window", which is what the class attribute already says.
+    """
+    view = TerminalView(
+        desktop.launcher,
+        desktop.config.launcher,
+        argv=tuple(str(part) for part in argv),
+        mode=desktop.config.terminal.mode,
+        capability=desktop.theme.capability,
+    )
+    if title:
+        view.window_title = strip_control(title)  # instance shadow: the window speaks the app's name
+    return view
+
+
 SPEC = AppSpec(
     id="terminal",
     title=TITLE,
@@ -37,4 +59,4 @@ SPEC = AppSpec(
     factory=create,
 )
 
-__all__ = ["SPEC", "TITLE", "TerminalView", "create"]
+__all__ = ["SPEC", "TITLE", "TerminalView", "create", "create_with_argv"]
