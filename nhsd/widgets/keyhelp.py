@@ -27,11 +27,25 @@ KEY_HELP: list[tuple[str, str]] = [
     ("ctrl+a", "about window"),
     ("ctrl+s", "system monitor"),
     ("ctrl+f", "file listing"),
+    # §11 P15: the global path index. `ctrl+backslash` is one classic byte (0x1C — the same
+    # wire lesson as P8's `ctrl+delete`: pick the chord the terminal actually sends, then bind
+    # its parsed name); the palette (`search`) is the second door onto the same registry.
+    ("ctrl+backslash", "search the file index"),
     ("ctrl+t", "terminal window"),
     ("ctrl+l", "editor (open/edit/save files)"),
     ("ctrl+g", "settings"),
+    # P13 tray: the modal's own keys (up/down row · enter read · a all read · c clear) are
+    # hinted inside the view; only the desktop-level door belongs in this table.
+    ("ctrl+b", "notification history (the taskbar ▲ n chip)"),
     ("tab", "focus next window"),
     ("shift+tab", "focus previous window"),
+    # P11 terminal navigation. Inside a screen-model terminal, `tab` belongs to the child
+    # (shell completion; measured — it was already the Input's chord in P7's line window),
+    # while `shift+tab` stays the desktop's. Scrollback is the terminal's own navigation.
+    ("shift+pageup", "terminal: scroll back a page"),
+    ("shift+pagedown", "terminal: scroll forward a page"),
+    ("shift+home", "terminal: oldest held line"),
+    ("shift+end", "terminal: back to live"),
     ("ctrl+w", "close the active window"),
     ("ctrl+n", "minimise the active window"),
     # P7 workspaces. §4's `alt+1..9` needs the kitty keyboard protocol — a classic terminal sends

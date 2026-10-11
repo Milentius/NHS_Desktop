@@ -20,6 +20,7 @@ of a stalled loop, not an invented one, and it is asserted on measured *overshoo
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import tempfile
 import time
@@ -1174,6 +1175,641 @@ class LargeDirectoryGateTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(view.loads, loads, "a sort or a filter touched the disk")
             self.assertLess(elapsed, SLOW_THRESHOLD, f"six sorts and four filters cost {elapsed:.2f}s")
             self.assertLessEqual(view.query_one(DataTable).row_count, 20)
+
+
+# -- §11 P14: copy, move, rename-collision, open-with ------------------------------------
+
+
+class FileMutationUiTest(ViewFixture):
+    """The keyboard mutation surface P14 completed: prompts, confirmations, refusals, the
+    bounded worker. Driven the way the user drives it — keys and dialogs — and asserted on
+    the filesystem plus the view's own accounting, never on helper bookkeeping.
+
+    The copy/move doors need no desktop: they are service calls behind the view's worker.
+    The doors that genuinely belong to the desktop — Open-with, the editor window, the
+    notification history — are tested in `FileOperationsDesktopTest` below.
+    """
+
+    def bump(self, directory: Path) -> None:
+        """The watcher's deterministic change, copied from `WatcherTest`'s lesson: tmpfs
+        mtimes are coarse, `os.utime` is exact."""
+        now = os.stat(directory).st_mtime_ns
+        os.utime(directory, ns=(now, now + 5_000_000_000))
+
+    async def settle(self) -> None:
+        await wait_until(lambda: not self.view._job_running(), self.pilot, timeout=10)
+
+    async def press_key(self, key: str) -> None:
+        await self.pilot.press(key)
+        await self.pilot.pause()
+
+    async def answer_prompt(self, typed: str) -> None:
+        await wait_until(lambda: isinstance(self.app.screen, PromptScreen), self.pilot)
+        await wait_until(lambda: isinstance(self.app.focused, Input), self.pilot)
+        if typed:
+            await self.pilot.press(*typed)
+        await self.pilot.press("enter")
+        await self.pilot.pause()
+
+    async def copy_via_prompt(self, row: str, dest: str) -> object:
+        if self.view is None:
+            await self.open_view()
+        view = self.view
+        before = len(view.job_reports)
+        await self.select(row)
+        await self.press_key("y")
+        await self.answer_prompt(dest)
+        await wait_until(lambda: len(view.job_reports) > before, self.pilot, timeout=15)
+        await self.settle()
+        return view.job_reports[-1]
+
+    async def move_via_prompt(self, row: str, dest: str) -> object:
+        if self.view is None:
+            await self.open_view()
+        view = self.view
+        before = len(view.job_reports)
+        await self.select(row)
+        await self.press_key("v")
+        await self.answer_prompt(dest)
+        await wait_until(lambda: len(view.job_reports) > before, self.pilot, timeout=15)
+        await self.settle()
+        return view.job_reports[-1]
+
+    async def test_y_copies_a_file_byte_exact_and_keeps_the_source(self):
+        view = await self.open_view()
+        result = await self.copy_via_prompt("small.txt", str(self.root / "bdir"))
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual((self.root / "bdir" / "small.txt").read_bytes(), b"x")
+        self.assertTrue((self.root / "small.txt").exists(), "a copy must not move the source")
+        self.assertGreater(view.loads, 1, "the listing refreshed once for the settled job")
+
+    async def test_y_copies_a_tree_recursively_byte_exact(self):
+        result = await self.copy_via_prompt("adir", str(self.root / "bdir"))
+        self.assertTrue(result.ok, result.error)
+        landed = self.root / "bdir" / "adir"
+        self.assertEqual((landed / "inner.txt").read_bytes(), b"inside")
+        self.assertEqual((landed / "sub" / "deep.txt").read_bytes(), b"deep")
+        self.assertEqual(result.files, 2, "two files planned, two landed")
+        self.assertTrue(self.view._can_paint())
+
+    async def test_a_copy_never_overwrites_it_lands_a_copy_slot(self):
+        view = await self.open_view()
+        before_bytes = (self.root / "small.txt").read_bytes()
+        result = await self.copy_via_prompt("small.txt", str(self.root))
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.destination.name, "small (copy).txt")
+        self.assertEqual((self.root / "small.txt").read_bytes(), before_bytes,
+                         "the original was not touched")
+
+    async def test_enter_on_the_copy_prompt_without_a_destination_writes_nothing(self):
+        view = await self.open_view()
+        before = len(view.job_reports)
+        await self.select("small.txt")
+        await self.press_key("y")
+        await self.answer_prompt("")  # empty submit == the esc answer: cancel
+        await self.pilot.pause()
+        self.assertEqual(len(view.job_reports), before, "the job never started")
+        self.assertFalse((self.root / "small (copy).txt").exists())
+
+    async def test_v_moves_a_file_same_device_and_the_source_disappears(self):
+        result = await self.move_via_prompt("big.txt", str(self.root / "bdir"))
+        self.assertTrue(result.ok, result.error)
+        self.assertTrue((self.root / "bdir" / "big.txt").is_file())
+        self.assertFalse((self.root / "big.txt").exists(), "a move leaves no second source")
+
+    async def test_a_cross_device_move_is_refused_and_the_planted_source_survives(self):
+        view = await self.open_view()
+        with mock.patch("os.rename", side_effect=OSError(errno.EXDEV, "cross-device link")):
+            result = await self.move_via_prompt("small.txt", str(self.root / "bdir"))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reason, "cross-device")
+        self.assertTrue((self.root / "small.txt").exists(),
+                        "the planted zombie source must survive the refusal")
+        self.assertFalse((self.root / "bdir" / "small.txt").exists())
+        self.assertIn("filesystems", result.error.lower(), "the report says why, in words")
+
+    async def test_a_move_onto_a_taken_name_asks_and_names_the_destination(self):
+        (self.root / "bdir" / "small.txt").write_bytes(b"OLD")
+        view = await self.open_view()
+        before = len(view.job_reports)
+        await self.select("small.txt")
+        await self.press_key("v")
+        await self.answer_prompt(str(self.root / "bdir"))
+        await wait_until(lambda: len(view.job_reports) > before, self.pilot, timeout=15)
+        await self.settle()
+        refusal = view.job_reports[-1]
+        self.assertFalse(refusal.ok)
+        self.assertEqual(refusal.reason, "exists")
+        # The refusal carries collision facts, so the view raises the confirmation — naming
+        # the actual destination — instead of silently stopping.
+        await wait_until(lambda: isinstance(self.app.screen, ConfirmScreen), self.pilot)
+        dialog = self.app.screen
+        self.assertIn("small.txt", dialog._title, "the dialog names the thing being replaced")
+        self.assertIn("bdir", dialog._question)
+        await self.pilot.press("n")
+        await self.pilot.pause()
+        self.assertEqual((self.root / "bdir" / "small.txt").read_bytes(), b"OLD",
+                         "a cancelled confirm wrote nothing over the destination")
+        self.assertTrue((self.root / "small.txt").exists(), "and the source stands")
+
+    async def test_confirming_the_move_collision_replaces_in_one_rename(self):
+        (self.root / "bdir" / "small.txt").write_bytes(b"OLD")
+        view = await self.open_view()
+        await self.select("small.txt")
+        await self.press_key("v")
+        await self.answer_prompt(str(self.root / "bdir"))
+        await wait_until(lambda: isinstance(self.app.screen, ConfirmScreen), self.pilot)
+        with mock.patch("os.rename", wraps=os.rename) as spy:
+            await self.pilot.press("y")
+            await wait_until(lambda: len(view.job_reports) >= 2, self.pilot, timeout=15)
+            await self.settle()
+        replacement = view.job_reports[-1]
+        self.assertTrue(replacement.ok, replacement.error)
+        self.assertEqual((self.root / "bdir" / "small.txt").read_bytes(), b"x")
+        self.assertFalse((self.root / "small.txt").exists())
+        self.assertEqual(spy.call_count, 1,
+                         "the confirmed move is exactly one os.rename — nothing else moved")
+
+    async def test_m_renaming_onto_a_taken_name_confirms_then_replaces(self):
+        view = await self.open_view()
+        await self.select("small.txt")
+        await self.press_key("m")
+        await wait_until(lambda: isinstance(self.app.screen, PromptScreen), self.pilot)
+        await wait_until(lambda: isinstance(self.app.focused, Input), self.pilot)
+        await self.pilot.press(*"big.txt")  # an existing name — §11 P14 asks, P4 refused
+        await self.pilot.press("enter")
+        await wait_until(lambda: isinstance(self.app.screen, ConfirmScreen), self.pilot)
+        dialog = self.app.screen
+        self.assertIn("big.txt", dialog._title)
+        self.assertIn("file", dialog._question, "the dialog states what is about to vanish")
+        self.assertTrue(view._can_paint())
+        await self.pilot.press("y")
+        await wait_until(lambda: len(view.results) >= 2, self.pilot, timeout=10)
+        self.assertTrue((self.root / "big.txt").read_bytes().startswith(b"x"),
+                        "small.txt replaced big.txt by name")
+        self.assertEqual((self.root / "big.txt").read_bytes(), b"x")
+        self.assertFalse((self.root / "small.txt").exists())
+
+    async def test_a_cancelled_rename_collision_leaves_both_files_alone(self):
+        view = await self.open_view()
+        await self.select("small.txt")
+        await self.press_key("m")
+        await wait_until(lambda: isinstance(self.app.screen, PromptScreen), self.pilot)
+        await wait_until(lambda: isinstance(self.app.focused, Input), self.pilot)
+        await self.pilot.press(*"big.txt")
+        await self.pilot.press("enter")
+        await wait_until(lambda: isinstance(self.app.screen, ConfirmScreen), self.pilot)
+        await self.pilot.press("escape")
+        await self.pilot.pause()
+        self.assertTrue((self.root / "small.txt").exists())
+        self.assertEqual((self.root / "big.txt").read_bytes(), b"x" * 5000)
+        self.assertFalse(view.has_class("busy"))
+
+    async def test_a_stale_rename_confirmation_refuses_a_substituted_destination(self):
+        """Race semantics, end to end: the *identity* shown is the identity re-checked. If the
+        destination is replaced while the confirmation travels, nothing is destroyed."""
+        view = await self.open_view()
+        source = self.root / "small.txt"
+        destination = self.root / "big.txt"
+        collision = view._service.collision_for(self.root, "big.txt")
+        self.assertIsNotNone(collision)
+        shown = collision.destination
+        shown.unlink()
+        shown.write_bytes(b"substituted while you were asked")
+        fresh_before = shown.read_bytes()
+        view._rename_overwrite_choice(True, source, "big.txt", collision)
+        await wait_until(lambda: len(view.results) >= 1, self.pilot, timeout=10)
+        result = view.results[-1]
+        self.assertFalse(result.ok, "the stale yes did not overwrite the new file")
+        self.assertEqual(result.reason, "identity-changed")
+        self.assertEqual(shown.read_bytes(), fresh_before, "the substitute is untouched")
+        self.assertTrue(source.exists(), "and the source was never moved")
+
+    async def test_Y_duplicates_in_place_without_a_prompt(self):
+        view = await self.open_view()
+        await self.select("small.txt")
+        await self.press_key("Y")
+        await wait_until(lambda: len(view.job_reports) >= 1, self.pilot, timeout=10)
+        await self.settle()
+        self.assertFalse(isinstance(self.app.screen, (PromptScreen, ConfirmScreen)),
+                         "the no-destination door never asks")
+        self.assertTrue((self.root / "small (copy).txt").is_file())
+        self.assertEqual((self.root / "small (copy).txt").read_bytes(), b"x")
+        self.assertTrue((self.root / "small.txt").exists())
+
+    async def test_a_copy_into_a_directory_outside_the_boundary_changes_nothing(self):
+        view = await self.open_view()
+        result = await self.copy_via_prompt("small.txt", str(self.home))
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reason, "outside")
+        self.assertFalse((self.home / "small.txt").exists(),
+                         "§9: the refusal happens before a single byte is written")
+
+    async def test_copy_changes_during_a_running_job_coalesce_into_the_end_refresh(self):
+        """The §8 coalescing rule extended to the P14 job: a watcher change under an
+        in-flight copy folds into the job's own single refresh — no scan per batch, and the
+        watcher comes out of it alive."""
+        view = await self.open_view()
+        before = view.loads
+        # A simulated in-flight job pins the state machine deterministically (the real
+        # end-to-end ride is asserted in `CopyResponsivenessTest`).
+        view._copy_id += 1
+        view._active_copy = view._copy_id
+        view._job = object()
+        self.bump(self.root)
+        view._watch.poll()
+        self.bump(self.root)
+        view._watch.poll()
+        self.assertEqual(view.watch_changes, 2, "the watcher noticed both changes")
+        self.assertTrue(view._pending_refresh, "and both folded into one pending refresh")
+        self.assertEqual(view.loads, before, "while the job ran, no scan started per change")
+        view._job = None
+        view._active_copy = 0
+        self.bump(self.root)
+        view._watch.poll()
+        self.assertEqual(view.watch_changes, 3)
+        await wait_until(lambda: view.loads == before + 1, self.pilot, timeout=10)
+        self.assertFalse(view._pending_refresh, "the one refresh honoured the pending flag")
+        # and the watcher is not wedged: another change still reloads.
+        self.bump(self.root)
+        view._watch.poll()
+        await wait_until(lambda: view.loads == before + 2, self.pilot, timeout=10)
+
+
+class FileOperationsDesktopTest(unittest.IsolatedAsyncioTestCase):
+    """The doors that genuinely belong to the desktop: **enter**/**O** hand a path to the
+    editor through `DesktopContext.open_app(id, path=…)` — registry id only, never a
+    command — and the settled jobs report through the same notification history P13 built.
+    """
+
+    size = (100, 30)
+
+    async def asyncSetUp(self) -> None:
+        from tests.helpers import close_nhsd_handlers
+
+        close_nhsd_handlers()
+        self.addCleanup(close_nhsd_handlers)
+        self._tmp = tempfile.TemporaryDirectory(prefix="nhsd-p14-desk-")
+        self.home = Path(self._tmp.name)
+        self.root = self.home / "box"
+        self.root.mkdir()
+        make_tree(self.root)
+        (self.root / "notes.md").write_text("# notes\nline two\n", encoding="utf-8")
+        env = {
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_STATE_HOME": str(self.home / ".local/state"),
+            "XDG_CACHE_HOME": str(self.home / ".cache"),
+            "XDG_DATA_HOME": str(self.home / ".local/share"),
+        }
+        self.patcher = mock.patch.dict(os.environ, env)
+        self.patcher.start()
+        self.addCleanup(self.patcher.stop)
+        self.addCleanup(self._tmp.cleanup)
+
+        config = default_config()
+        config.shell.show_clock = False
+        config.files.root = str(self.root)
+        self.app = NhsdApp(config)
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.workspace = self.app.screen
+        self.addAsyncCleanup(self._close)
+
+    async def _close(self) -> None:
+        try:
+            await self._session.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - teardown of a torn-down app is best effort
+            pass
+
+    async def _open_files(self) -> FilesView:
+        window = await self.workspace.context.open_app("files")
+        self.assertIsNotNone(window)
+        view = self.workspace.window_manager.record_for(window).content
+        await wait_until(lambda: view.loads > 0, self.pilot, timeout=10)
+        view.query_one(DataTable).focus()
+        await self.pilot.pause()
+        return view
+
+    def _select(self, view: FilesView, name: str) -> None:
+        window = view.page_slice()
+        index = [entry.name for entry in window].index(name)
+        view.query_one(DataTable).move_cursor(row=index)
+
+    async def _editor_view(self):
+        from nhsd.apps.editor.view import EditorView
+
+        record = self.workspace.window_manager.record_for_app("editor")
+        self.assertIsNotNone(record, "no editor window exists")
+        view = record.content
+        self.assertIsInstance(view, EditorView)
+        return view
+
+    async def test_enter_on_a_file_opens_it_in_the_editor(self):
+        view = await self._open_files()
+        self._select(view, "notes.md")
+        await self.pilot.press("enter")
+        editor = await wait_until(
+            lambda: self.workspace.window_manager.record_for_app("editor") is not None,
+            self.pilot, timeout=10,
+        )
+        self.assertTrue(editor)
+        ed = await self._editor_view()
+        await wait_until(lambda: ed.opens >= 1, self.pilot, timeout=10)
+        self.assertEqual(ed.area.text, "# notes\nline two\n")
+        self.assertEqual(ed.path, self.root / "notes.md")
+        self.assertFalse(ed.dirty, "a freshly opened file starts clean")
+
+    async def test_open_with_lists_the_registry_openers_and_launches_by_id(self):
+        from nhsd.apps import registry
+
+        view = await self._open_files()
+        self._select(view, "small.txt")
+        await self.pilot.press("O")
+        from nhsd.widgets.dialog import ChoiceScreen
+
+        await wait_until(lambda: isinstance(self.app.screen, ChoiceScreen), self.pilot)
+        dialog = self.app.screen
+        expected = tuple(
+            (spec.id, str(index + 1), spec.title)
+            for index, spec in enumerate(registry.openers())
+        )
+        self.assertEqual(dialog._options, expected,
+                         "the list is exactly the registry's, in registration order")
+        await self.pilot.press("1")  # the first opener: the editor
+        ed = await self._editor_view()
+        await wait_until(lambda: ed.opens >= 1, self.pilot, timeout=10)
+        self.assertEqual(ed.area.text, "x")
+
+    async def test_open_with_escape_opens_nothing(self):
+        view = await self._open_files()
+        self._select(view, "notes.md")
+        await self.pilot.press("O")
+        from nhsd.widgets.dialog import ChoiceScreen
+
+        await wait_until(lambda: isinstance(self.app.screen, ChoiceScreen), self.pilot)
+        await self.pilot.press("escape")
+        await self.pilot.pause()
+        self.assertIsNone(self.workspace.window_manager.record_for_app("editor"),
+                          "cancelling the choice opened no window")
+
+    async def test_a_copy_completion_lands_in_the_notification_history(self):
+        """P14 rode P13's tray from day one: the settled job posts through the desktop's
+        own channel, so the ▲ chip counts it and the history can show it."""
+        view = await self._open_files()
+        self._select(view, "small.txt")
+        await self.pilot.press("y")
+        await wait_until(lambda: isinstance(self.app.screen, PromptScreen), self.pilot)
+        await wait_until(lambda: isinstance(self.app.focused, Input), self.pilot)
+        await self.pilot.press(*(str(self.root / "bdir")))
+        await self.pilot.press("enter")
+        notes = self.workspace.context.notify
+        await wait_until(
+            lambda: any(n.source == "files" and "Copy" in n.title for n in notes.history),
+            self.pilot, timeout=15,
+        )
+        self.assertTrue((self.root / "bdir" / "small.txt").is_file())
+
+    async def test_open_app_carries_a_path_through_the_documented_channel(self):
+        """The literal contract: `DesktopContext.open_app(spec_id, **kwargs)` with `path=`.
+        Unknown ids still notify rather than raise; a registered body without the hook is
+        reported, never silently dropped."""
+        path = self.root / "notes.md"
+        window = await self.workspace.context.open_app("editor", path=path)
+        self.assertIsNotNone(window)
+        ed = await self._editor_view()
+        await wait_until(lambda: ed.opens >= 1, self.pilot, timeout=10)
+        self.assertEqual(ed.area.text, "# notes\nline two\n")
+        # re-open with a second path: the singleton is *re-targeted*, not merely refocused.
+        other = self.root / "second.txt"
+        other.write_text("second", encoding="utf-8")
+        await self.workspace.context.open_app("editor", path=other)
+        await wait_until(lambda: ed.opens >= 2, self.pilot, timeout=10)
+        self.assertEqual(ed.area.text, "second")
+
+    async def test_a_dirty_editor_is_guarded_before_an_external_open_replaces_it(self):
+        """P6's promise restated for a path that arrives from outside: an unsaved buffer is
+        asked about (and can be kept) before `request_path` touches it."""
+        view = await self._open_files()
+        self._select(view, "notes.md")
+        await self.pilot.press("enter")
+        ed = await self._editor_view()
+        await wait_until(lambda: ed.opens >= 1 and ed.area is not None, self.pilot, timeout=10)
+        ed.area.insert(" unsaved")  # user edits: dirty, close-guard armed
+        await wait_until(lambda: ed.dirty, self.pilot, timeout=5)
+        other = self.root / "other.txt"
+        other.write_text("incoming", encoding="utf-8")
+        notes_service = self.workspace.context.notify
+        opens_before = ed.opens
+        from nhsd.widgets.dialog import ChoiceScreen
+
+        await self.workspace.context.open_app("editor", path=other)
+        await wait_until(lambda: isinstance(self.app.screen, ChoiceScreen), self.pilot)
+        self.assertIsInstance(self.app.screen, ChoiceScreen,
+                              "the unsaved buffer was asked about, not discarded")
+        await self.pilot.press("c")  # cancel
+        await wait_until(
+            lambda: any(n.title == "Open with" for n in notes_service.history),
+            self.pilot, timeout=10,
+        )
+        self.assertTrue(ed.dirty, "cancel kept the unsaved bytes")
+        self.assertEqual(ed.path, self.root / "notes.md", "and kept the buffer in place")
+        self.assertEqual(ed.opens, opens_before, "the abandoned open read nothing from disk")
+        # ...and the other answer does the opposite: Discard hands the buffer over.
+        await self.workspace.context.open_app("editor", path=other)
+        await wait_until(lambda: isinstance(self.app.screen, ChoiceScreen), self.pilot)
+        await self.pilot.press("d")
+        await wait_until(lambda: ed.opens > opens_before, self.pilot, timeout=10)
+        self.assertEqual(ed.area.text, "incoming")
+        self.assertEqual(ed.path, other)
+        self.assertFalse(ed.dirty)
+
+    async def test_the_p14_surfaces_work_at_the_80x24_floor(self):
+        """The standard floor test for new surfaces: at 80×24 the copy prompt and the
+        collision confirm both mount, answer, and dismiss — the 79×23 refusal is the
+        desktop's existing behaviour and is asserted in `test_tray`."""
+        config = default_config()
+        config.shell.show_clock = False
+        config.files.root = str(self.root)
+        app = NhsdApp(config)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            workspace = app.screen
+            window = await workspace.context.open_app("files")
+            view = workspace.window_manager.record_for(window).content
+            await wait_until(lambda: view.loads > 0, pilot, timeout=10)
+            view.query_one(DataTable).focus()
+            await pilot.pause()
+            entries = view.page_slice()
+            view.query_one(DataTable).move_cursor(
+                row=[e.name for e in entries].index("small.txt")
+            )
+            await pilot.press("y")
+            await wait_until(lambda: isinstance(app.screen, PromptScreen), pilot)
+            await pilot.press("escape")  # cancelling at the floor must not wedge the view
+            await pilot.pause()
+            self.assertFalse(view.has_class("busy"))
+            self.assertEqual(view.job_reports, [], "no job started from a cancelled prompt")
+            # and the copy itself still works at the floor: prompt answered, file landed.
+            await pilot.press("y")
+            await wait_until(lambda: isinstance(app.screen, PromptScreen), pilot)
+            await wait_until(lambda: isinstance(app.focused, Input), pilot)
+            await pilot.press(*(str(self.root / "bdir")))
+            await pilot.press("enter")
+            await wait_until(lambda: (self.root / "bdir" / "small.txt").is_file(),
+                             pilot, timeout=15)
+
+
+
+
+class CopyResponsivenessTest(unittest.IsolatedAsyncioTestCase):
+    """§11 P14 §8 gate, on a real large copy: the walk runs in bounded `to_thread` hops, so
+    the UI loop must keep painting. p95 of the loop's reaction overshoot stays under
+    Textual's own 500 ms `SLOW_THRESHOLD` — and the paired control test proves this sampler
+    *would* notice a loop blocked by exactly that much. Same shape as the P4 100k-directory
+    gate and the workspace scan-p95 gate; the assertion is on overshoot, never on elapsed.
+    """
+
+    files = 120          # × 512 KiB = 60 MiB: well past one hop's budget, many hops deep
+    payload = 512 * 1024
+    size = (100, 30)
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory(prefix="nhsd-p14-copy-")
+        home = Path(cls._tmp.name)
+        cls.root = home / "box"
+        cls.src = cls.root / "mass"
+        cls.src.mkdir(parents=True)
+        blob = bytes(range(256)) * (cls.payload // 256)
+        for index in range(cls.files):
+            (cls.src / f"m{index:03d}").write_bytes(blob)
+        cls.service = FileService(
+            FilesSettings(root=str(cls.root), trash_dir=str(home / "trash"), page_rows=200,
+                          scan_batch=500)
+        )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._tmp.cleanup()
+
+    async def _run(self):
+        view = FilesView(self.service, self.root)
+        app = FileManagerApp(view)
+        self._session = app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await wait_until(lambda: view.loads > 0, self.pilot, timeout=20)
+        return view
+
+    async def _stop(self):
+        session, self._session = getattr(self, "_session", None), None
+        if session is not None:
+            try:
+                await session.__aexit__(None, None, None)
+            except Exception:  # pragma: no cover - teardown of a torn-down app
+                pass
+        for name in ("settled", "control"):  # free the 60 MiB copies between gates
+            import shutil
+            shutil.rmtree(self.root / name, ignore_errors=True)
+
+    async def sample_reaction_time(self, pilot, seconds: float) -> list[float]:
+        """Overshoot per tick of a 10 ms interval — the workspace gate's own sampler."""
+        drift: list[float] = []
+        interval = 0.01
+        due = time.perf_counter() + interval
+
+        def tick() -> None:
+            nonlocal due
+            now = time.perf_counter()
+            drift.append(max(0.0, (now - due) * 1000.0))
+            due = now + interval
+
+        timer = pilot.app.set_interval(interval, tick, name="p95-copy-sampler")
+        ticks_needed = int(seconds / interval)
+        while len(drift) < ticks_needed:
+            await pilot.pause(0.05)
+        timer.stop()
+        return drift
+
+    async def test_p95_reaction_time_stays_under_the_slow_threshold_during_a_copy(self):
+        view = await self._run()
+        self.addAsyncCleanup(self._stop)
+        destination = self.root / "settled"
+        before = view.loads
+        view._start_job("copy", self.src, destination)
+        drift: list[float] = []
+        running_at: list[bool] = []
+        interval = 0.01
+        due = time.perf_counter() + interval
+
+        def tick() -> None:
+            nonlocal due
+            now = time.perf_counter()
+            drift.append(max(0.0, (now - due) * 1000.0))
+            due = now + interval
+            if len(drift) in (1, 10, 25):
+                running_at.append(view._job_running())
+
+        timer = self.pilot.app.set_interval(interval, tick, name="p95-copy-sampler")
+        while len(drift) < 50:
+            await self.pilot.pause(0.05)
+        timer.stop()
+        self.assertTrue(view._job_running() or any(running_at),
+                        "the copy must still be walking while the loop is being sampled")
+        await wait_until(lambda: not view._job_running(), self.pilot, timeout=120)
+        self.assertEqual(len(list(destination.iterdir())), self.files,
+                         "the large copy did not land in full")
+        result = view.job_reports[-1]
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.files, self.files)
+        self.assertEqual(result.bytes, self.files * self.payload)
+        # coalescing rode the same job: one settled refresh, and the watcher stays alive.
+        self.assertGreaterEqual(view.loads, before + 1, "the settled job refreshed once")
+        now = os.stat(self.root).st_mtime_ns
+        os.utime(self.root, ns=(now, now + 5_000_000_000))
+        view._watch.poll()
+        awaited = view.loads
+        await wait_until(lambda: view.loads > awaited, self.pilot, timeout=20)
+        drift.sort()
+        p95 = drift[min(len(drift) - 1, int(len(drift) * 0.95))]
+        self.assertGreater(len(drift), 20, "too few samples to say anything about p95")
+        self.assertLess(
+            p95, SLOW_THRESHOLD * 1000.0,
+            f"p95 reaction time {p95:.0f} ms while {self.files} files were copied (§8 gate)",
+        )
+
+    async def test_the_copy_sampler_actually_notices_a_blocked_loop(self):
+        """The paired control: a gate that cannot fail is not a gate. Block the loop for
+        700 ms mid-copy and the same sampler must see it — so the gate above measures,
+        it does not decorate."""
+        view = await self._run()
+        self.addAsyncCleanup(self._stop)
+        destination = self.root / "control"
+        view._start_job("copy", self.src, destination)
+        await self.pilot.pause()
+        drift: list[float] = []
+        interval = 0.01
+        due = time.perf_counter() + interval
+
+        def tick() -> None:
+            nonlocal due
+            now = time.perf_counter()
+            drift.append(max(0.0, (now - due) * 1000.0))
+            due = now + interval
+            if len(drift) == 5:
+                time.sleep(SLOW_THRESHOLD + 0.2)  # the bug this control exists to catch
+
+        timer = self.pilot.app.set_interval(interval, tick, name="p95-copy-control")
+        while len(drift) < 40:
+            await self.pilot.pause(0.05)
+        timer.stop()
+        await wait_until(lambda: not view._job_running(), self.pilot, timeout=60)
+        self.assertGreater(
+            max(drift), SLOW_THRESHOLD * 1000.0,
+            "the measurement is too weak to prove the copy p95 gate means anything",
+        )
+
 
 
 if __name__ == "__main__":

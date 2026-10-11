@@ -12,10 +12,19 @@ from dataclasses import dataclass, field
 
 @dataclass
 class TerminalSettings:
-    """Minimum-size policy (§14 decision 3)."""
+    """Minimum-size policy (§14 decision 3) and the P11 render-mode choice."""
 
     min_cols: int = 80
     min_rows: int = 24
+    # §11 P11: the window's two faces. "screen" parses the pty stream into the P10 model and
+    # renders it (full-screen programs work *as window content*); "line" is the P7 5b-lite
+    # window — bounded log, TERM=dumb — kept shipped as the honest fallback where the model is
+    # not started. Anything else is a typo and is reset (§6: degrade, never brick).
+    mode: str = "screen"
+
+
+#: Accepted values of `terminal.mode` (§11 P11; the validator's enumeration, §6 style).
+TERMINAL_MODES: tuple[str, ...] = ("screen", "line")
 
 
 @dataclass
@@ -49,6 +58,11 @@ class LauncherSettings:
     output_lines: int = 500
     output_line_bytes: int = 512
     terminate_grace_seconds: float = 2.0
+    # §11 P11: the terminal's face travels with the settings the view already receives, so
+    # a directly-constructed `TerminalView(launcher, config.launcher)` honours
+    # `terminal.mode` exactly like the registry door. The validator mirrors the real
+    # `terminal.mode` in here at load time; nothing reads it as a second source of truth.
+    terminal_mode: str = "screen"
 
 
 @dataclass
@@ -80,6 +94,33 @@ class NotifySettings:
 
 
 @dataclass
+class SearchSettings:
+    """Bounds for the §11 P15 path index. The index is disposable cache (§6), and the walk is
+    bounded (§8), so every number here is a *ceiling*, not a promise of work."""
+
+    # Colon-separated absolute directories to index — the same shape as `$PATH`/`XDG_CONFIG_DIRS`
+    # (§6's rule for path lists). Empty means `$HOME`, like `files.root`; `/` is never accepted,
+    # so no default can index the whole system (§11 P15: "defaults must never index /").
+    # Items are validated by `services/search.py` when the index is planned, not here: knowing
+    # which roots *exist* and what they resolve through is the filesystem's answer, not the
+    # schema's.
+    roots: str = ""
+    # Hard ceiling on indexed paths. The walk stops at it and says "capped" rather than lying
+    # that the tree is small (§8's bound-and-be-honest rule, `files.max_entries` for the whole
+    # index). 100,000 is the phase's own gate size, so the default covers the promised use.
+    max_entries: int = 100000
+    # Rows the candidate filter may hand to `textual.fuzzy` for one query. The ranking cost is
+    # linear in this number, which is why it is a setting and not an unbounded fetch.
+    candidates: int = 2000
+    # Result rows materialised in the table at a time — P4's rule again: hits are data, not
+    # one widget per hit.
+    page_rows: int = 25
+    # Recursion ceiling below each root. Symlinks are never followed, so a walk cannot loop;
+    # depth bounds the pathological deep-chain case and the delete-the-subtree work instead.
+    max_depth: int = 24
+
+
+@dataclass
 class ThemeSettings:
     """§6: which theme is selected, and the capability override for lying terminals (§7)."""
 
@@ -102,6 +143,7 @@ class Config:
     system: SystemSettings = field(default_factory=SystemSettings)
     launcher: LauncherSettings = field(default_factory=LauncherSettings)
     files: FilesSettings = field(default_factory=FilesSettings)
+    search: SearchSettings = field(default_factory=SearchSettings)
     notify: NotifySettings = field(default_factory=NotifySettings)
     theme: ThemeSettings = field(default_factory=ThemeSettings)
 
@@ -119,6 +161,7 @@ SECTIONS: tuple[type, ...] = (
     SystemSettings,
     LauncherSettings,
     FilesSettings,
+    SearchSettings,
     NotifySettings,
     ThemeSettings,
 )
@@ -215,6 +258,10 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     if config.shell.clock_seconds <= 0:
         warnings.append("shell.clock_seconds must be > 0; reset to 1")
         config.shell.clock_seconds = 1.0
+    # §11 P11: the terminal's render mode is an enumerated string; an unknown value is a typo and
+    # the window still has to open on something honest — the model, the phase's shipped default.
+    _one_of(config.terminal, "mode", TERMINAL_MODES, "terminal.mode", warnings)
+    config.launcher.terminal_mode = config.terminal.mode
     # 80x24 is the supported floor; a lower value would draw the desktop on terminals the
     # architecture declares unsupported, so it is clamped up rather than trusted.
     if config.terminal.min_cols < 80 or config.terminal.min_rows < 24:
@@ -237,6 +284,13 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     _positive(config.files.watch_seconds, "files.watch_seconds", 1.5, config, warnings)
     _path_setting(config.files, "root", "files.root", warnings)
     _path_setting(config.files, "trash_dir", "files.trash_dir", warnings)
+    # §11 P15: the search index is a bounded cache. Every ceiling is clamped rather than trusted —
+    # an unbounded `max_entries` is the unbounded-memory failure §8 names, and the roots *items*
+    # are checked by the service when it plans the walk (the schema cannot ask the filesystem).
+    _bounded(config.search, "max_entries", 1000, 1_000_000, 100_000, warnings)
+    _bounded(config.search, "candidates", 50, 20_000, 2_000, warnings)
+    _bounded(config.search, "page_rows", 5, 200, 25, warnings)
+    _bounded(config.search, "max_depth", 1, 64, 24, warnings)
     _bounded(config.notify, "history_limit", 1, 1000, 100, warnings)
     # §4: workspaces are 1..4. Outside that range the desktop would either promise switching it
     # cannot show or refuse a configured single-workspace box, so out-of-range is clamped with a

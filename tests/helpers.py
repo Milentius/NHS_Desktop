@@ -198,11 +198,17 @@ def is_reaped(pid: int) -> bool:
 
 
 async def wait_until(predicate, pilot, timeout: float = 5.0) -> bool:
-    """Poll a condition through the pilot so no test depends on a single fixed sleep."""
-    waited = 0.0
-    while waited < timeout:
+    """Poll a condition through the pilot so no test depends on a single fixed sleep.
+
+    The budget is wall-clock time, not a count of pauses: on this box a `pilot.pause`
+    costs far more than its 0.05 s floor (headless `wait_for_idle` sleeps up to 1 s per
+    key), and a tick-counted timeout therefore cut waits short purely because the
+    harness ran slow. Real seconds are what the condition gets.
+    """
+    import time as _time
+    deadline = _time.monotonic() + timeout
+    while _time.monotonic() < deadline:
         if predicate():
             return True
         await pilot.pause(0.05)
-        waited += 0.05
     return bool(predicate())

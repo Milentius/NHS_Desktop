@@ -155,6 +155,26 @@ class VersionOutputTest(unittest.TestCase):
             os.environ.pop("COLORTERM", None)
             self.assertNotIn("COLORTERM", nhsd_main.version_text())
 
+    def test_version_prints_the_theme_services_tier(self):
+        """§11 P13 acceptance 6: one source of truth — `--version`'s tier IS `detect_capability`.
+
+        The old CLI ran Rich with the *tty* answer; the About panel ran the theme service. P13
+        unified them: this pins that `detected_colour_system()` and the service agree for every
+        terminal shape the suite names — which is what lets the About row honestly say
+        "`--version` prints this value".
+        """
+        from nhsd.services.theme import detect_capability
+
+        for env in (
+            {"TERM": "xterm"},
+            {"TERM": "xterm-256color"},
+            {"TERM": "xterm-256color", "COLORTERM": "truecolor"},
+            {"TERM": "dumb"},
+            {"TERM": "unknown"},
+        ):
+            with self.subTest(**env), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(nhsd_main.detected_colour_system(), detect_capability().value)
+
 
 class TextHelperTest(unittest.TestCase):
     def test_strip_control_removes_non_printing(self):

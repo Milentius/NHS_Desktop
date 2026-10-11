@@ -1,0 +1,79 @@
+iline 0 of the vim session
+line 1 of the vim session
+line 2 of the vim session
+line 3 of the vim session
+line 4 of the vim session
+line 5 of the vim session
+line 6 of the vim session
+line 7 of the vim session
+line 8 of the vim session
+line 9 of the vim session
+line 10 of the vim session
+line 11 of the vim session
+line 12 of the vim session
+line 13 of the vim session
+line 14 of the vim session
+line 15 of the vim session
+line 16 of the vim session
+line 17 of the vim session
+line 18 of the vim session
+line 19 of the vim session
+line 20 of the vim session
+line 21 of the vim session
+line 22 of the vim session
+line 23 of the vim session
+line 24 of the vim session
+line 25 of the vim session
+line 26 of the vim session
+line 27 of the vim session
+line 28 of the vim session
+line 29 of the vim session^[:set number
+gg20jjjj5k20|rx:colorscheme dark
+GH:set nonu
+ZZ[?1049h[22;0;0t[>4;2m[?1h=[?2004h[1;24r[?12h[?12l[22;2t[22;1t[27m[23m[29m[m[H[2J[?25l[24;1H"sample.txt" 4 lines, 59 bytes[1;1Hhi theresample line one
+second line here
+third line
+fourth
+[94m~                                                                               [6;1H~                                                                               [7;1H~                                                                               [8;1H~                                                                               [9;1H~                                                                               [10;1H~                                                                               [11;1H~                                                                               [12;1H~                                                                               [13;1H~                                                                               [14;1H~                                                                               [15;1H~                                                                               [16;1H~                                                                               [17;1H~                                                                               [18;1H~                                                                               [19;1H~                                                                               [20;1H~                                                                               [21;1H~                                                                               [22;1H~                                                                               [23;1H~                                                                               [1;1H[?25h[?4m[?2004l[>4;m[?2004h[>4;2m[?25l[mline 7 of the vim session
+line 8 of the vim session
+line 9 of the vim session
+line 10 of the vim session
+line 11 of the vim session[5;27H[K[6;1Hline 12 of the vim session[6;27H[K[7;1Hline 13 of the vim session[7;27H[K[8;1Hline 14 of the vim session[8;27H[K[9;1Hline 15 of the vim session[9;27H[K[10;1Hline 16 of the vim session[10;27H[K[11;1Hline 17 of the vim session[11;27H[K[12;1Hline 18 of the vim session[12;27H[K[13;1Hline 19 of the vim session[13;27H[K[14;1Hline 20 of the vim session[14;27H[K[15;1Hline 21 of the vim session[15;27H[K[16;1Hline 22 of the vim session[16;27H[K[17;1Hline 23 of the vim session[17;27H[K[18;1Hline 24 of the vim session[18;27H[K[19;1Hline 25 of the vim session[19;27H[K[20;1Hline 26 of the vim session[20;27H[K[21;1Hline 27 of the vim session[21;27H[K[22;1Hline 28 of the vim session[22;27H[K[23;1Hline 29 of the vim sessionhi theresample line one[23;50H[K[23;26H[?25h[?25l[24;1H[K[24;1H:set number[1;1H[38;5;130m      8 [mline 7 of the vim session
+[38;5;130m      9 [mline 8 of the vim session
+[38;5;130m     10 [mline 9 of the vim session
+[38;5;130m     11 [mline 10 of the vim session
+[38;5;130m     12 [mline 11 of the vim session
+[38;5;130m     13 [mline 12 of the vim session
+[38;5;130m     14 [mline 13 of the vim session
+[38;5;130m     15 [mline 14 of the vim session
+[38;5;130m     16 [mline 15 of the vim session
+[38;5;130m     17 [mline 16 of the vim session
+[38;5;130m     18 [mline 17 of the vim session
+[38;5;130m     19 [mline 18 of the vim session
+[38;5;130m     20 [mline 19 of the vim session
+[38;5;130m     21 [mline 20 of the vim session
+[38;5;130m     22 [mline 21 of the vim session
+[38;5;130m     23 [mline 22 of the vim session
+[38;5;130m     24 [mline 23 of the vim session
+[38;5;130m     25 [mline 24 of the vim session
+[38;5;130m     26 [mline 25 of the vim session
+[38;5;130m     27 [mline 26 of the vim session
+[38;5;130m     28 [mline 27 of the vim session
+[38;5;130m     29 [mline 28 of the vim session
+[38;5;130m     30 [mline 29 of the vim sessionhi theresample line one[23;34H[?25h[?25l[1;23r[1;1H[7L[1;24r[1;1H[38;5;130m      1 [mline 0 of the vim session
+[38;5;130m      2 [mline 1 of the vim session
+[38;5;130m      3 [mline 2 of the vim session
+[38;5;130m      4 [mline 3 of the vim session
+[38;5;130m      5 [mline 4 of the vim session
+[38;5;130m      6 [mline 5 of the vim session
+[38;5;130m      7 [mline 6 of the vim session[24;1H[K[1;9H[?25h[21;9H[22;9H[23;9H[?25l[1;23r[23;1H
+[1;24r[23;1H[38;5;130m     24 [mline 23 of the vim session[23;9H[?25h[18;9H[19C[?2004l[>4;m[?2004h[>4;2m[?25lx[?25h[?25l[24;1H:colorsche[?25hme dark[?25l[97m[41mE185: Cannot find color scheme 'dark'[18;28H[?25h[?25l[1;23r[m[1;1H[9M[1;24r[15;1H[38;5;130m     25 [mline 24 of the vim session
+[38;5;130m     26 [mline 25 of the vim session
+[38;5;130m     27 [mline 26 of the vim session
+[38;5;130m     28 [mline 27 of the vim session
+[38;5;130m     29 [mline 28 of the vim session
+[38;5;130m     30 [mline 29 of the vim sessionhi theresample line one
+[38;5;130m     31 [msecond line here
+[38;5;130m     32 [mthird line
+[38;5;130m     33 [mfourth[24;1H[K[23;9H[?25h[1;9H[?25l[24;1H:set nonu[1;1Hline 10 of the vim session[1;28H[K[2;1Hline 11 of the vim session[2;28H[K[3;1Hline 12 of the vim session[3;28H[K[4;1Hline 13 of the vim session[4;28H[K[5;1Hline 14 of the vim session[5;28H[K[6;1Hline 15 of the vim session[6;28H[K[7;1Hline 16 of the vim session[7;28H[K[8;1Hline 17 of the vim session[8;28H[K[9;1Hline 18 of the vim xession[9;28H[K[10;1Hline 19 of the vim session[10;28H[K[11;1Hline 20 of the vim session[11;28H[K[12;1Hline 21 of the vim session[12;28H[K[13;1Hline 22 of the vim session[13;28H[K[14;1Hline 23 of the vim session[14;28H[K[15;1Hline 24 of the vim session[15;28H[K[16;1Hline 25 of the vim session[16;28H[K[17;1Hline 26 of the vim session[17;28H[K[18;1Hline 27 of the vim session[18;28H[K[19;1Hline 28 of the vim session[19;28H[K[20;1Hline 29 of the vim sessionhi theresample line one[20;50H[K[21;1Hsecond line here[21;17H[K[22;1Hthird line[22;11H[K[23;1Hfourth[23;7H[K[1;1H[?25h[?2004l[>4;m[?25l[24;1H"sample.txt" 33 lines, 858 bytes written[23;2t[23;1t
+[?2004l[?1l>[?1049l[23;0;0t[?25h[>4;m

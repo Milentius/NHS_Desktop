@@ -48,12 +48,21 @@ def _dependency_version(package: str) -> str:
 
 
 def detected_colour_system() -> str:
-    """Ask Rich, not Textual, so this works before the app exists (§7: never trust $TERM alone)."""
-    try:
-        from rich.console import Console
+    """Ask Rich through `services/theme.py` — the *same* call the desktop's theme downgrade
+    makes, and the same answer the About panel prints (§7 "never trust `$TERM` alone", §11 P13:
+    one source of truth for the tier, three surfaces reporting it).
 
-        return str(Console().color_system or "none")
-    except Exception:  # pragma: no cover - Rich detection failures are environment-specific
+    `detect_capability` is Rich's detection with the desktop's forcing (`force_terminal`) and
+    the safe-floor mapping — so `--version` on a pipe reports the tier the environment *claims*,
+    exactly what the running desktop will paint with, instead of the old non-tty "none". The
+    name is imported lazily and `services/theme.py` imports no Textual at module scope: this is
+    the function `--version` runs, and the CLI must still never load the framework (§11 P0).
+    """
+    try:
+        from nhsd.services.theme import detect_capability
+
+        return detect_capability().value
+    except Exception:  # pragma: no cover - detection failures are environment-specific
         return "unknown"
 
 

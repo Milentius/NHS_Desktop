@@ -75,11 +75,15 @@ From §11 **P8 — Post-core**:
 
 From §13 **future expansion**:
 - Real terminal emulator → **P10 + P11 + P12** (the original "its own multi-session project", split
-  into pure model / widget integration / conformance so each has a green stopping point).
+  into pure model / widget integration / conformance so each has a green stopping point). **Delivered
+  2026-10-10: all three phases green, so §13's "Real terminal emulator" item is closed** — the
+  documented xterm-family subset, 24-bit colour passthrough at the truecolour tier (degraded
+  correctly at 256/8), and OSC 52 from children (P9 desktop copy + P12 child-emitted) all land;
+  **except** the two named extras below, which remain parked with unchanged reasons.
   - Sixel/24-bit image output and *full* xterm compliance → **parked** beyond P12 (P12 finalises the
-    documented subset; pillow refused by §10). Recorded, not dropped.
+    documented subset; pillow refused by §10). Recorded, not dropped — still parked after delivery.
   - OSC 52 clipboard → **P9** (desktop copy) + **P12** (child-emitted), so §13's terminal bullet's
-    "OSC 52 clipboard" clause lands.
+    "OSC 52 clipboard" clause lands. **Closed 2026-10-10.**
 - Tiling layout mode → **P20** (`20-tiling-layout.md`), placed late: it "changes the geometry model
   everywhere", so it goes after the additive phases and its precondition (free-floating works) is met.
 - Notification daemon / DBus integration → **parked**: §5 says over SSH there is no display server to
@@ -121,6 +125,22 @@ From §11 P4/P5/P6/P7 delivered-notes (in-phase deferrals, honoured here):
 
 ### Future phase index (recommended order; P10→P11→P12 must stay sequential)
 
+**Terminal project (P10→P11→P12) delivered 2026-10-10** — the three files each carry their
+delivered-note; P12's records the conformance subset and the two still-parked extras (sixel,
+full-xterm). P8 (survival/power) and P9 (clipboard) delivered 2026-10-08. **P13 (notification
+tray & capabilities/audit closeout) delivered 2026-10-10** — `13-notifications-tray-audit.md`
+carries the delivered note and addendum; its "Notification daemon / DBus integration" mapping
+row above stays **parked** exactly as written (P13 shipped the in-app half, which is what made
+the trigger unlikely). **P14 (file operations completion) delivered 2026-10-11** —
+`14-file-operations-completion.md` carries the delivered note and addendum; the two mapping
+rows feeding it (P4's "no rename-onto-existing / no copy-move", P6's "no open-with wiring") are
+now closed, the cross-device *refusal* is recorded policy there, and the "paste-into-directory
+clipboard model" line above stays **parked** exactly as written. **P15 (global file search
+index) delivered 2026-10-11** — `15-global-search-index.md` carries the delivered note and
+addendum; the "Global search index (`sqlite3` FTS)" mapping row above is closed on its *path*
+half exactly as reorganised ("the *path* index ships first and content FTS is a recorded
+split"), and that split stays **recorded, not dropped**. P16+ remain plans.
+
 | # | File | Objective (one line) |
 |---|---|---|
 | P8 | `08-session-survival-and-power.md` | tmux survive-a-drop wrapper, restart-desktop, power actions (no elevation) |
@@ -129,8 +149,8 @@ From §11 P4/P5/P6/P7 delivered-notes (in-phase deferrals, honoured here):
 | P11 | `11-terminal-widget-integration.md` | Render the model in `apps/terminal` over the P7 pty |
 | P12 | `12-terminal-conformance-hardening.md` | xterm-ops subset, truecolour, OSC 52 from children, soak |
 | P13 | `13-notifications-tray-audit.md` | Notification tray + capabilities/audit closeout |
-| P14 | `14-file-operations-completion.md` | Copy / move / rename-collision / open-with |
-| P15 | `15-global-search-index.md` | Bounded background file-name index + search app |
+| P14 | `14-file-operations-completion.md` | Copy / move / rename-collision / open-with — **delivered** |
+| P15 | `15-global-search-index.md` | Bounded background file-name index + search app — **delivered** |
 | P16 | `16-desktop-app-discovery.md` | `.desktop` manifest discovery (stdlib parse) |
 | P17 | `17-package-management-app.md` | apt/dpkg read view + print-the-command actions |
 | P18 | `18-editor-search-replace.md` | Editor find/replace + go-to-line (single buffer) |

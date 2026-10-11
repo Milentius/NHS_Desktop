@@ -309,6 +309,21 @@ class WindowManager:
             workspace=target,
         )
 
+    def set_title(self, record: WindowRecord, title: str) -> None:
+        """Re-title an open window (§11 P11: the terminal child's OSC title passthrough).
+
+        The title is the record's field — the window paints it, the taskbar copies it — so
+        one method updates the model and the two renders: `refresh_title()` for the title
+        bar, and the standing `windows_changed` publish so the taskbar button re-syncs.
+        No new mechanism, no schema change: this is the field every window already has.
+        """
+        if record.title == title:
+            return
+        record.title = title
+        if record.widget is not None:
+            record.widget.refresh_title()
+        self._publish()
+
     def close(self, record: WindowRecord) -> bool:
         """Unregister and remove a window.
 

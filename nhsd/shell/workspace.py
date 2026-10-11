@@ -51,9 +51,10 @@ from nhsd.services.theme import ThemeService
 from nhsd.settings import Config
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.panel import DesktopPanel
-from nhsd.shell.taskbar import SessionButton, Taskbar, WindowButton
+from nhsd.shell.taskbar import SessionButton, Taskbar, TrayButton, WindowButton
 from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
 from nhsd.widgets.keyhelp import KeyHelpScreen
+from nhsd.widgets.notifications import NotificationHistoryScreen
 from nhsd.widgets.process import ProcessOutput
 from nhsd.wm.manager import WindowManager
 from nhsd.wm.record import WindowRecord, WindowState
@@ -161,6 +162,15 @@ class WorkspaceScreen(Screen):
         Binding("ctrl+a", "open_app('about')", "About window"),
         Binding("ctrl+s", "open_app('system')", "System window"),
         Binding("ctrl+f", "open_app('files')", "Files window"),
+        # §11 P15: the search window. The first candidate was `ctrl+o` — and an existing
+        # acceptance test caught it: `test_wm.KeyboardTest.test_ctrl_o_is_gone_with_the_p1_scaffolding`
+        # pins that `ctrl+o` opens *no window* (P1's demo slot stays dead), and the editor
+        # independently owns `ctrl+o` as its Open key. The chord here is therefore
+        # `ctrl+backslash`: one classic byte (0x1C, mapped by 8.2.8's own table), bound by
+        # nothing — measured against `Input`/`TextArea`/`DataTable` binding lists — and
+        # proven on the real pty, the standard P8 set for `ctrl+delete`. The gate never
+        # bends: the test stayed, the key moved.
+        Binding("ctrl+backslash", "open_app('search')", "Search window"),
         Binding("ctrl+t", "open_app('terminal')", "Terminal window"),
         Binding("ctrl+l", "open_app('editor')", "Editor window"),
         Binding("ctrl+g", "open_app('settings')", "Settings window"),
@@ -172,6 +182,11 @@ class WorkspaceScreen(Screen):
         # entry either (§14 P3: the palette is the app launcher; a restart is not an app),
         # and the taskbar's `⏻ session` button is the mouse door to the same action.
         Binding("ctrl+delete", "session_menu", "Session menu"),
+        # §11 P13: the notification tray. `ctrl+b` is free (measured against 8.2.8's `Input`,
+        # `TextArea` and `ListView` binding tables — none takes it), the palette stays the
+        # registry's app list (§14 P3: the tray is not an application), and the taskbar's
+        # `▲ n` chip is the optional mouse door to the same action. Documented in keyhelp.
+        Binding("ctrl+b", "show_notifications", "Notification history"),
         Binding("question_mark", "show_key_help", "Help"),
     ]
 
@@ -360,9 +375,27 @@ class WorkspaceScreen(Screen):
         visible = tuple(r for r in self._manager.records if r.workspace == current)
         taskbar.sync_windows(visible, getattr(self._manager.active, "id", None))
         taskbar.set_workspace(current, self._manager.workspace_count)
+        self._sync_tray(taskbar)
 
-    def _bridge_notification(self, note: Notification) -> None:
-        """§5: the service holds the history, the shell is what makes it visible."""
+    def _sync_tray(self, taskbar: "Optional[Taskbar]" = None) -> None:
+        """Hand the service's unread count to the strip (event-driven only — §8, and §11 P13's
+        "no new interval for the tray"). Called from the notify signal and from start-up; the
+        count itself is the service's, never a second tally kept here."""
+        if taskbar is None:
+            taskbar = self.query_one_optional(Taskbar)
+            if taskbar is None:
+                return  # pre-compose (the signal can land during the screen's own mount turn)
+        taskbar.set_unread(self.notify_service.unread_count)
+
+    def _bridge_notification(self, note: "Optional[Notification]") -> None:
+        """§5: the service holds the history, the shell is what makes it visible.
+
+        P13: a `None` payload is a *state-only* change (mark-read / clear) — the tray repaints,
+        and nothing is toasted, because "3 notifications became read" is not a notification.
+        """
+        self._sync_tray()
+        if note is None:
+            return
         severity = {
             Severity.INFO: "information",
             Severity.WARNING: "warning",
@@ -755,6 +788,11 @@ class WorkspaceScreen(Screen):
         # reports, the screen acts).
         self.action_session_menu()
 
+    def on_tray_button_clicked(self, event: TrayButton.Clicked) -> None:
+        # The taskbar's `▲ n` is the mouse courtesy on the `ctrl+b` door (§7: every tray
+        # function has a keyboard route; the click is the optional second one).
+        self.action_show_notifications()
+
     # -- actions ---------------------------------------------------------------------
 
     def action_cycle_windows(self, delta: int = 1) -> None:
@@ -849,6 +887,15 @@ class WorkspaceScreen(Screen):
         if isinstance(self.app.screen, KeyHelpScreen):
             return
         self.app.push_screen(KeyHelpScreen())
+
+    def action_show_notifications(self) -> None:
+        """§11 P13: the tray's history view — one `ModalScreen` over the whole desktop (§4),
+        reading the one `NotifyService` history (§5). Not a palette entry: the palette is the
+        app list (§14 P3), and this is the shell's own surface, like the key help and the
+        session menu before it. `ctrl+b` and the taskbar `▲ n` click are its two doors."""
+        if isinstance(self.app.screen, NotificationHistoryScreen):
+            return
+        self.app.push_screen(NotificationHistoryScreen(self.notify_service))
 
     # -- session menu: restart + power actions (§11 P8) ---------------------------------
 

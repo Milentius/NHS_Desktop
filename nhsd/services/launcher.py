@@ -64,9 +64,13 @@ LOG = logging.getLogger("nhsd.launcher")
 # sidesteps StreamReader's line-length limit, which raises on a single long line.
 CHUNK_BYTES = 65536
 
-#: The `TERM` a pty child is handed (§11 P7). "dumb" is the honest answer: this window renders
-#: *lines*, so the child must not paint a screen — bash drops its colour prompts, vim refuses the
-#: full-screen UI and says why, and the escape scrubber below only has to mop up what still leaks.
+#: The `TERM` a pty child is handed when the caller says nothing (§11 P7). "dumb" is the honest
+#: answer for the *line* window: it renders lines, so the child must not paint a screen — bash
+#: drops its colour prompts, vim refuses the full-screen UI and says why, and the escape scrubber
+#: below only has to mop up what still leaks. P11 changes the default answer for the window, not
+#: for this constant: the screen-model caller passes `term=` per the §6 capability tier, and
+#: `PTY_TERM` remains the value for callers (and the line-mode fallback) with no screen behind the
+#: pty.
 PTY_TERM = "dumb"
 
 #: Escape sequences stripped from pty output. This is a *filter*, not a parser — the distinction
@@ -118,6 +122,10 @@ class Launch:
     pty_master: Optional[int] = field(default=None, repr=False)
     pty_rows: int = 0
     pty_cols: int = 0
+    # P11: a screen-model consumer of the raw byte stream. Set only via `launch_pty(on_bytes=...)`;
+    # when present, `_on_pty_readable` hands the reader's bytes to it *verbatim* and the line
+    # scrubbing below (and the stdout ring) stands down — the model owns the session's output.
+    pty_raw: Optional[Callable[[bytes], None]] = field(default=None, repr=False)
 
     @property
     def command(self) -> str:
@@ -541,17 +549,27 @@ class LauncherService:
         title: str = "",
         rows: int = 10,
         cols: int = 60,
+        term: Optional[str] = None,
+        env_extra: Optional[dict] = None,
+        on_bytes: Optional[Callable[[bytes], None]] = None,
     ) -> Launch:
         """Start a program on a **real pty** and track it like any other launch (§5, §11 P7).
 
-        This is the line-mode half of 5b: `pty.openpty()`, the child's stdio on the slave, the
-        master read with `loop.add_reader`. There is no VT parser and no screen model — output is
-        scrubbed of escape sequences and delivered as lines, and the child is deliberately told
-        `TERM=dumb` so it does not paint a screen this window cannot emulate (§0 P7 addendum).
-        What *is* complete: the process is spawned, tracked, signalled and reaped through the
-        same machinery as every other child, so "no orphaned children, no zombies" holds by
-        construction, and a failure is a `FAILED` launch plus a notification — never an exception
-        that eats the window.
+        This is the pty half of the terminal: `pty.openpty()`, the child's stdio on the slave, the
+        master read with `loop.add_reader`. The P7 contract — spawn, tracked, signalled, reaped
+        through the same machinery as every other child, failures as `FAILED` launches plus a
+        notification, never an exception — is what P11 builds *on*, not changes.
+
+        P11 adds exactly three opt-in keywords; omitting them reproduces the P7 behaviour byte
+        for byte (the line terminal and every existing caller is untouched):
+
+        * `term` — the child's `TERM`, chosen by the caller per the §6 capability tier
+          (`PTY_TERM` still answers when nobody does — §7: the claim follows what is rendered);
+        * `env_extra` — further environment for the child (`COLORTERM` at the truecolour tier —
+          nothing is advertised the caller's renderer cannot show);
+        * `on_bytes` — the reader's chunks handed **verbatim** to a screen model. With a consumer
+          the escape scrubber and the line-splitting stand down: the model parses the stream, and
+          scrubbing first would only duplicate the work and lose the bytes the model must see.
         """
         if isinstance(argv, str):
             try:
@@ -571,6 +589,7 @@ class LauncherService:
             title=title or display_name(argv_list),
             stdout=deque(maxlen=cap),
             stderr=deque(maxlen=cap),
+            pty_raw=on_bytes,
         )
         self._launches[launch.id] = launch
         LOG.info("pty launch %s", launch.command)
@@ -580,37 +599,48 @@ class LauncherService:
             return self._finish_failed(
                 launch, f"cannot open a terminal ({error.strerror or 'unsupported'})"
             )
-        try:
-            self._set_winsize(slave_fd, rows, cols)
-            home = paths.home_dir()
-            process = await asyncio.create_subprocess_exec(
-                *argv_list,
-                stdin=slave_fd,
-                stdout=slave_fd,
-                stderr=slave_fd,
-                # Own session → own process group: `close`/shutdown signals the whole tree, the
-                # same rule as the batch path (§5), and the child cannot touch the desktop's tty.
-                start_new_session=True,
-                cwd=str(home) if home.is_dir() else None,
-                env={**os.environ, "TERM": PTY_TERM},
-            )
-        except FileNotFoundError:
-            os.close(master_fd)
-            return self._finish_failed(launch, f"{argv_list[0]}: command not found")
-        except PermissionError:
-            os.close(master_fd)
-            return self._finish_failed(launch, f"{argv_list[0]}: permission denied")
-        except OSError as error:
-            os.close(master_fd)
-            return self._finish_failed(launch, error.strerror or str(error))
-        finally:
-            # The parent never uses the slave side; holding it open would keep the master from
-            # ever reporting EOF. (On success it is closed here, after the exec consumed it.)
+        # The fd handoff must be atomic with respect to cancellation. CPython spawns
+        # subprocesses through an internal worker thread whose fork cannot be aborted
+        # mid-flight; if this coroutine died with the spawn in flight, a closing `finally`
+        # here would run *after* the freed numbers were recycled by the next launch —
+        # closing that next session's master and handing its child a queue nobody can
+        # read (measured in P11 as the vanishing first line of a later terminal window:
+        # the master EAGAINs forever while the child has long since printed). The shield
+        # below makes the spawn finish *here* even under cancellation, so every fd this
+        # call opened is closed only by this call.
+        spawn = asyncio.ensure_future(
+            self._exec_on_slave(argv_list, slave_fd, rows, cols, term, env_extra)
+        )
+        process = None
+        cancelled = False
+        while process is None:
             try:
-                os.close(slave_fd)
-            except OSError:  # pragma: no cover - the fd was already handed to the child
-                pass
-
+                process = await asyncio.shield(spawn)
+            except asyncio.CancelledError:
+                cancelled = True  # the window died mid-spawn; the fork still lands, then we reap
+            except FileNotFoundError:
+                self._close_pty_fds(master_fd)
+                return self._finish_failed(launch, f"{argv_list[0]}: command not found")
+            except PermissionError:
+                self._close_pty_fds(master_fd)
+                return self._finish_failed(launch, f"{argv_list[0]}: permission denied")
+            except OSError as error:
+                self._close_pty_fds(master_fd)
+                return self._finish_failed(launch, error.strerror or str(error))
+        if cancelled or self._closing:
+            # Nobody asked for this session any more (window cancelled mid-spawn, or the
+            # desktop is shutting down): kill the group and close the fds — the same
+            # promise `close_pty` makes, made here because its caller is gone.
+            self._signal_group(launch, signal.SIGKILL)
+            with contextlib.suppress(Exception):
+                process.kill()
+            launch.stop_requested = True
+            launch.state = ProcessState.STOPPED
+            launch.exit_code = None
+            launch.ended_at = time.time()
+            self._publish(launch)
+            self.forget(launch.id)
+            return launch
         launch.process = process
         launch.pid = process.pid
         launch.pty_master = master_fd
@@ -621,12 +651,62 @@ class LauncherService:
         launch.watch = loop.create_task(self._supervise_pty(process, launch))
         return launch
 
+    async def _exec_on_slave(
+        self,
+        argv_list: list,
+        slave_fd: int,
+        rows: int,
+        cols: int,
+        term: Optional[str],
+        env_extra: Optional[dict],
+    ) -> asyncio.subprocess.Process:
+        """The spawn half of `launch_pty`, run shielded so cancellation cannot orphan an fd."""
+        self._set_winsize(slave_fd, rows, cols)
+        home = paths.home_dir()
+        child_env = {**os.environ, "TERM": PTY_TERM if term is None else term}
+        if env_extra:
+            child_env.update(env_extra)
+        try:
+            return await asyncio.create_subprocess_exec(
+                *argv_list,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                # Own session → own process group: `close`/shutdown signals the whole tree, the
+                # same rule as the batch path (§5), and the child cannot touch the desktop's tty.
+                start_new_session=True,
+                cwd=str(home) if home.is_dir() else None,
+                env=child_env,
+            )
+        finally:
+            # The parent never uses the slave side; holding it open would keep the master from
+            # ever reporting EOF. (On success it is closed here, after the exec consumed it.)
+            try:
+                os.close(slave_fd)
+            except OSError:  # pragma: no cover - the fd was already handed to the child
+                pass
+
+    @staticmethod
+    def _close_pty_fds(master_fd: int) -> None:
+        with contextlib.suppress(OSError):  # pragma: no cover - the fd was closed by a branch
+            os.close(master_fd)
+
     def write_pty(self, launch: Launch, text: str) -> bool:
         """Send one line of input to the child (the view supplies the newline; we do not invent one)."""
+        return self.write_pty_bytes(launch, text.encode("utf-8", "replace"))
+
+    def write_pty_bytes(self, launch: Launch, data: bytes) -> bool:
+        """Send raw bytes to the child (§11 P11: key encodings are bytes, not lines).
+
+        The line-mode `write_pty` is this method with the UTF-8 step made explicit — same
+        fd, same lifecycle, same honest `False` when the session is gone. Control bytes
+        (CR, ESC, the SS3 arrows) must reach the child byte-exact; a string API would
+        invite somebody to "helpfully" translate them.
+        """
         if launch.pty_master is None or not launch.alive:
             return False
         try:
-            os.write(launch.pty_master, text.encode("utf-8", "replace"))
+            os.write(launch.pty_master, data)
         except OSError as error:
             if error.errno == errno.EIO:
                 self._pty_teardown(launch)  # the child is gone: stop reading, say nothing loud
@@ -646,6 +726,11 @@ class LauncherService:
 
     def close_pty(self, launch: Launch) -> Launch:
         """End the session and its whole process group now (window close, §11 P7 cleanup)."""
+        if launch.pty_raw is not None:
+            # P11: the byte sink is the view that is closing. Dropping it now makes any reader
+            # callback still in flight a no-op against the dead window — the model would be
+            # written to by nobody and nobody must be written to by it.
+            launch.pty_raw = None
         if not launch.alive:
             self._pty_teardown(launch)
             return launch
@@ -676,7 +761,12 @@ class LauncherService:
         return True
 
     def _on_pty_readable(self, launch: Launch) -> None:
-        """Drain the master after a read-readiness edge: scrub, line-split, absorb, publish (§8).
+        """Drain the master after a read-readiness edge: model or lines, publish (§8).
+
+        Two consumers, one reader. With a `pty_raw` sink (P11's screen model) the chunk goes out
+        **verbatim** — every byte the model must parse, nothing more copied (§8) — and the
+        line/scrub path stands down: the renderer reads the model, and the rings would only
+        duplicate it. Without one, the P7 contract stands exactly as written below.
 
         Every chunk ends a *line*, newline-terminated or not — the trailing fragment is rendered
         as it stands rather than held. That is the difference from the batch pump, and it is what
@@ -694,6 +784,9 @@ class LauncherService:
             return
         if not data:
             self._pty_teardown(launch)
+            return
+        if launch.pty_raw is not None:
+            launch.pty_raw(data)
             return
         text = _ANSI_ESCAPE.sub("", data.decode("utf-8", "replace"))
         text = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -713,6 +806,12 @@ class LauncherService:
         if fd is None:
             return
         launch.pty_master = None
+        # Close the fd *last*. If the reader callback can still be scheduled, a closed
+        # number hands it a spurious EBADF/EIO — and if that read is the child's first,
+        # the old code tore the session down while the child was still alive (measured
+        # in P11: the window lost its stream and never recovered). Order: unregister,
+        # then close, so a live selector never points at a recycled number (§11 P7's
+        # fd-discipline promise, enforced in the one order that honours it).
         try:
             asyncio.get_running_loop().remove_reader(fd)
         except RuntimeError:  # pragma: no cover - teardown after the loop is gone
@@ -781,8 +880,11 @@ class LauncherService:
         targets = self.running
         for launch in targets:
             launch.stop_requested = True
-            self._pty_teardown(launch)
+            # Signal *before* the master close — the order `close_pty` learned in P11:
+            # a child that wins the race may still print, and bytes arriving after the
+            # teardown would read a recycled fd number as if they were ours.
             self._signal_group(launch, signal.SIGKILL)
+            self._pty_teardown(launch)
         for _ in range(100):
             if not any(launch.alive for launch in targets):
                 break
@@ -801,9 +903,9 @@ class LauncherService:
         count = 0
         for launch in self.running:
             launch.stop_requested = True
-            self._pty_teardown(launch)
             if self._signal_group(launch, signal.SIGKILL):
                 count += 1
+            self._pty_teardown(launch)
         return count
 
     # -- internals -----------------------------------------------------------------

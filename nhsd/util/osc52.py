@@ -126,12 +126,60 @@ def fits(text: str) -> bool:
     return payload_for(text).status is Status.COPIED
 
 
+# -- the child side of the seam (§11 P12: a program's OSC 52 → this same plumbing) -----------------
+
+#: The clipboard-selection letters a child may name after `52;` (xterm's OSC 52 grammar): `c` the
+#: clipboard, `p` primary, `s` secondary, `0`–`7` cut buffers, and combinations like `cp`. The seam
+#: emits the *clipboard* selection regardless of which the child named (§11 P9's one wire form), so
+#: this set is validation, not routing — a request naming a selection outside it is refused.
+_CLIPBOARD_SELECT = frozenset("cps01234567")
+
+
+def decode_request(data: str) -> "Optional[str]":
+    """Decode a child's OSC 52 request into the clipboard *text* it asks for, or `None` to refuse.
+
+    §9's rule made concrete: **child output is data, validated before it can touch the clipboard.**
+    The `OscEvent.data` for code 52 is `Pc ; Pd` — a selection list and a base64 payload. This is
+    the *read* half of the seam and the only place that grammar is interpreted, so §11-P9's one-seam
+    guarantee (the architecture test greps the package for a second `\x1b]52` writer) still holds —
+    nothing here builds a sequence, it turns untrusted bytes into either a string for `emit` or a
+    refusal:
+
+    * a query (`Pd` is `?`) → `None`. There is no OSC 52 read-back (§11 P9: unproven round trip),
+      and answering would leak the user's clipboard to the child — a §9 confidentiality failure.
+    * a malformed selection (empty, or a letter outside `_CLIPBOARD_SELECT`) → `None`.
+    * a payload that is not valid base64 → `None` (`validate=True`, so stray characters are a
+      refusal, never silently dropped like xterm's lenient reader — a corrupt clipboard is worse
+      than no clipboard).
+    * a payload that decodes to zero bytes → `None`: setting the clipboard to nothing is what an
+      empty copy means, and `payload_for` already treats that as not-a-write.
+    * a real, well-formed set request → the decoded bytes as a `str`, surrogateescape so *binary*
+      clipboard content round-trips back through `emit` byte-exact (the same handler `payload_of`
+      encodes with; a child that copies non-UTF-8 bytes gets exactly those bytes onto the wire).
+
+    The size cap is *not* decided here — the seam (`payload_for`/`emit`) owns that single
+    decision, so the child's request is bounded by the identical 64 KiB rule as a user copy."""
+    selection, sep, payload = data.partition(";")
+    if not sep or payload == "?":
+        return None  # no `;Pd` half, or a read query we do not answer
+    if not selection or any(ch not in _CLIPBOARD_SELECT for ch in selection):
+        return None  # malformed / unknown clipboard selection
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except (ValueError, TypeError):
+        return None  # not clean base64 (§9: refuse, never forward garbage to the clipboard)
+    if not raw:
+        return None  # empty clipboard text is a non-write (§11 P9)
+    return raw.decode("utf-8", "surrogateescape")
+
+
 __all__ = [
     "MAX_CLIPBOARD_BYTES",
     "OSC_PREFIX",
     "OSC_TERMINATOR",
     "Outcome",
     "Status",
+    "decode_request",
     "emit",
     "encode",
     "fits",

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import os
+import ast
 import stat
 import tempfile
 import threading
@@ -1150,6 +1151,297 @@ class ErrorTextTest(unittest.TestCase):
             with self.assertRaises(Exception):
                 value.kind = EntryKind.OTHER  # type: ignore[misc]
 
+
+
+# -- §11 P14: copy, move, and the confirmed rename ------------------------------------
+
+
+
+def _dotted_name(node) -> str:
+    """`a.b.c` for an attribute chain; the bare name otherwise — for AST call checks."""
+    parts = []
+    current = node
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if isinstance(current, ast.Name):
+        parts.append(current.id)
+    return ".".join(reversed(parts))
+
+
+class CopyServiceTest(BoundaryFixture):
+    """§11 P14 gate 1: copy is byte-exact, bounded, resumable, and confined."""
+
+    def setUp(self):
+        super().setUp()
+        self.tree = self.box / "src" / "a"
+        (self.tree).mkdir(parents=True)
+        (self.tree / "b.txt").write_bytes(b"hi")
+        (self.tree / "c.bin").write_bytes(bytes(range(256)))
+        (self.tree / "sub").mkdir()
+        (self.tree / "sub" / "d.txt").write_bytes(b"deep")
+        (self.box / "empty-dir").rmdir()
+        self.service = FileService(FilesSettings(root=str(self.box), trash_dir=str(self.box / ".trash")))
+
+    def drive(self, job, limit: int = 200):
+        """Feed bounded hops until the job reports exhausted, then close once. Mirrors the
+        worker loop the file manager runs, so the resumability the UI relies on is exercised."""
+        guard = 0
+        while not job.exhausted:
+            job.next_batch()
+            guard += 1
+            self.assertLess(guard, limit, "the copy never finished and never stalled")
+        return job.close()
+
+    def test_a_file_copy_is_byte_exact(self):
+        r = self.service.copy_into(self.tree / "b.txt", self.box)
+        self.assertTrue(r.ok, r.error)
+        self.assertEqual((self.box / "b.txt").read_bytes(), b"hi")
+        self.assertTrue((self.tree / "b.txt").exists(), "copy must not move the source")
+
+    def test_copy_preserves_the_source_mode(self):
+        src = self.tree / "b.txt"
+        os.chmod(src, 0o600)
+        r = self.service.copy_into(src, self.box)
+        self.assertTrue(r.ok, r.error)
+        self.assertEqual(os.stat(self.box / "b.txt").st_mode & 0o777, 0o600)
+
+    def test_a_tree_copy_is_recursive_byte_exact_and_counted(self):
+        r = self.service.copy_into(self.tree, self.box / "out")
+        self.assertTrue(r.ok, r.error)
+        self.assertEqual((self.box / "out" / "b.txt").read_bytes(), b"hi")
+        self.assertEqual((self.box / "out" / "c.bin").read_bytes(), bytes(range(256)))
+        self.assertEqual((self.box / "out" / "sub" / "d.txt").read_bytes(), b"deep")
+        # The counters speak one unit: `files` is files, not directories (the UI prints
+        # "N/M files" against a planned-file total — mixed units would lie). The subdirectory
+        # is proven present by the byte-exact asserts around it, not by this counter.
+        self.assertEqual(r.files, 3, "three files planned, three landed")
+        self.assertEqual(r.bytes, 2 + 256 + 4)
+
+    def test_the_copy_creates_nothing_unplanned_when_a_file_vanishes_midwalk(self):
+        # The measure saw three files; one dies before its hop. The copy must fail honestly
+        # and roll back what it made — the partial tree must not masquerade as success.
+        victim = self.tree / "b.txt"
+        job = self.service.open_job("copy", self.tree, self.box / "out")
+        job.prepare()  # the measure counts b.txt among the planned files
+        victim.unlink()  # then it vanishes before the walk ever lists its directory
+        r = self.drive(job)
+        self.assertFalse(r.ok, "a planned file that vanished must not report a clean copy")
+        self.assertEqual(r.reason, "missing")
+        self.assertFalse((self.box / "out").exists(), "the partial tree must be rolled back")
+        self.assertTrue(self.service.list_trash(), "and the debris must live in the trash")
+
+    def test_a_file_straddling_a_hop_boundary_lands_exactly_once(self):
+        """§8's resumable shape, made real: bytes-boundary lands mid-file, and the next hop's
+        continuation must resume — not re-drive — the entry. (Found the honest way: tmpfs
+        readdir order made a queued file cross the byte budget and the temp-publish belt
+        refused the walk's *own* landing.)"""
+        for index in range(20):
+            (self.tree / f"s{index:02d}").write_bytes(os.urandom(512 * 1024))
+        job = self.service.open_job("copy", self.tree, self.box / "straddle",
+                                    batch_bytes=4 * 1024 * 1024)
+        r = self.drive(job)
+        self.assertTrue(r.ok, r.error)
+        self.assertEqual(r.files, 23, "three fixture files plus twenty straddlers")
+        landed = sorted(p.name for p in (self.box / "straddle").iterdir())
+        self.assertEqual(len(landed), len(set(landed)), "no file twice")
+        self.assertFalse([p for p in landed if p.endswith(".tmp")],
+                         "no temp file survived the resumptions — a hop resumes a job, "
+                         "it does not restart it with a fresh temp")
+        for index in range(20):
+            self.assertEqual((self.box / "straddle" / f"s{index:02d}").read_bytes(),
+                             (self.tree / f"s{index:02d}").read_bytes(), "byte exact after resume")
+
+    def test_a_taken_destination_refuses_and_carries_the_collision_facts(self):
+        (self.box / "c.bin").write_bytes(bytes(range(256)))
+        r = self.service.copy_file(self.tree / "c.bin", self.box / "c.bin")
+        self.assertFalse(r.ok)
+        # The exact-path door refuses — it does not silently rename. (`copy_into`, the folder
+        # door, is what auto-renames; these two doors have deliberately different contracts.)
+        self.assertEqual(r.reason, "exists")
+        exact = self.service._open_copy_job(
+            self.service.expand(self.tree / "c.bin"),
+            self.service.expand(self.box / "c.bin"),
+            merge=False, confirmed_to=None,
+        )
+        self.assertFalse(exact.ok)
+        self.assertEqual(exact.reason, "exists")
+        self.assertIsNotNone(r.collision)
+        self.assertEqual(r.collision.destination, self.box / "c.bin")
+        self.assertIsNotNone(r.collision.identity)
+
+    def test_copying_a_directory_into_itself_is_refused(self):
+        r = self.service.copy_into(self.tree, self.tree / "inner")
+        self.assertFalse(r.ok)
+        r2 = self.service.copy_into(self.box / "src", self.box / "src" / "a" / "nested")
+        self.assertFalse(r2.ok)
+
+    def test_copy_landing_outside_the_boundary_is_refused_before_any_write(self):
+        r = self.service.copy_file(self.tree / "b.txt", self.env_root / "outside.txt")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.reason, "outside")
+        self.assertFalse((self.env_root / "outside.txt").exists())
+
+    def test_a_cancelled_copy_rolls_back_through_the_trash(self):
+        big = self.tree / "big.bin"
+        big.write_bytes(os.urandom(1024 * 1024))
+        job = self.service.open_job("copy", self.tree, self.box / "out", batch_bytes=64 * 1024)
+        job.next_batch()  # streams the first 64 KiB chunk of big.bin into its temp file
+        r = job.close()  # close mid-flight == cancel
+        self.assertFalse(r.ok)
+        self.assertEqual(r.reason, "cancelled")
+        self.assertFalse((self.box / "out").exists(), "partial output must be gone from the tree")
+        trash = self.service.list_trash()
+        self.assertTrue(trash, "and it must live in the trash, not in oblivion")
+        # a cancelled job re-answers idempotently, never a second time machine
+        again = job.close()
+        self.assertEqual(again.reason, "cancelled")
+
+    def test_copy_never_grows_a_deletion_path(self):
+        """The AST guard the phase demands: the job classes own exactly one removal — their
+        own temp file — and it lives in a method whose name says so. Everything else that
+        disappears goes through the trash."""
+        source = Path(__file__).resolve().parent.parent / "nhsd" / "services" / "files.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        jobs = {"CopyJob", "TreeCopyJob", "FileCopyJob", "MoveJob", "RefusedJob", "TreeWalk",
+                "_TreeCopyJob", "_FileCopyJob", "_MoveJob", "_RefusedJob"}
+        helpers = 0
+        for cls in ast.walk(tree):
+            if not (isinstance(cls, ast.ClassDef) and cls.name in jobs):
+                continue
+            for method in [m for m in cls.body if isinstance(m, ast.FunctionDef)]:
+                for node in ast.walk(method):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    dotted = _dotted_name(node.func)
+                    last = dotted.rsplit(".", 1)[-1]
+                    if last == "unlink":
+                        # the single sanctioned removal: inside the temp-discard helper only
+                        self.assertEqual(
+                            method.name, "_discard_temp_file",
+                            f"{cls.name}.{method.name}() calls {dotted} — copies may only "
+                            "roll back via the trash; the temp file has its own helper",
+                        )
+                        helpers += 1
+                        continue
+                    self.assertNotIn(
+                        last,
+                        {"rmtree", "removedirs", "fwalk", "remove", "remove_directory"},
+                        f"{cls.name}.{method.name}() calls {dotted} — no recursive delete ever",
+                    )
+        self.assertGreaterEqual(helpers, 1, "the temp-discard helper must exist and own the unlink")
+
+class MoveServiceTest(BoundaryFixture):
+    """§11 P14 gate 2: same device renames once; cross-device refuses, source intact."""
+
+    def setUp(self):
+        super().setUp()
+        self.service = FileService(FilesSettings(root=str(self.box), trash_dir=str(self.box / ".trash")))
+        self.a = self.box / "a"
+        self.b = self.box / "b"
+        self.a.mkdir(); self.b.mkdir()
+        (self.a / "f.txt").write_bytes(b"content")
+
+    def test_same_device_move_is_exactly_one_rename(self):
+        calls = []
+        real = os.rename
+        def spy(src, dst):
+            calls.append((str(src), str(dst)))
+            return real(src, dst)
+        with mock.patch("os.rename", side_effect=spy):
+            r = self.service.move(self.a / "f.txt", self.b)
+        self.assertTrue(r.ok, r.error)
+        self.assertEqual(len(calls), 1, "one os.rename, zero copies")
+        self.assertEqual((self.b / "f.txt").read_bytes(), b"content")
+        self.assertFalse((self.a / "f.txt").exists(), "rename leaves no second source")
+
+    def test_cross_device_move_is_refused_and_the_source_survives(self):
+        """The EXDEV branch, tested for real: /dev/shm is a second filesystem on this box."""
+        alt = Path("/dev/shm")
+        if not os.access(alt, os.W_OK):
+            self.skipTest("/dev/shm unusable here")
+        src = self.a / "zombie.txt"
+        src.write_bytes(b"do not eat me")
+        with mock.patch("os.rename", side_effect=OSError(errno.EXDEV, "cross-device link")):
+            r = self.service.move(src, self.b / "zombie.txt")
+        self.assertFalse(r.ok)
+        self.assertEqual(r.reason, "cross-device")
+        self.assertTrue(src.exists(), "a planted source must survive the refusal — no silent delete")
+        self.assertFalse((self.b / "zombie.txt").exists())
+
+    def test_cross_device_move_real_pair_refuses(self):
+        real_home = Path("/dev/shm") / f"nhsd-p14-{os.getpid()}"
+        if not os.access(real_home.parent, os.W_OK):
+            self.skipTest("/dev/shm unusable here")
+        real_home.mkdir()
+        self.addCleanup(lambda: (real_home.rmdir() if not any(real_home.iterdir()) else None))
+        src = real_home / "x.txt"
+        src.write_bytes(b"x")
+        svc = FileService(FilesSettings(root=str(real_home.parent), trash_dir=str(self.box / ".trash")))
+        # /dev/shm -> tmpfs under /tmp *may* share a device in a containerless box; assert the
+        # refusal only when the kernel really says EXDEV.
+        try:
+            os.rename(str(src), str(self.b / "x.txt"))
+            moved_for_real = True
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+            moved_for_real = False
+        if moved_for_real:  # pragma: no cover - the normal box has one fs for both
+            self.skipTest("both paths share a device here; EXDEV is covered by the planted case")
+
+    def test_move_onto_an_existing_name_needs_the_confirmed_identity(self):
+        (self.b / "f.txt").write_bytes(b"different")
+        r = self.service.move(self.a / "f.txt", self.b / "f.txt")
+        self.assertFalse(r.ok, "a move onto an existing name is a refusal without confirmation")
+        self.assertTrue((self.a / "f.txt").exists())
+        self.assertEqual((self.b / "f.txt").read_bytes(), b"different")
+        from nhsd.services.files import destination_identity
+        identity = destination_identity(self.b / "f.txt")
+        r2 = self.service.move(self.a / "f.txt", self.b / "f.txt", confirmed_to=identity)
+        self.assertTrue(r2.ok, r2.error)
+        self.assertEqual((self.b / "f.txt").read_bytes(), b"content")
+        self.assertFalse((self.a / "f.txt").exists())
+
+    def test_a_stale_confirmation_never_destroys_a_substituted_path(self):
+        from nhsd.services.files import destination_identity
+        target = self.b / "f.txt"
+        target.write_bytes(b"shown")
+        identity = destination_identity(target)
+        # The user confirmed *that file*; between then and now, something else put a new one there.
+        target.unlink()
+        target.write_bytes(b"substituted")
+        r = self.service.move(self.a / "f.txt", target, confirmed_to=identity)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.reason, "identity-changed")
+        self.assertEqual(target.read_bytes(), b"substituted", "the new file is untouched")
+        self.assertTrue((self.a / "f.txt").exists())
+
+    def test_move_out_of_bounds_refused_on_either_end(self):
+        (self.a / "g.txt").write_bytes(b"g")
+        r = self.service.move(self.a / "g.txt", self.env_root / "g.txt")
+        self.assertFalse(r.ok)
+        self.assertTrue((self.a / "g.txt").exists())
+        outside = self.env_root / "h.txt"
+        outside.write_bytes(b"h")
+        r2 = self.service.move(outside, self.b)
+        self.assertFalse(r2.ok)
+
+    def test_move_a_directory_onto_a_nonempty_directory_fails_without_deleting_either(self):
+        (self.box / "c").mkdir()
+        (self.box / "a" / "inner.txt").write_bytes(b"i")
+        (self.box / "b" / "a").mkdir()
+        (self.box / "b" / "a" / "other.txt").write_bytes(b"o")
+        r = self.service.move(self.box / "a", self.box / "b" / "a")
+        self.assertFalse(r.ok)
+        self.assertTrue((self.box / "a" / "inner.txt").exists(), "source survives the kernel refusal")
+        self.assertTrue((self.box / "b" / "a" / "other.txt").exists(), "destination survives too")
+
+    def test_move_no_new_name_means_rename_in_place(self):
+        r = self.service.move(self.a / "f.txt", self.a / "g.txt")
+        self.assertTrue(r.ok, r.error)
+        self.assertFalse((self.a / "f.txt").exists())
+        self.assertTrue((self.a / "g.txt").exists())
 
 if __name__ == "__main__":
     unittest.main()

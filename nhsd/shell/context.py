@@ -72,6 +72,15 @@ class DesktopContext:
                 return candidate
         return None
 
+    def open_path_targets(self) -> tuple[tuple[str, str], ...]:
+        """§11 P14: the registered apps that can take a file path, as `(id, title)` pairs.
+
+        The list is the registry's own (`accepts_path` is declared by each app's SPEC line,
+        §3's single source), ordered by registration; it is the *only* way an app discovers
+        what "Open with…" may offer, so no application ever names another (§2).
+        """
+        return tuple((app_spec.id, app_spec.title) for app_spec in registry.openers())
+
     async def open_app(self, spec_id: str, **kwargs: Any) -> Optional["Window"]:
         """Open an app by id, or focus the window already showing it (§3).
 
@@ -79,6 +88,14 @@ class DesktopContext:
         `cols`, `rows`, and — P7 — `workspace`); they are *not* forwarded to the app factory,
         because §3 fixes that signature as `factory(context)`. An unknown id notifies rather than raising: the id can arrive from a config
         key or a palette entry that a later version removed, and §6 forbids bricking the only UI.
+
+        §11 P14: `path=` joins the keyword list as the channel **Open** and **Open with…**
+ use — the file manager names a registry id and a path, nothing else. The path is
+        deliberately *not* a factory argument: it is handed to the window's own body through a
+        generic duck hook (`request_path`, §3's protocol family, the same one `save_state` and
+        `close_requested` speak) *after* the window exists — so a re-opened singleton gets the
+        new file instead of only a refocus, and no factory is ever handed a keyword it would
+        ignore in silence. A body that answers no such hook is reported, not dropped (§6).
         """
         app_spec = registry.spec(spec_id)
         if app_spec is None:
@@ -87,8 +104,30 @@ class DesktopContext:
             )
             return None
         workspace = kwargs.pop("workspace", None)
+        path = kwargs.pop("path", None)
         record = await self.wm.open_spec(app_spec, self, workspace=workspace, **kwargs)
+        if path is not None:
+            self._deliver_path(record, spec_id, path)
         return record.widget
+
+    def _deliver_path(self, record: Any, spec_id: str, path: Any) -> None:
+        """The §11 P14 hand-over: ask the window's body to open, or say plainly why it will not."""
+        content = getattr(record, "content", None)
+        requester = getattr(content, "request_path", None)
+        if callable(requester):
+            requester(str(path))
+            return
+        title = record.title if record is not None else spec_id
+        self.notify.push("Open with", f"{title} cannot open files", "warning", source="shell")
+
+    async def open_with(self, spec_id: str, path: Any) -> Optional["Window"]:
+        """§11 P14: the named door the file manager knocks on — `open_app(id, path=…)`.
+
+        A thin alias, on purpose: there is exactly one path channel (§3's single door), and
+        what it guarantees is that an application is addressed by registry id only — no argv,
+        no shell string, no path assembled into a command (§9: `ctrl+r` stays the desktop's
+        only typed-command point)."""
+        return await self.open_app(spec_id, path=path)
 
     def post_exit(
         self,

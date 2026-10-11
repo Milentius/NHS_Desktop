@@ -23,7 +23,13 @@ TITLE = EditorView.window_title
 
 
 def create(desktop) -> EditorView:
-    """Build the view from the desktop context (§3: the only thing an app receives)."""
+    """Build the view from the desktop context (§3: the only thing an app receives).
+
+    §11 P14 deliberately does *not* widen this signature: §3 fixes `factory(context)`, and
+    the file to open arrives later through `DesktopContext.open_app("editor", path=…)` —
+    once a window exists, its body answers the generic `request_path()` (§3's duck-hook
+    family, like `save_state`), so the path has a pump to read on and a screen to paint into.
+    """
     return EditorView(desktop.files, desktop=desktop)
 
 
@@ -33,6 +39,7 @@ SPEC = AppSpec(
     category="tools",
     glyphs=("e", "✎"),
     factory=create,
+    accepts_path=True,  # §11 P14: "Open with…" lists this app; the window answers request_path()
 )
 
 __all__ = ["SPEC", "TITLE", "EditorView", "create"]

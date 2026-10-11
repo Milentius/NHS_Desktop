@@ -789,6 +789,12 @@ class KeyHelpTest(unittest.IsolatedAsyncioTestCase):
         # is enabled, which is exactly what P3 turns on (§11). A check on class vars alone would
         # report the palette key as documented-but-unbound.
         bound |= {binding.key for _key, binding in NhsdApp()._bindings}
+        # §11 P11: the terminal surface's scrollback chords are handled in its `_on_key`
+        # (the surface *is* the keyboard there — no Binding objects), and the surface's
+        # own key set is the other half of "actually bound".
+        from nhsd.apps.terminal.surface import _SCROLL_KEYS
+
+        bound |= set(_SCROLL_KEYS)
         unbound = {
             key
             for key, _ in KEY_HELP

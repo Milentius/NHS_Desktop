@@ -51,7 +51,7 @@ from nhsd.services.notify import Severity
 from nhsd.util import paths
 from nhsd.util import osc52
 from nhsd.util.text import fit, human_bytes
-from nhsd.widgets.dialog import ConfirmScreen, PromptScreen
+from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
 
 STATUS_PENDING = "[dim]listing…[/dim]"
 # Short on purpose: the status line is one row of a 48-column window, and a progress message that gets
@@ -75,8 +75,10 @@ SORT_CYCLE: tuple[tuple[str, bool], ...] = (
 )
 
 KEY_HINT = (
-    "[dim]enter open · backspace up · s sort(n s m t ↑↓) · r refresh · f filter · esc clear · t hidden · "
-    "p peek · d trash · n new folder · m rename · h tree · c copy path · C copy name · , . page[/dim]"
+    "[dim]enter open(editor) · O open with · backspace up · s sort(n s m t ↑↓) · r refresh · "
+    "f filter · esc clear · t hidden · p peek · y copy · Y duplicate · v move · d trash · "
+    "n new folder · "
+    "m rename · h tree · c copy path · C copy name · , . page[/dim]"
 )
 
 
@@ -301,6 +303,17 @@ class FilesView(Vertical):
         Binding("d", "trash_entry", "Trash"),
         Binding("n", "new_folder", "New folder"),
         Binding("m", "rename_entry", "Rename"),
+        # §11 P14: the mutation surface P4 deferred. `y` copies (file or tree, bounded worker),
+        # `v` moves (one `os.rename`; cross-device refused), `O` opens the row with a registered
+        # app — the default `enter` goes to the editor without asking. Letters the table
+        # consumes none of, same reachability rule as the rest of this keyboard (§7).
+        Binding("y", "copy_entry", "Copy"),
+        # `Y` is the copy with no prompt at all: the same directory, a fresh `(copy)` name.
+        # Nothing can collide by construction, so nothing needs confirming — the one mutation
+        # that is always safe to reach for.
+        Binding("Y", "duplicate_entry", "Duplicate in place"),
+        Binding("v", "move_entry", "Move"),
+        Binding("O", "open_with", "Open with"),
         Binding("h", "toggle_tree", "Tree"),
         # §11 P9: copy is what P4 left incomplete. `c` takes the cursor row's path, `C` its name —
         # plain printable chords because the table consumes no letters (the same reachability the
@@ -357,6 +370,15 @@ class FilesView(Vertical):
         # the progress bar of the scan that replaced it.
         self._scan_id = 0
         self._active_scan = 0
+        # §11 P14: the copy/move job in flight (one at a time, like the scan). `_copy_id`
+        # supersedes exactly the way `_scan_id` does: a cancelled worker's finally may only
+        # clear the progress state the *current* job set. `_last_job_paint` throttles the
+        # hop status line the same way PROGRESS_MIN_SECONDS throttles the scan's.
+        self._job = None
+        self._copy_id = 0
+        self._active_copy = 0
+        self._last_job_paint = 0.0
+        self.job_reports: list = []  # CopyResult / MoveResult of the last finished job
 
     # -- structure --------------------------------------------------------------------
 
@@ -492,13 +514,24 @@ class FilesView(Vertical):
     def _on_directory_changed(self) -> None:
         self.watch_changes += 1
         self._rebase_watch()
-        if self._scanning():
+        if self._scanning() or self._job_running():
+            # A change during a walk — or during a copy/move, whose own completion ends in a
+            # refresh — coalesces into that one refresh instead of starting a scan per batch
+            # (§8: a change coalesces into one refresh if work is already running).
             self._pending_refresh = True
         else:
             self.reload()
 
     def _scanning(self) -> bool:
         return self._active_scan == self._scan_id and self._scan_id > 0
+
+    def _job_running(self) -> bool:
+        """A P14 job whose worker still owns the view's state.
+
+        The worker sets the ids before its first (possibly slow) `open_job` hop and clears the
+        active id only in `_finish_job`, so "a newer job superseded me" and "I am in flight"
+        are both answered without pretending the opening hop is idle (§8's busy rule)."""
+        return self._copy_id > 0 and self._active_copy == self._copy_id
 
     def _rebase_watch(self) -> None:
         """Accept the current mtime as the baseline.
@@ -706,10 +739,28 @@ class FilesView(Vertical):
         entry = self.selected
         return None if entry is None else self._path / entry.name
 
+    def watched_directories(self) -> tuple[str, ...]:
+        """§11 P13 / §9: what this window's `DirectoryWatch` will actually `os.stat()`.
+
+        A read-only audit hook, answered from the watcher's own `watched` property — which reads
+        `FileMonitor._paths`, not a copy — so the about panel can state the truth while Files is
+        open, with no second watch, no poller and no mirrored state. The window title is the
+        caller's (`WindowRecord.title`), never invented here.
+        """
+        if self._watch is None:
+            return ()
+        return tuple(str(path) for path in self._watch.watched)
+
     # -- contextual actions (§11 P4) ---------------------------------------------------------
 
     def action_open_entry(self) -> None:
-        """Directories in, files into the preview — the one action whose meaning follows the entry."""
+        """§11 P14's default: directories enter, **files open in the editor**.
+
+        A link follows its target first (the P4 rule) and then takes the same door. The bounded
+        *preview* did not vanish with this change — it is `p` now, which is where P4's own key
+        table always kept it; what moved is `enter`, from peeking to opening, because "open"
+        that only shows a truncated read was the thing P4 left unfinished.
+        """
         entry = self.current()
         if entry is None:
             self._report("Nothing selected", severity="warning")
@@ -726,9 +777,31 @@ class FilesView(Vertical):
             if is_directory(resolved):
                 self.navigate(resolved)
                 return
-            self._preview(resolved)
+            target = resolved
+        self._open_in_editor(target)
+
+    def _open_in_editor(self, target: Path) -> None:
+        """Open through the desktop's **Open with…** door — registry id, never a command (§9).
+
+        The default is the first app the registry declares as a path-opener (§3's one source),
+        which today means the editor. Standalone (no desktop context, the WM-free unit tests)
+        there is no app to open with, so the honest fallback is the old behaviour: a preview."""
+        if self._desktop is None:
+            self._preview(target)
             return
-        self._preview(target)
+        targets = self._desktop.open_path_targets()
+        if not targets:
+            self._report("no registered app opens files yet", severity="warning", title="Open")
+            return
+        self._open_with(targets[0][0], target)
+
+    def _open_with(self, app_id: str, target: Path) -> None:
+        """One await on the context's `open_with` — the worker rule is P4's (`run_worker` needs
+        the pump, and an action may run while the window is going away)."""
+        self.run_worker(self._open_with_worker(app_id, target), exclusive=False)
+
+    async def _open_with_worker(self, app_id: str, target: Path) -> None:
+        await self._desktop.open_with(app_id, target)
 
     def action_go_up(self) -> None:
         parent = self._path.parent
@@ -941,17 +1014,61 @@ class FilesView(Vertical):
         )
 
     def _prompt_rename(self, text: str, entry: FileEntry) -> None:
-        if not text.strip() or text.strip() == entry.name:
+        new_name = text.strip()
+        if not new_name or new_name == entry.name:
+            return
+        source = self._path / entry.name
+        # §11 P14: a rename onto an existing name is the one collision this phase confirms
+        # rather than refuses. The collision is detected *before* anything mutates, the dialog
+        # names the destination the user is about to overwrite, and the affirmative carries
+        # that destination's identity — so `rename_over` re-checks it at the rename instant and
+        # a path substituted while the dialog was up is refused, never destroyed. A free name
+        # takes P4's ordinary unconfirmed path unchanged.
+        collision = self._service.collision_for(self._path, new_name)
+        if collision is not None:
+            self._confirm_rename_overwrite(source, new_name, collision)
             return
         self.run_worker(
-            self._change_worker(self._service.rename_entry, self._path / entry.name, text.strip()),
+            self._change_worker(self._service.rename_entry, source, new_name),
             exclusive=True,
             group="files-change",
         )
 
-    async def _change_worker(self, operation, *arguments) -> None:
-        """mkdir and rename share the change path: confined service call, then one refresh (§9)."""
-        result = await asyncio.to_thread(operation, *arguments)
+    def _confirm_rename_overwrite(self, source: Path, new_name: str, collision) -> None:
+        shown = self._service.display_path(collision.destination)
+        kind = "directory" if collision.is_dir else "file"
+        self.app.push_screen(
+            ConfirmScreen(
+                f"Replace {escape(new_name)}?",
+                f"{shown} is already a {kind}. Renaming over it replaces that name in one "
+                f"atomic step — the existing {kind}'s contents are gone (a non-empty "
+                f"directory refuses instead). Cancel changes nothing.",
+                hint="y replace · n/esc cancel",
+            ),
+            lambda answer: self._rename_overwrite_choice(answer, source, new_name, collision),
+        )
+
+    def _rename_overwrite_choice(self, answer, source: Path, new_name: str, collision) -> None:
+        if not answer:
+            self._report(
+                "rename cancelled — the existing name stands untouched",
+                severity="info", title="Not changed",
+            )
+            return
+        # One affirmative, one worker: the identity the user was shown is the identity the
+        # service re-checks before it dares to rename.
+        self.run_worker(
+            self._change_worker(
+                self._service.rename_over, source, new_name, confirmed_to=collision.identity
+            ),
+            exclusive=True,
+            group="files-change",
+        )
+
+    async def _change_worker(self, operation, *arguments, **keywords) -> None:
+        """mkdir, rename, and the confirmed rename-over share the change path: a confined
+        service call on a worker thread, then one refresh (§9: never on the loop, never silent)."""
+        result = await asyncio.to_thread(operation, *arguments, **keywords)
         self.results.append(result)
         if not self._can_paint():
             return  # pragma: no cover
@@ -990,6 +1107,317 @@ class FilesView(Vertical):
         path = event.node.data
         if path is not None and Path(str(path)) != self._path:
             self.navigate(path)
+
+    # -- copy, move, open with (§11 P14: the mutation surface P4 deferred) -----------------------
+
+    def action_copy_entry(self) -> None:
+        """`y` — copy the row (file, or tree recursively) into a directory the prompt names."""
+        self._begin_job("copy")
+
+    def action_move_entry(self) -> None:
+        """`v` — move the row into a directory the prompt names.
+
+        Same-device, one `os.rename`. Cross-device is **refused** — P4's `EXDEV` precedent,
+        recorded as P14's policy in `architecture/14` — because the convenient fallback
+        (copy, then remove the source) is the unrestricted-delete shape §9 forbids, and a
+        half-finished version of it is exactly how a file manager eats a user's data.
+        """
+        self._begin_job("move")
+
+    def action_duplicate_entry(self) -> None:
+        """`Y` — copy the row *into its own directory* under a fresh `(copy)` name.
+
+        The one mutation whose destination is never typed: `unique_destination` owns the name,
+        so this cannot clobber anything by construction, and no prompt (and no confirmation)
+        stands between the user and a copy of their own file. `p4-gate`'s answer to "what does
+        a copy *look like* when nothing exists yet to collide with".
+        """
+        entry = self.current()
+        if entry is None:
+            self._report("Nothing selected", severity="warning")
+            return
+        self._start_job("copy", self._path / entry.name, self._path, unique=True)
+
+    def _begin_job(self, mode: str) -> None:
+        """`y`/`v`: ask for the destination directory first; the job starts only on `enter`.
+
+        An empty line or `esc` cancels *before* anything exists — the prompt is the consent,
+        so there is no in-place copy hidden behind Enter (that is `Y`, its own key)."""
+        entry = self.current()
+        if entry is None:
+            self._report("Nothing selected", severity="warning")
+            return
+        if self._job_running():
+            self._report("the file manager is already copying or moving", severity="warning",
+                         title="Busy")
+            return
+        verb = "Copy" if mode == "copy" else "Move"
+        self.app.push_screen(
+            PromptScreen(
+                f"{verb} {entry.display}",
+                f"Destination directory for {self._service.display_path(self._path / entry.name)}:",
+                placeholder=self._service.display_path(self._path),
+                hint="type a directory · enter starts · esc cancels",
+            ),
+            lambda text: self._prompt_job(text, mode, entry),
+        )
+
+    def _prompt_job(self, text: str, mode: str, entry: FileEntry) -> None:
+        if not text.strip():
+            return  # cancelled or empty: the job never started, nothing was touched
+        self._start_job(mode, self._path / entry.name, self._service.expand(text.strip()))
+
+    def _start_job(self, mode: str, source: Path, directory: Path, *, unique: bool = False) -> None:
+        """Hand the worker its source and destination *directory*; naming the landing path is
+        the service's job (`copy_into`/`unique_destination`), never string concatenation here."""
+        self.run_worker(
+            self._job_worker(mode, source, directory), exclusive=True, group="files-change"
+        )
+
+    async def _job_worker(self, mode: str, source: Path, directory: Path) -> None:
+        """One job at a time, one hop per `to_thread` (§8: the walk never runs on the loop).
+
+        The hop shape is the scan's: work in bounded batches, repaint the status line through
+        the same throttle, honour cancellation at the top of every hop. The job — and, for a
+        cancelled copy, its rollback (own partial tree only, into the trash) — lives in the
+        service; this loop only stops feeding hops and closes the job exactly once.
+        """
+        service = self._service
+        self._copy_id += 1
+        job_id = self._copy_id
+        self._active_copy = job_id
+        job = None
+        try:
+            job = await asyncio.to_thread(service.open_job, mode, source, directory)
+            if not getattr(job, "ok", False):
+                self._finish_job(job, refused=True)
+                return
+            self._job = job
+            self.set_class(True, "busy")
+            while not job.exhausted:
+                worker = self._worker()
+                if (worker is not None and worker.is_cancelled) or self._copy_id != job_id:
+                    # Superseded by a newer job, or the window is going away: a copy rolls
+                    # back its own partial tree; a refused move wrote nothing at all.
+                    self._finish_job(job, cancelled=True)
+                    return
+                batch = await asyncio.to_thread(job.next_batch)
+                if self._copy_id != job_id:
+                    # A newer job owns the state now. Close *this* one first: a job abandoned
+                    # mid-copy still owes a rollback, or its half-written tree sits there with
+                    # nobody watching it — and `close()` on an unfinished job performs exactly
+                    # that rollback (its own output, through the trash, once).
+                    job.close()
+                    return  # the busy flag and the refresh belong to the newer job now
+                self.progress_ticks += 1
+                if self._can_paint():
+                    now = time.monotonic()
+                    if batch.exhausted or now - self._last_job_paint >= PROGRESS_MIN_SECONDS:
+                        self._last_job_paint = now
+                        self._paint_status(self._job_line(job, batch))
+            self._finish_job(job)
+        except Exception as error:  # noqa: BLE001 - a job must never take the window down (§6)
+            LOG.exception("%s job failed", mode)
+            self._finish_job(job, failed=True, error=f"{type(error).__name__}")
+
+    def _finish_job(self, job, *, cancelled: bool = False, refused: bool = False,
+                    failed: bool = False, error: str = "") -> None:
+        """The one close path for both modes and all endings.
+
+        The job's `close()` runs exactly once (idempotent by design — `result()` delegates to
+        it); the busy flag drops only for the job that set it; every settled outcome — success,
+        collision cancel, refusal, failure — lands in `job_reports` and the status report; and
+        the listing refreshes once, so the watcher's coalesced pending refresh rides that same
+        reload (§8)."""
+        if job is not None and self._job is job:
+            self._job = None
+        if not self._can_paint():
+            if job is not None:
+                job.close()  # pragma: no cover - the window is gone; the fds still close
+            return
+        result = None
+        if self._active_copy and job is not None:
+            result = job.close()
+            self.job_reports.append(result)
+        if self._active_copy:
+            self.set_class(False, "busy")
+            self._active_copy = 0
+        verb = "Copy" if (job is not None and job.mode == "copy") else "Move"
+        if failed:
+            self._report(error or "the job failed; nothing was reported complete",
+                         severity="error", title=verb)
+        elif cancelled:
+            outcome = result.reason if result is not None and result.reason else ""
+            self._report(
+                f"{verb} cancelled{': ' + outcome if outcome else ''}; nothing was completed",
+                severity="info", title=verb,
+            )
+        elif result is not None:
+            if refused and not result.ok:
+                if not self._confirm_collision(job, result):
+                    # nothing to confirm against (a refusal without collision facts): the
+                    # honest answer is the refusal's own sentence, not a swallowed dialog.
+                    self._report(result.error or result.reason, severity="error", title=verb)
+            elif result.ok:
+                self.selected = None
+                files = f"{result.files} file" + ("s" if result.files != 1 else "")
+                self._report(f"{verb} done — {files}, {result.bytes:,} bytes",
+                             severity="info", title=verb)
+            else:
+                self._report(result.error or result.reason, severity="error", title=verb)
+        # The job may have written entries the listing has not seen: one refresh covers it.
+        self._pending_refresh = False
+        self.reload()
+        self._rebase_watch()
+
+    def _confirm_collision(self, job, result) -> None:
+        """The §11 P14 confirmation, raised by the service's refusal, not by a guess here.
+
+        The collision the service refused against *is* the destination the user meant
+        (directory arguments land under the entry's own name): the dialog names it and the
+        facts, and a `y` re-runs the job with the destination identity the user just saw —
+        the belt the service re-checks at the rename/publish instant (§9)."""
+        collision = result.collision
+        if collision is None:
+            return False  # not a confirmable refusal (type mismatch, bounds): report it
+        target = self._service.expand(job.destination)
+        name = target.name
+        if job.mode == "move":
+            # A move is one rename: it replaces a file outright, and a directory only if the
+            # target is empty — say exactly that, not "merge", which is a copy's word.
+            consequence = (
+                "its contents are replaced" if not collision.is_dir
+                else "it must be empty to be replaced"
+            )
+        else:
+            consequence = (
+                "the copy will merge into it" if collision.is_dir else "its contents are replaced"
+            )
+        shown = self._service.display_path(collision.destination)
+        self.app.push_screen(
+            ConfirmScreen(
+                f"Overwrite {escape(name)}?",
+                f"{shown} already exists — {consequence}. Cancel keeps both trees exactly as "
+                "they are.",
+                hint="y replace · n/esc cancel",
+            ),
+            lambda answer: self._confirm_overwrite(answer, job, collision, target),
+        )
+        return True
+
+    def _confirm_overwrite(self, answer, job, collision, target) -> None:
+        if not answer:
+            verb = "Copy" if job.mode == "copy" else "Move"
+            self._report(
+                "cancelled — the destination already had that name; nothing was written",
+                severity="info", title=verb,
+            )
+            return
+        # One retry through the same door, with the identity the user just confirmed.
+        self.run_worker(
+            self._overwrite_worker(job, collision.identity), exclusive=True, group="files-change"
+        )
+
+    async def _overwrite_worker(self, job, identity) -> None:
+        service = self._service
+        try:
+            if job.mode == "move":
+                result = await asyncio.to_thread(
+                    service.move, job.source, job.destination, confirmed_to=identity
+                )
+                self.job_reports.append(result)
+                ok, reason = result.ok, result.reason
+                verb = "Move"
+                detail = f"{job.destination}"
+            else:
+                result = await asyncio.to_thread(
+                    self._confirm_copy_job, job, identity
+                )
+                self.job_reports.append(result)
+                ok, reason = result.ok, result.reason
+                verb = "Copy"
+                detail = ""
+        except Exception as error:  # noqa: BLE001 - report, never crash (§6)
+            ok, reason, verb = False, type(error).__name__, "Copy"
+            detail = ""
+        if not self._can_paint():
+            return
+        if ok:
+            self.selected = None
+            self._report(f"{verb} done — replaced after confirmation", severity="info", title=verb)
+        else:
+            self._report(reason or f"{verb} refused", severity="error", title=verb)
+        self.reload()
+        self._rebase_watch()
+
+    def _confirm_copy_job(self, job, identity) -> CopyResult:
+        """Re-drive the refused *exact-path* copy with the identity the user confirmed."""
+        service = self._service
+        retry = service._open_copy_job(job.source, job.destination, merge=True,
+                                       confirmed_to=identity)
+        if not getattr(retry, "ok", False):
+            return retry.result()
+        while not retry.exhausted:
+            retry.next_batch()
+        return retry.close()
+
+    def _job_line(self, job, batch) -> str:
+        """The in-flight copy/move status, built from the job's own counters (§8: no second
+        progress framework — the busy flag and the one status line are the framework)."""
+        shown = self._service.display_path(job.destination)
+        progress = job.progress
+        total = job.planned_files or progress.total_files
+        pct = f" {progress.files * 100 // total}%" if total else ""
+        return (
+            f"[b]{escape(job.mode.capitalize())}[/b]  {escape(shown)}  "
+            f"[dim]{progress.files}/{total} files · {progress.bytes:,} B{pct}[/dim]"
+        )
+
+    # -- open with… (§11 P14: the registry is the one app list, §3) ------------------------------
+
+    def action_open_with(self) -> None:
+        """`O` — list the registered apps that accept a path, and pick one.
+
+        The candidates come from `DesktopContext.open_path_targets()` — the registry filtered
+        on each app's own SPEC declaration — so this list is the registry's, never a second
+        one (P16 can add discovered openers without touching this line), and launching happens
+        by **registry id only**: the files app names no argv, no command strings, no shells (§9;
+        `ctrl+r` remains the desktop's single typed-command door).
+        """
+        entry = self.current()
+        if entry is None:
+            self._report("Nothing selected", severity="warning")
+            return
+        if self._desktop is None:
+            self._report("Open with needs the desktop", severity="warning", title="Open with")
+            return
+        targets = self._desktop.open_path_targets()
+        if not targets:
+            self._report("no registered app opens files", severity="warning", title="Open with")
+            return
+        target = self._path / entry.name
+        if entry.kind is EntryKind.LINK:
+            resolved = paths.resolve(target)
+            if resolved is None:
+                self._report(f"{entry.display} is a link that cannot be resolved",
+                             severity="error")
+                return
+            target = resolved
+        options = tuple((app_id, str(index + 1), title)
+                        for index, (app_id, title) in enumerate(targets))
+        self.app.push_screen(
+            ChoiceScreen(
+                f"Open {entry.display} with",
+                "Opens in a desktop application window — never a shell command (§9).",
+                options,
+            ),
+            lambda value: self._open_with_choice(value, target),
+        )
+
+    def _open_with_choice(self, value: Optional[str], target: Path) -> None:
+        if value is None:
+            return  # esc: nothing opens
+        self._open_with(value, target)
 
     # -- reporting (§9: the user finds out, and it lands in the notification history) -------------
 

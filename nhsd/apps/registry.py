@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Optional
 
 from textual.command import DiscoveryHit, Hit, Hits, Provider
 
-from nhsd.apps import AppSpec, about, editor, files, settings, system, terminal
+from nhsd.apps import AppSpec, about, editor, files, search, settings, system, terminal
 
 if TYPE_CHECKING:  # pragma: no cover - typing only; see `AppCommandProvider._open` for the cycle note
     from nhsd.shell.context import DesktopContext
@@ -26,6 +26,7 @@ APPS: tuple[AppSpec, ...] = (
     about.SPEC,
     system.SPEC,
     files.SPEC,
+    search.SPEC,
     terminal.SPEC,
     editor.SPEC,
     settings.SPEC,
@@ -38,6 +39,16 @@ def spec(app_id: str) -> Optional[AppSpec]:
         if candidate.id == app_id:
             return candidate
     return None
+
+
+def openers() -> tuple[AppSpec, ...]:
+    """§11 P14: the apps that accept a file path — "Open with…" reads the registry here.
+
+    The list is registry data filtered on the SPEC's own `accepts_path` declaration, never a
+    second app list: a discovered P16 entry that declares the flag appears here with no other
+    change (the same "one line registers it" gate as the palette and the keyboard).
+    """
+    return tuple(app_spec for app_spec in APPS if app_spec.accepts_path)
 
 
 def palette_label(app_spec: AppSpec) -> str:

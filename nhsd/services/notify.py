@@ -59,7 +59,17 @@ class Notification:
 
 
 class NotifyService:
-    """Queue-free notifications: push, keep a bounded history, signal the UI."""
+    """Queue-free notifications: push, keep a bounded history, signal the UI.
+
+    P13 grew the one thing the tray needed and the history could not express honestly: *read*
+    state. It lives here, not in a view, because two surfaces (the taskbar tray button and the
+    history modal) must count the same notifications the same way, and a notification arriving
+    between their repaints may not make either stale. `unread` is the set of ids still in the
+    history that the user has not marked read; it is bounded by the history itself — an entry
+    evicted by the ring loses its unread flag with it, so `unread_count` can never outlive the
+    entries it points at. Nothing persists: P7's session rules own the file, and this set lives
+    and dies with the desktop, exactly as §5's row says it must.
+    """
 
     def __init__(self, owner: "DOMNode", settings: Optional[NotifySettings] = None) -> None:
         settings = settings or NotifySettings()
@@ -67,10 +77,16 @@ class NotifyService:
         # Bounded by construction (§10 A: deque ring buffers) — a desktop that runs for weeks on an
         # SBC must not accumulate a notification list.
         self._history: deque[Notification] = deque(maxlen=self._limit)
+        self._unread: set[int] = set()
         self._next_id = 0
         # 8.2.8: a Signal's owner must be a DOMNode (publish() reads is_attached/_pruning), so the
         # screen that owns this service is handed in. See architecture.md §0 P1 addendum.
-        self.notifications_changed: Signal[Notification] = Signal(owner, "notifications-changed")
+        # P13: the payload is the pushed `Notification`, or `None` for a state-only change
+        # (mark-read / clear). §8's diff-before-signal holds for both: a change that changed
+        # nothing publishes nothing. UI bridges must toast on a Notification and *not* on None.
+        self.notifications_changed: Signal[Optional[Notification]] = Signal(
+            owner, "notifications-changed"
+        )
 
     @property
     def history(self) -> tuple[Notification, ...]:
@@ -80,6 +96,14 @@ class NotifyService:
     @property
     def limit(self) -> int:
         return self._limit
+
+    @property
+    def unread_count(self) -> int:
+        """How many of the held history entries no surface has marked read (§11 P13)."""
+        return len(self._unread)
+
+    def is_unread(self, notification: Notification) -> bool:
+        return notification.id in self._unread
 
     def push(
         self,
@@ -98,7 +122,13 @@ class NotifyService:
             source=source,
             at=time.time(),
         )
+        # A full deque evicts silently; an evicted entry must stop being counted unread the
+        # moment it is gone, or the tray would advertise a notification the history no longer
+        # holds. Read *before* the append, because after it the oldest is already off.
+        if len(self._history) == self._limit and self._history:
+            self._unread.discard(self._history[0].id)
         self._history.append(notification)
+        self._unread.add(notification.id)
         self.notifications_changed.publish(notification)
         return notification
 
@@ -108,5 +138,35 @@ class NotifyService:
             return ()
         return tuple(reversed(list(self._history)[-limit:]))
 
+    def mark_read(self, notification: Notification) -> bool:
+        """One row's `enter`. True means a flag actually moved, and the change was signalled."""
+        if notification.id not in self._unread:
+            return False  # diff-before-signal: an already-read entry changes nothing
+        self._unread.discard(notification.id)
+        self.notifications_changed.publish(None)
+        return True
+
+    def mark_all_read(self) -> int:
+        """Mark every held entry read and return how many were. History is *not* emptied (§11 P13:
+        "read" and "cleared" are two different questions, and `c` owns the second one)."""
+        count = len(self._unread)
+        if not count:
+            return 0
+        self._unread.clear()
+        self.notifications_changed.publish(None)
+        return count
+
     def clear(self) -> None:
+        """Forget the history *and* its unread flags (P13; the pre-P13 method already discarded
+        history, but a reader-count it left behind would have been a phantom).
+
+        Semantics, fixed by tests: this drops what is held, nothing else. `_next_id` keeps
+        climbing, so a notification pushed after a clear is a fresh entry with a fresh flag —
+        clearing cannot swallow a later push, and it does not touch P7's restore (a re-boot
+        pushes whatever the session says through `push`, like any other notification).
+        """
+        changed = bool(self._history) or bool(self._unread)
         self._history.clear()
+        self._unread.clear()
+        if changed:
+            self.notifications_changed.publish(None)

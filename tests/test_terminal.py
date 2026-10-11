@@ -462,6 +462,90 @@ class PtyLauncherTest(ServiceHarness):
             "the master fd must be closed with the session (§11 P7 fd discipline)",
         )
 
+    # ---- §11 P11: the raw-bytes route and the caller's child environment ------------------
+
+    async def test_on_bytes_receives_the_stream_verbatim_and_scrubbing_stands_down(self):
+        received: list[bytes] = []
+        script = (
+            "import sys\nsys.stdout.buffer.write(b'x' + b'\\x1b[31m' + b'\\nred\\r\\n')"
+            "\nsys.stdout.buffer.flush()\n"
+        )
+        launch = await self.launcher.launch_pty(
+            python_command(script), title="raw", on_bytes=received.append
+        )
+        settled = await self._wait_state(launch, ProcessState.EXITED, ProcessState.STOPPED, timeout=10.0)
+        self.assertTrue(settled, launch.exit_text)
+        await self.launcher.await_exit(launch)
+        blob = b"".join(received)
+        self.assertIn(b"\x1b[31m", blob, "the model's bytes arrive unscrubbed (§11 P10's feed)")
+        # `x` then the SGR then the newline — ONLCR's doing is the tty's, the model's
+        # bytes are untouched: the escape survives, nothing is scrubbed or reordered.
+        self.assertIn(b"x\x1b[31m\r\nred", blob, "every byte, in order, exactly once")
+        self.assertEqual("".join(launch.stdout), "", "with a sink the scrubbed rings stand down (§8)")
+
+    async def test_line_mode_behaviour_is_untouched_by_the_raw_route(self):
+        # Without a sink, the P7 reader path is byte-identical to itself.
+        launch = await self.launcher.launch_pty(
+            python_command("import sys\nsys.stdout.buffer.write(b'a\\x1b[31mb\\n')\n"), title="p7"
+        )
+        await self._finish(launch)
+        self.assertEqual(["ab"], [ln for ln in launch.stdout if ln.strip()])
+        self.assertIsNone(launch.pty_raw)
+
+    async def test_child_term_and_env_overrides_reach_the_process(self):
+        script = (
+            "import os\nprint('T=' + os.environ.get('TERM','?'), flush=True)\n"
+            "print('C=' + os.environ.get('COLORTERM','-'), flush=True)\n"
+        )
+        default = await self.launcher.launch_pty(python_command(script), title="d")
+        await self._finish(default)
+        self.assertIn("T=dumb", "".join(default.stdout))
+        self.assertIn("C=-", "".join(default.stdout))
+        # The raw route stands down on the line path; the child env override must reach a
+        # screen session too — observe it through the sink itself.
+        seen: list[bytes] = []
+        mine = await self.launcher.launch_pty(
+            python_command(script), title="s", term="xterm-256color",
+            env_extra={"COLORTERM": "truecolor"}, on_bytes=seen.append,
+        )
+        await self._finish(mine)
+        blob = b"".join(seen).decode("utf-8", "replace")
+        self.assertIn("T=xterm-256color", blob)
+        self.assertIn("C=truecolor", blob)
+
+    async def test_write_pty_bytes_delivers_control_bytes_verbatim(self):
+        # The slave is in canonical mode with ICRNL (the tty's own translation — the same
+        # reason a real terminal's Enter is CR on the wire and a line to the child), so the
+        # child sees the SS3 arrow and the DEL byte untouched, and the CR closed the line.
+        # Key *encodings* are what this pins; the line discipline is §11 P7's territory.
+        script = (
+            "import sys, os\nprint('READY', flush=True)\n"
+            "data = os.read(0, 8)\n"
+            "print('GOT ' + repr(data), flush=True)\n"
+        )
+        launch = await self.launcher.launch_pty(python_command(script), title="bytes")
+        self.assertTrue(await wait_until(lambda: "READY" in "".join(launch.stdout), self.pilot))
+        self.assertTrue(self.launcher.write_pty_bytes(launch, b"\x1bOA\x7f\r"))
+        self.assertTrue(
+            await wait_until(lambda: "GOT " in "".join(launch.stdout), self.pilot, timeout=8.0),
+            "the written bytes must reach the child",
+        )
+        got = "".join(launch.stdout)
+        self.assertIn("\\x1bO", got, "ESC O A arrived byte-exact")
+        self.assertIn("\\n", got, "the CR became the line-ending newline (ICRNL)")
+        await self._finish(launch)
+
+    async def test_close_pty_drops_the_raw_sink_before_teardown(self):
+        received: list[bytes] = []
+        script = "import time\nprint('READY', flush=True)\ntime.sleep(120)\n"
+        launch = await self.launcher.launch_pty(
+            python_command(script), title="race", on_bytes=received.append
+        )
+        self.assertTrue(await wait_until(lambda: "READY" in "".join(launch.stdout) or received, self.pilot))
+        self.launcher.close_pty(launch)
+        self.assertIsNone(launch.pty_raw, "a closed window's sink must not be called again (§11 P7)")
+        self.assertTrue(await wait_until(lambda: not launch.alive, self.pilot, timeout=8.0))
+
     async def test_shutdown_takes_pty_sessions_with_the_rest(self):
         script = "import time\nprint('READY', flush=True)\ntime.sleep(120)\n"
         batch = await self.launcher.launch(python_command("import time; time.sleep(120)"))
@@ -474,14 +558,21 @@ class PtyLauncherTest(ServiceHarness):
         self.assertEqual(zombie_count(), 0)
 
 
-class TerminalWindowTest(unittest.IsolatedAsyncioTestCase):
+class TerminalWindowContract:
     """§11 P7: the terminal as a window — it opens inside NHSD and it closes back to NHSD.
 
     The acceptance lines this class exists for: the child is a real pty process, the desktop is
     never suspended (the headless driver cannot even suspend — nothing in this path asks it to),
     `ctrl+w` closes through the single path, the shell exiting closes the window, and a failed
     spawn keeps the window *open* with the error visible.
+
+    §11 P11 gave the window its second face — the screen model is the default, the line terminal
+    stays shipped — so the whole contract runs in both modes. Each concrete class below pins one
+    mode; nothing here asserts a line-mode shape on the screen window or the other way round.
     """
+
+    #: Which face this run of the contract tests; the concrete classes name it.
+    MODE = "abstract"
 
     def setUp(self):
         self._orig_shell = os.environ.get("SHELL")
@@ -494,16 +585,51 @@ class TerminalWindowTest(unittest.IsolatedAsyncioTestCase):
         else:
             os.environ["SHELL"] = self._orig_shell
 
+    # -- mode-aware observation helpers ------------------------------------------------
+    #
+    # §11 P10's rule for the two faces: the line window shows *lines the scrubber produced*,
+    # the screen window shows *cells the parser consumed*. The lifecycle facts under test are
+    # identical; only the channel they become visible through differs.
+
+    def _output_text(self, view, surface=None) -> str:
+        if view.mode == "screen":
+            # The surface object may outlive its query path: a child that exits closes
+            # the window, and the final lines it printed *before* the exit are exactly
+            # what the next assertion needs. Capture the widget while it is mounted.
+            surface = surface if surface is not None else view.surface
+            if surface is None:
+                return ""
+            return "".join(
+                surface.model.line_text(row) for row in range(surface.model.rows)
+            )
+        return "".join(view.launch.stdout)
+
+    def _focused_kind(self, app):
+        if self.MODE == "screen":
+            from nhsd.apps.terminal.surface import ScreenSurface
+
+            return ScreenSurface
+        return Input
+
+    #: Every wait in this contract crosses a real process boundary: the child must be
+    #: spawned by the OS, start its interpreter, and print before the face can show it.
+    #: On the §0 box that budget is seconds — the suite measures ~1.8 s per headless
+    #: `pilot.press` by itself — so the round-trip waits use 15 s, the order of the P6
+    #: 5 MB gate's 120 s, never the 5 s default that a debug-traced loop can exhaust.
+    PROCESS_WAIT = 15.0
+
     async def _open(self, argv=None):
         app = NhsdApp()
         context = app.run_test(size=(100, 30))
         pilot = await context.__aenter__()
         self.addAsyncCleanup(_close_context, context)
         await pilot.pause()
-        if argv is None:
-            await pilot.press("ctrl+t")
+        if argv is None and self.MODE == "screen":
+            await pilot.press("ctrl+t")  # the registry's default face: the screen model
         else:
-            view = TerminalView(app.screen.launcher, app.config.launcher, argv=argv)
+            view = TerminalView(
+                app.screen.launcher, app.config.launcher, argv=argv, mode=self.MODE
+            )
             await app.screen.window_manager.open(view, title="Terminal", app_id="terminal")
         # The record, not the focus pointer: whether the new window took focus is itself a fact
         # under test elsewhere — the handle here must exist either way.
@@ -530,27 +656,82 @@ class TerminalWindowTest(unittest.IsolatedAsyncioTestCase):
         )
         app, pilot, record = await self._open(python_command(script))
         view = record.content
+        surface = view.surface  # keep the widget: the child exits and takes the window with it
         launch = view.launch
-        self.assertTrue(await wait_until(lambda: "READY" in "".join(launch.stdout), pilot))
-        # Type through the real Input, the way the user does.
+        self.assertTrue(
+            await wait_until(
+                lambda: "READY" in self._output_text(view, surface), pilot, timeout=self.PROCESS_WAIT
+            )
+        )
+        # Type through the real keyboard path of each face — the command line, or the
+        # surface's key encoding (§11 P11: keys are bytes over the pty, not widget text).
         focused = app.focused
-        self.assertIsInstance(focused, Input, "the command line owns the keyboard")
+        self.assertIsInstance(focused, self._focused_kind(app), "the session owns the keyboard")
         await pilot.press(*"hello")
         await pilot.press("enter")
         self.assertTrue(
-            await wait_until(lambda: "OUT-hello" in "".join(launch.stdout), pilot),
+            await wait_until(
+                lambda: "OUT-hello" in self._output_text(view, surface), pilot, timeout=self.PROCESS_WAIT
+            ),
             "a typed line must travel the pty and come back as output",
         )
-        # The line the user typed is cleared from the widget after submission (§11 P7 io).
-        self.assertEqual(focused.value, "")
+        if self.MODE == "line":
+            # The line the user typed is cleared from the widget after submission (§11 P7 io).
+            self.assertEqual(focused.value, "")
+        else:
+            # The screen face keeps no line buffer at all: keys leave as bytes the moment
+            # they arrive, so nothing accumulates in the widget — the pty is the state.
+            from nhsd.apps.terminal.surface import ScreenSurface
+
+            self.assertIsInstance(focused, ScreenSurface)
+
+    async def test_q_typed_into_the_session_is_text_not_a_desktop_quit(self):
+        """§11 P11 regression (measured on a real pty): the app binds `q` `priority=True`, and
+        8.2.8 checks priority bindings *before* the focused widget sees the key. The P7 line
+        `Input` survived by *consuming* printable keys — `Screen._binding_chain` then drops
+        `q` from the app's map. The screen surface is a plain `Widget`, so without the same
+        `check_consume_key` the very first `q` (vim's `:wq`, the word "quit") closed the whole
+        desktop instead of reaching the child. This pins the two faces to one contract."""
+        script = (
+            "import sys\nprint('READY', flush=True)\n"
+            "print('GOT-' + sys.stdin.readline().strip(), flush=True)\n"
+        )
+        app, pilot, record = await self._open(python_command(script))
+        view = record.content
+        surface = view.surface
+        self.assertTrue(
+            await wait_until(
+                lambda: "READY" in self._output_text(view, surface), pilot,
+                timeout=self.PROCESS_WAIT,
+            )
+        )
+        # Type a line whose only `q` is the danger: keys must arrive at the child, and
+        # `q` must *not* quit. `squid` round-trips whole, or the letter was stolen.
+        await pilot.press(*"squid")
+        await pilot.press("enter")
+        self.assertTrue(app.is_running, "typing q in the terminal quit the desktop")
+        self.assertTrue(
+            await wait_until(
+                lambda: "GOT-squid" in self._output_text(view, surface), pilot,
+                timeout=self.PROCESS_WAIT,
+            ),
+            "a printable key the desktop binds at priority must still reach the pty child",
+        )
 
     async def test_ctrl_w_closes_the_window_and_ends_the_session(self):
         script = "import time\nprint('READY', flush=True)\ntime.sleep(120)\n"
         app, pilot, record = await self._open(python_command(script))
         launch = record.content.launch
-        self.assertTrue(await wait_until(lambda: "READY" in "".join(launch.stdout), pilot))
+        surface = record.content.surface
+        self.assertTrue(
+            await wait_until(
+                lambda: "READY" in self._output_text(record.content, surface),
+                pilot,
+                timeout=self.PROCESS_WAIT,
+            )
+        )
         pid = launch.pid
-        await pilot.press("ctrl+w")  # the Input consumes this key for word-cut; priority reclaims it
+        await pilot.press("ctrl+w")  # priority reclaims the close chord in both faces
         await pilot.pause()
         self.assertIsNone(app.screen.window_manager.record(record.id))
         self.assertEqual(
@@ -571,7 +752,7 @@ class TerminalWindowTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_shell_exiting_closes_the_window_through_the_same_path(self):
         app, pilot, record = await self._open()  # default argv: /bin/sh (set in setUp)
         focused = app.focused
-        self.assertIsInstance(focused, Input)
+        self.assertIsInstance(focused, self._focused_kind(app))
         await pilot.press(*"exit")
         await pilot.press("enter")
         self.assertTrue(
@@ -589,7 +770,19 @@ class TerminalWindowTest(unittest.IsolatedAsyncioTestCase):
         status = str(app.screen.query_one("#terminal-status", Static).render())
         self.assertIn("✗", status)
         self.assertIn("command not found", status)
-        self.assertTrue(app.screen.query_one("#terminal-input", Input).disabled)
+        if self.MODE == "line":
+            self.assertTrue(app.screen.query_one("#terminal-input", Input).disabled)
+        else:
+            # The screen face has no Input to disable — the surface's own flag refuses the
+            # keyboard, and keys fall through to the desktop instead (§11 P11 wiring).
+            self.assertTrue(view.surface.input_disabled)
+            await pilot.press(*"ls")
+            await pilot.pause(0.2)
+            self.assertTrue(
+                any(r.app_id == "about" for r in app.screen.window_manager.records)
+                or app.screen.window_manager.count == 1,
+                "a dead session must not swallow keys into a phantom",
+            )
         history = app.screen.notify_service.history
         self.assertTrue(any(n.severity.value == "error" for n in history))
         # The desktop still works, and the window can be closed like any other.
@@ -601,7 +794,12 @@ class TerminalWindowTest(unittest.IsolatedAsyncioTestCase):
         script = "import time\nprint('READY', flush=True)\ntime.sleep(120)\n"
         app, pilot, record = await self._open(python_command(script))
         view = record.content
-        self.assertTrue(await wait_until(lambda: "READY" in "".join(view.launch.stdout), pilot))
+        surface = view.surface
+        self.assertTrue(
+            await wait_until(
+                lambda: "READY" in self._output_text(view, surface), pilot, timeout=self.PROCESS_WAIT
+            )
+        )
         app.screen.action_switch_workspace(1)  # hide the terminal's workspace
         await pilot.pause()
         self.assertTrue(view.launch.alive, "switching is not closing (§11 P7 gate)")
@@ -611,6 +809,10 @@ class TerminalWindowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(app.screen.window_manager.active, record)
         self.assertFalse(record.widget.has_class("offscreen"))
         self.assertTrue(view.launch.alive)
+        if self.MODE == "screen":
+            # And the *screen* came back with it: the model was fed while nobody looked
+            # (display:none is visibility, not death), so READY still paints.
+            self.assertIn("READY", self._output_text(view, surface))
         pid = view.launch.pid
         app.screen.close_window(record)  # only closing kills it
         self.assertTrue(await wait_until(lambda: not pid_alive(pid), pilot, timeout=8.0))
@@ -619,11 +821,20 @@ class TerminalWindowTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_view_talks_to_the_launcher_only_and_spawns_nothing_itself(self):
         # §9's rule, view-shaped: argv reaches the child through `launch_pty` and nowhere else.
-        source = (Path(__file__).resolve().parent.parent / "nhsd" / "apps" / "terminal" / "view.py").read_text()
-        for banned in ("subprocess", "os.fork(", "os.system", "pty.openpty", "run_interactive"):
-            self.assertNotIn(banned, source, f"{banned} must not appear in the terminal view")
-        # App.suspend() is P5's service path; the view must never reach it.
-        self.assertNotIn(".suspend(", source)
+        # P11 applies the same rule to the surface file too — the split is UI, not process-owning.
+        base = Path(__file__).resolve().parent.parent / "nhsd" / "apps" / "terminal"
+        for name in ("view.py", "surface.py"):
+            source = (base / name).read_text()
+            for banned in ("subprocess", "os.fork(", "os.system", "pty.openpty", "run_interactive"):
+                self.assertNotIn(banned, source, f"{banned} must not appear in {name}")
+            # App.suspend() is P5's service path; the view must never reach it.
+            self.assertNotIn(".suspend(", source)
+        # The surface must not import anything the pure model forbids (§11 P10's boundary holds
+        # in the *other* direction too: `nhsd.term` stays free of pty/asyncio, and the widget
+        # that consumes it does not smuggle pty back in).
+        surface_source = (base / "surface.py").read_text()
+        for banned in ("pty", "asyncio", "fcntl", "termios"):
+            self.assertNotIn(f"import {banned}", surface_source, f"surface must not import {banned}")
 
     async def test_shell_argv_follows_the_environment(self):
         with mock.patch.dict(os.environ, {"SHELL": "/usr/bin/zsh"}):
@@ -636,6 +847,20 @@ class TerminalWindowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("alt+1", keys)
         self.assertIn("ctrl+pageup", keys)
         self.assertIn("ctrl+pagedown", keys)
+
+
+class TerminalWindowScreenModeTest(TerminalWindowContract, unittest.IsolatedAsyncioTestCase):
+    """§11 P11: the screen model — the window's default face since the phase. Every P7
+    acceptance line above holds on it, asserted through the model's own channel."""
+
+    MODE = "screen"
+
+
+class TerminalWindowLineModeTest(TerminalWindowContract, unittest.IsolatedAsyncioTestCase):
+    """§11 P7's window contract, re-run unchanged against the shipped *fallback* face
+    (§11 P11: 5b-lite stays reachable and everything P7 promised about it stays true)."""
+
+    MODE = "line"
 
 
 async def _close_context(context):

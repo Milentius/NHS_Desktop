@@ -30,7 +30,7 @@ from rich.markup import escape
 from textual.containers import Vertical
 from textual.widgets import ListView, ListItem, Static
 
-from nhsd.settings import COLOR_SYSTEM_CHOICES, Config, default_config, validate
+from nhsd.settings import COLOR_SYSTEM_CHOICES, TERMINAL_MODES, Config, default_config, validate
 from nhsd.util.text import fit
 from nhsd.widgets.dialog import PromptScreen
 
@@ -70,6 +70,9 @@ def _kind_of(annotation: Any) -> type:
 _APPLIES: dict[tuple[str, str], str] = {
     ("terminal", "min_cols"): LIVE,  # the 80x24 gate re-reads the floor on every resize (§7)
     ("terminal", "min_rows"): LIVE,
+    # §11 P11: which face a *new* terminal window opens with. The open window keeps its face
+    # (a surface is not swapped under a running session) — exactly what NEW_WINDOW means.
+    ("terminal", "mode"): NEW_WINDOW,
     ("shell", "clock_seconds"): LIVE,  # WorkspaceScreen re-arms the timer on config.changed
     ("shell", "show_clock"): RESTART,  # the panel composes its strips once (§4)
     ("shell", "show_hostname"): RESTART,
@@ -90,6 +93,13 @@ _APPLIES: dict[tuple[str, str], str] = {
     ("files", "root"): LIVE,  # the §9 boundary is computed at each guard()
     ("files", "trash_dir"): LIVE,
     ("files", "watch_seconds"): NEW_WINDOW,  # one FileMonitor per window, created at mount
+    # §11 P15: the search service is built when the Search window opens and reads these at
+    # construction — the next window gets the new values; no half-reconfigured walk.
+    ("search", "roots"): NEW_WINDOW,
+    ("search", "max_entries"): NEW_WINDOW,
+    ("search", "candidates"): NEW_WINDOW,
+    ("search", "page_rows"): NEW_WINDOW,
+    ("search", "max_depth"): NEW_WINDOW,
     ("notify", "history_limit"): RESTART,  # the history deque's maxlen is fixed at construction
     ("theme", "name"): LIVE,  # §11 P6: a theme change repaints without restarting
     ("theme", "color_system"): LIVE,
@@ -109,6 +119,8 @@ def build_rows(config: Config, *, theme_names: Sequence[str] = ()) -> list[Entry
                 options = tuple(theme_names)
             if (section_name, field.name) == ("theme", "color_system"):
                 options = COLOR_SYSTEM_CHOICES
+            if (section_name, field.name) == ("terminal", "mode"):
+                options = TERMINAL_MODES
             entries.append(
                 Entry(
                     field.name,

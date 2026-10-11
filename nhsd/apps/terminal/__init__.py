@@ -14,8 +14,19 @@ TITLE = TerminalView.window_title
 
 
 def create(desktop) -> TerminalView:
-    """Build the view from the desktop context (§3: the only thing an app receives)."""
-    return TerminalView(desktop.launcher, desktop.config.launcher)
+    """Build the view from the desktop context (§3: the only thing an app receives).
+
+    P11 hands it two more facts from the context, both read once at open: the render mode
+    (the §6 config knob `terminal.mode`) and the live capability tier — `theme.color_system`
+    included, because "never trust `TERM`" (§7) is the theme service's job, not a second
+    detector's. Changing either takes effect in a *new* window (the settings row says so).
+    """
+    return TerminalView(
+        desktop.launcher,
+        desktop.config.launcher,
+        mode=desktop.config.terminal.mode,
+        capability=desktop.theme.capability,
+    )
 
 
 SPEC = AppSpec(

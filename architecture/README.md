@@ -55,15 +55,26 @@ been built* (history), *what is planned next* (future phases), and *cross-phase 
 
 ## Future phase plans (P9+)
 
+*(P9–P15 are now **delivered** — each file carries its delivered-note and is a record like `00`–`07`
+below; the **terminal project P10→P11→P12 is complete**, sixel and full-xterm still parked; P13
+closed the notification-tray and audit/capability gaps (DBus/daemon/toasts/tray-icons remain
+parked, recorded in `13-notifications-tray-audit.md`); P14 completed the file manager's mutation
+surface — copy, move with a recorded cross-device refusal, confirmed rename-collision, and
+registry-driven open-with (the paste-into-directory clipboard model stays parked, recorded in
+`14-file-operations-completion.md`); P15 shipped the global file-*path* index and the Search app
+— bounded background walk, disposable SQLite cache, event-driven deltas, `textual.fuzzy` ranking
+(content search/FTS is the recorded split, recorded in `15-global-search-index.md`). P16+ remain
+plans.)*
+
 | # | File | Objective | Prerequisites |
 |---|---|---|---|
 | P9 | `09-clipboard.md` | OSC 52 clipboard copy/paste integration | P4, P6 |
-| P10 | `10-terminal-screen-model.md` | VT100-subset screen model + parser (pure library, no UI) | P0–P7 |
-| P11 | `11-terminal-widget-integration.md` | Wire the model into `apps/terminal` over P7's pty machinery | P10 |
-| P12 | `12-terminal-conformance-hardening.md` | xterm-ops subset, truecolour passthrough, child OSC 52, soak | P11, P9 |
-| P13 | `13-notifications-tray-audit.md` | Notification history tray + capabilities/audit-panel closeout | P2–P7 |
-| P14 | `14-file-operations-completion.md` | Copy / move / rename-collision / open-with (completes P4's non-scope) | P4, P6, P9 |
-| P15 | `15-global-search-index.md` | Bounded background file-name index + search app (sqlite3, stdlib) | P3, P4, P14 |
+| P10 | `10-terminal-screen-model.md` | VT100-subset screen model + parser (pure library, no UI) — **delivered** | P0–P7 |
+| P11 | `11-terminal-widget-integration.md` | Wire the model into `apps/terminal` over P7's pty machinery — **delivered** | P10 |
+| P12 | `12-terminal-conformance-hardening.md` | xterm-ops subset, truecolour passthrough, child OSC 52, soak — **delivered** | P11, P9 |
+| P13 | `13-notifications-tray-audit.md` | Notification history tray + capabilities/audit-panel closeout — **delivered** | P2–P7 |
+| P14 | `14-file-operations-completion.md` | Copy / move / rename-collision / open-with (completes P4's non-scope) — **delivered** | P4, P6, P9 |
+| P15 | `15-global-search-index.md` | Bounded background file-name index + search app (sqlite3, stdlib) — **delivered** | P3, P4, P14 |
 | P16 | `16-desktop-app-discovery.md` | `.desktop` application-manifest discovery, stdlib parse | P2, P3 |
 | P17 | `17-package-management-app.md` | Read-mostly apt/dpkg view; mutate = print-the-command, never elevate | P2, P3, P8, P9 |
 | P18 | `18-editor-search-replace.md` | Editor find/replace + go-to-line without regressing P6 perf work | P6 |

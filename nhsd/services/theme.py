@@ -34,11 +34,15 @@ from pathlib import Path
 from typing import Optional
 
 from rich.console import Console
-from textual.color import Color
-from textual.theme import Theme
 
 from nhsd.settings import ThemeSettings, is_note_key
 from nhsd.util import paths
+
+# `textual.color` and `textual.theme` are imported *inside* the two functions that build theme
+# objects (§11 P13): the capability half of this module — `Capability`, `detect_capability`,
+# `ThemeService.capability` — is pure data plus Rich, and `python -m nhsd --version` must answer
+# the colour-tier question from this one source without importing the framework (the CLI gate
+# `test_cli.test_version_does_not_import_textual`, and §14 decision 1's four flags as-is).
 
 #: The theme that must exist for the desktop to paint at all (§6: fallback, never a crash).
 DEFAULT_THEME_NAME = "nhsd-night"
@@ -192,8 +196,10 @@ class ThemeDefinition:
     def missing_primary(self) -> bool:
         return "primary" not in self.colors and "primary" not in self.ansi_map
 
-    def theme_for(self, capability: Capability) -> Theme:
+    def theme_for(self, capability: Capability) -> "Theme":
         """Build the Textual theme for one capability tier — the downgrade happens here, once."""
+        from textual.theme import Theme  # §11 P13: lazy, so `--version` can import this module
+
         if capability.wants_ansi:
             colors = dict(ANSI_FALLBACK)
             colors.update(self.ansi_map)
@@ -250,6 +256,14 @@ class ThemeService:
             except ValueError:  # pragma: no cover - the validator resets this first
                 self._warnings.append(f"theme.color_system {forced!r} is not a tier; using auto")
         return detect_capability(self._env)
+
+    @property
+    def color_system_override(self) -> str:
+        """The configured tier forcing, or `""` when the detection answers (§11 P13: the about
+        panel names which of the two is the source of the displayed tier — read-only presentation
+        of a field that already decides `capability`, no new state)."""
+        forced = self._settings.color_system
+        return "" if not forced or forced == "auto" else forced
 
     @property
     def warnings(self) -> list[str]:
@@ -372,6 +386,8 @@ class ThemeService:
 
 def validate_definition(definition: ThemeDefinition) -> list[str]:
     """Everything a theme file must not be wrong about (§9: untrusted input checked once)."""
+    from textual.color import Color  # §11 P13: lazy — see the import note at the top of the file
+
     problems: list[str] = []
     if definition.missing_primary():
         problems.append("no primary colour")

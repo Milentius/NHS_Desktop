@@ -4,6 +4,9 @@ P0 showed key hints only. P1 adds one button per managed window: which windows e
 active, and a click target to focus or restore it (§4). It is still a single row, still normal flow —
 windows never overlap it (§4). P8 adds one non-window button to the row: `⏻ session`, the taskbar's
 door to the session menu (restart / power, §11 P8) — the doc's "smallest thing that is discoverable".
+P13 adds the second non-window button: the notification tray (`▲ n`), the visible half of §5's
+"bounded history the shell can show in a tray panel". Its keyboard door is `ctrl+b`; the click is
+the optional courtesy (§7: mouse stays optional).
 """
 
 from __future__ import annotations
@@ -148,6 +151,54 @@ class SessionButton(Static):
         self.post_message(SessionButton.Clicked())
 
 
+class TrayButton(Static):
+    """§11 P13: the notification tray affordance — the unread count, always visible.
+
+    The marker glyph carries state so the row reads without colour (the `WindowButton`
+    convention, §6); the number carries the magnitude. `▲` means *something is waiting*, `△`
+    means the history is read — a count of zero with no marker difference would make the
+    affordance look dead when it is merely clean.
+
+    It is deliberately *not* a timer: the shell pushes `set_unread` from the notify service's
+    existing `notifications_changed` signal, and the diff inside `set_unread` is §8's
+    diff-before-update applied to the strip — an unchanged count emits no bytes. Its keyboard
+    door is `ctrl+b` on the workspace screen, and the palette stays the registry's app list
+    (§14 P3: the tray is not an application).
+    """
+
+    DEFAULT_CSS = """
+    TrayButton {
+        width: auto;
+        height: 1;
+        padding: 0 1;
+    }
+    TrayButton:hover {
+        background: $boost;
+    }
+    """
+
+    class Clicked(Message):
+        """Post up, never act sideways (§1): the screen owns the history view."""
+
+    def __init__(self) -> None:
+        self._unread: Optional[int] = None  # None = never synced; the first sync always paints
+        super().__init__(self._label(0))
+
+    @staticmethod
+    def _label(unread: int) -> str:
+        marker = "▲" if unread else "△"
+        return f"{marker} {unread}"
+
+    def set_unread(self, unread: int) -> None:
+        if unread == self._unread:
+            return  # §8: a signal that changed nothing writes nothing
+        self._unread = unread
+        self.update(self._label(unread))
+
+    def on_mouse_down(self, event) -> None:
+        self.post_message(TrayButton.Clicked())
+
+
 class WindowButtons(Horizontal):
     DEFAULT_CSS = """
     WindowButtons {
@@ -178,6 +229,7 @@ class Taskbar(Horizontal):
         super().__init__()
         self.hints = TaskbarHints()
         self.buttons_area = WindowButtons(id="window-buttons")
+        self.tray = TrayButton()
         self._buttons: dict[str, WindowButton] = {}
         # P7: a sync landing before `#window-buttons` truly exists — mid start-up, or after a
         # prune, where `mount()` raises on its own `is_attached` check and `is_mounted` is no
@@ -185,6 +237,10 @@ class Taskbar(Horizontal):
         self._pending_sync: tuple[tuple[WindowRecord, ...], str | None] | None = None
 
     def compose(self):
+        # The tray leads the row: `#window-buttons` is the 1fr child that absorbs slack and
+        # clips its own overflow, so a fixed chip *before* it cannot be squeezed off-screen by
+        # a long window list, and the unread count stays visible at the 80×24 floor (§7).
+        yield self.tray
         yield self.buttons_area
         yield SessionButton()
         yield self.hints
@@ -203,6 +259,14 @@ class Taskbar(Horizontal):
     def set_workspace(self, index: int, count: int) -> None:
         """P7: which workspace the buttons below belong to (§4: taskbar follows the active one)."""
         self.hints.set_workspace(index, count)
+
+    def set_unread(self, unread: int) -> None:
+        """P13: the shell's one-way hand of the notify service's unread count (§8: event-driven).
+
+        Nothing here polls, counts, or remembers: the service owns the state, the workspace
+        pushes the number on every `notifications_changed`, and `TrayButton` diffs it.
+        """
+        self.tray.set_unread(unread)
 
     def build_text(self) -> str:
         """Kept from P0: the hint line, for tests and for a one-call snapshot of the strip."""

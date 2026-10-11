@@ -25,6 +25,10 @@ CONFIG_FILE_NAME = "config.json"
 SESSION_FILE_NAME = "session.json"
 LOG_FILE_NAME = "nhsd.log"
 TRASH_DIR_NAME = "trash"
+# §11 P15: the path index is cache (§6: disposable, wiping loses nothing user-visible), so it
+# lives under the cache root and is never written to the config, state, or data directories.
+SEARCH_DIR_NAME = "search"
+SEARCH_INDEX_FILE_NAME = "index.sqlite3"
 
 # Directory modes from §6/§9: the state dir and cache dir hold data other users must not read.
 MODE_CONFIG_DIR = 0o755
@@ -133,6 +137,16 @@ def ensure_dir(path: Path, mode: int) -> bool:
 def trash_dir() -> Path:
     """Where deleted files go (§6: ``~/.local/share/nhsd/trash`` — persistent, never disposable)."""
     return user_data_dir() / TRASH_DIR_NAME
+
+
+def search_index_dir() -> Path:
+    """§11 P15: the search index's own home inside the cache root (disposable, §6)."""
+    return user_cache_dir() / SEARCH_DIR_NAME
+
+
+def search_index_file() -> Path:
+    """The SQLite file holding the path index — cache, never config/state/data (§6)."""
+    return search_index_dir() / SEARCH_INDEX_FILE_NAME
 
 
 # -- path arithmetic (§2: expanduser, confine-to-root, relative display) ----------------

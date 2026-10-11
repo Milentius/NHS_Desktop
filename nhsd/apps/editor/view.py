@@ -73,6 +73,15 @@ CLOSE_CHOICES: tuple[tuple[str, str, str], ...] = (
     ("cancel", "c", "Cancel"),
 )
 
+#: §11 P14: the same three-way decision, worded for an **open** that arrives from outside the
+#: window. "Don't Save" is the close question's phrasing; here the alternative to saving is
+#: discarding *this* buffer to take *that* file, and it must read that way.
+OPEN_CHOICES: tuple[tuple[str, str, str], ...] = (
+    ("save", "s", "Save first"),
+    ("discard", "d", "Discard"),
+    ("cancel", "c", "Cancel"),
+)
+
 HINT = "[dim]ctrl+o open · ctrl+s save · ctrl+j save as · ctrl+c copy · ctrl+x cut[/dim]"
 
 
@@ -162,6 +171,15 @@ class EditorView(Vertical):
         self._pending_worker = None
         # §0 P4 addendum: `is_mounted` is not a teardown guard, so every paint path checks this.
         self._torn_down = False
+        # §11 P14: an `open_app(..., path=…)` delivery may arrive while this view is mounted
+        # but its pump has not started (the same P7 window). Queue it; `on_mount` starts the
+        # read. One queue, fed by `request_path` alone — the factory never sees the path.
+        self._pending_open_path: Optional[str] = None
+        # §11 P14: the external open waiting on the unsaved-changes answer, and whether a
+        # finished save should release it. Both are cleared by every answer — an open guard
+        # that outlives its dialog is a trap.
+        self._external_open: Optional[Path] = None
+        self._open_after_save = False
 
     # -- structure --------------------------------------------------------------------
 
@@ -181,6 +199,10 @@ class EditorView(Vertical):
         if getattr(self, "_pending_worker", None) is not None:
             work, self._pending_worker = self._pending_worker, None
             self.run_worker(work, exclusive=True, group="editor-io")
+        if self._pending_open_path is not None:
+            path, self._pending_open_path = self._pending_open_path, None
+            self.open_document(path)  # the buffer cannot be dirty pre-first-load; the guard
+            # lives in `open_document` anyway, so this stays one door for every arrival
 
     def on_unmount(self) -> None:
         self._torn_down = True
@@ -268,6 +290,75 @@ class EditorView(Vertical):
             # Session boot hands state over while the view is mounted but its pump has not
             # started; `run_worker` needs the pump, so queue for `on_mount` to start.
             self._pending_worker = work
+
+    def request_path(self, path: str) -> None:
+        """§11 P14: the external-open door the desktop calls on this window (§3 duck-hook family).
+
+        `DesktopContext.open_with` hands the path here once the window exists; `path` arrives as
+        a plain string from the registry channel, and every failure (missing, unreadable,
+        binary, over-cap) is answered by the worker's own `DocumentRead` data — reported, never
+        raised. An already-open clean buffer re-reads from disk exactly as `ctrl+o` does (the
+        file on disk is the truth); the unsaved-changes dialog is the close path's to ask."""
+        if self.is_mounted:
+            self.open_document(path)
+        else:
+            self._pending_open_path = str(path)
+
+    def open_document(self, target: Union[Path, str]) -> None:
+        """§11 P14: open a file handed over from outside the window — Files' **enter**/**O**.
+
+        The buffer is asked about *before* it is replaced, because a dirty document may not be
+        discarded silently (P6's promise, restated for an open the user did not type). The
+        dialog answers three ways, and every answer ends the exchange — nothing re-asks:
+
+        * **Save first** → the existing save worker runs; the open is its completion's job,
+          and a *failed* save abandons the open too (the buffer stays dirty, never overwritten);
+        * **Discard** → the buffer is marked clean by this choice, then the read runs;
+        * **Cancel/esc** → the open is abandoned with a report; the buffer stands exactly as
+          it was. A guard that reopened its own dialog on cancellation is the trap this
+          shape exists to avoid (§6: every answer must be allowed to end the exchange).
+
+        An oversize, binary, or missing target is no different here than through `ctrl+o`:
+        the read worker answers with facts, it never raises.
+        """
+        path = Path(str(target))
+        if not self.dirty:
+            self.open_path(path)
+            return
+        if self._pending_open_path is not None or isinstance(self.app.screen, ChoiceScreen):
+            self._report("answer the open's unsaved-changes dialog first", severity="warning",
+                         title="Open with")
+            return
+        self._external_open = path
+        self._open_after_save = False
+        self.app.push_screen(
+            ChoiceScreen(
+                "Unsaved changes",
+                f"Open {path.name}? {self.buffer_name()} has changes that are not saved.",
+                OPEN_CHOICES,
+            ),
+            self._open_choice,
+        )
+
+    def _open_choice(self, value: Optional[str]) -> None:
+        path = self._external_open
+        if value == "save":
+            self._open_after_save = True  # `_external_open` stays; the save worker releases it
+            self.action_save()            # nameless buffer: save-as, and the same completion
+            return
+        self._external_open = None
+        self._open_after_save = False
+        if value == "discard" and path is not None:
+            self.dirty = False  # the user just chose to lose these bytes — for *this* open
+            self.set_class(False, "dirty")
+            self._note = None
+            self.open_path(path)
+            return
+        if path is not None:  # cancel or escape: say what happened, keep everything
+            self._report(
+                f"{path.name}: not opened — this buffer keeps its unsaved changes",
+                severity="info", title="Open with",
+            )
 
     async def _open_worker(self, target: Path) -> None:
         read = await asyncio.to_thread(self._service.read_document, target)
@@ -411,15 +502,25 @@ class EditorView(Vertical):
             # actually runs the close path.
             want_close = self._close_after_save
             self._close_after_save = False
+            want_open = self._open_after_save and self._external_open is not None
         else:
             # A failed save says so and the buffer *stays dirty* — the original is intact (§11 P6).
             self._close_after_save = False
             self._note = "save failed"
             self._report(result.error or result.reason, severity="error", title="Save")
             want_close = False
+            want_open = False
+        if self._open_after_save and not want_open:
+            # the save did not land (or nothing was waiting): the external open died with it
+            self._open_after_save = False
+            self._external_open = None
         self._paint_status()
         if want_close:
             self._permit_close()
+        if want_open:
+            pending, self._external_open = self._external_open, None
+            self._open_after_save = False
+            self.open_path(pending)
 
     # -- clipboard (§11 P9) ---------------------------------------------------------------
 

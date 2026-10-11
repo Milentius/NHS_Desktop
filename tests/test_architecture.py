@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import importlib
 import site
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -235,8 +236,17 @@ class LayeringTest(unittest.TestCase):
         screen; `Widget._name` is an *attribute*, so a method called `_name` becomes `None` at
         compose time and explodes there, not at definition. Both lessons were bought with broken
         behaviour, so they are kept from coming back by a test rather than by memory.
+
+        P12 adds `scroll_offset` to the list from the same family, bought the same way: Textual's
+        `Widget.scroll_offset` is a property returning an `Offset` and feeding the compositor's
+        drag-selection maths. The P11 terminal surface re-declared it as a scrollback counter
+        returning an `int`, and a text-selection drag over the terminal raised
+        `TypeError: unsupported operand type(s) for +: 'Offset' and 'int'` inside Textual's
+        reactive watcher (measured on the real PTY). A method/property of that name is banned;
+        the scrollback number now answers to its own name. `@property`-decorated defs *are*
+        `FunctionDef` nodes, so this single AST scan catches the shadowing shape itself.
         """
-        banned = {"_render", "_name"}
+        banned = {"_render", "_name", "scroll_offset"}
         offenders: list[str] = []
         for path in modules():
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -244,7 +254,7 @@ class LayeringTest(unittest.TestCase):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     if node.name in banned:
                         offenders.append(f"{path.relative_to(PROJECT_ROOT)}:{node.lineno} def {node.name}")
-        self.assertEqual(offenders, [], "shadowed Textual internals (§0 P1/P6 addenda)")
+        self.assertEqual(offenders, [], "shadowed Textual internals (§0 P1/P6 + §11 P12 addenda)")
 
     def test_no_ui_code_assigns_a_textual_pump_internal(self):
         """§0 P7: `Widget._closed`/`_closing`/`_pruning`/`_running` are MessagePump's own flags.
@@ -482,6 +492,132 @@ class LayeringTest(unittest.TestCase):
                     offenders.append(f"{path.relative_to(PROJECT_ROOT)}:{line_number} imports subprocess")
         self.assertEqual(offenders, [])
 
+class TermPurityTest(unittest.TestCase):
+    """§11 P10 gate 5: `nhsd/term` is a pure library — stdlib-only imports, no Textual, no pty,
+    no filesystem, no process, no socket, no thread.
+
+    The allow-list is exact rather than "no textual": a parser that reached for `os` or
+    `subprocess` or `asyncio` would already be breaking P10's boundary ("zero Textual imports,
+    zero pty contact"), and §10's two-package stack is the same rule seen from the other side.
+    Purity is checked twice: statically (AST, every file) and *actually* — a fresh interpreter
+    imports the package and asserts `textual`/`rich`/`pty` never entered `sys.modules`, the
+    `python -c`-level check the phase's gate text names.
+    """
+
+    TERM_PACKAGE = PACKAGE_ROOT / "term"
+
+    #: The exact stdlib surface the pure package may import. Anything not listed offends,
+    #: including stdlib that would mean the package grew an arm P11 owns (io, os, pty, socket,
+    #: subprocess, asyncio, threading, time).
+    ALLOWED_IMPORTS = {
+        "__future__",
+        "codecs",
+        "collections",
+        "dataclasses",
+        "enum",
+        "re",
+        "typing",
+        "unicodedata",
+    }
+
+    #: Builtins that would mean file/process/UI contact from a model that must have none.
+    FORBIDDEN_BUILTIN_CALLS = {"open", "exec", "eval", "compile", "input"}
+
+    def term_files(self) -> list[Path]:
+        return [
+            path
+            for path in sorted(self.TERM_PACKAGE.rglob("*.py"))
+            if "__pycache__" not in path.parts
+        ]
+
+    def _violations(self, path: Path) -> list[str]:
+        """Every purity breach in one term file: import outside the allow-list, a relative
+        import escaping the package, or a contact-bearing builtin call."""
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        found: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] not in self.ALLOWED_IMPORTS:
+                        found.append(f"{path.name}:{node.lineno} imports {alias.name}")
+            elif isinstance(node, ast.ImportFrom):
+                if node.level == 0:
+                    root = (node.module or "").split(".")[0]
+                    if root not in self.ALLOWED_IMPORTS:
+                        found.append(f"{path.name}:{node.lineno} from {node.module} import")
+                elif node.level > 1:
+                    # level 1 is this package; deeper walks out of nhsd.term into the desktop.
+                    found.append(f"{path.name}:{node.lineno} relative import escapes nhsd.term")
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id in self.FORBIDDEN_BUILTIN_CALLS:
+                    found.append(f"{path.name}:{node.lineno} calls {node.func.id}()")
+        return found
+
+    def test_the_package_exists_and_ships_only_pure_files(self):
+        files = self.term_files()
+        self.assertTrue((self.TERM_PACKAGE / "__init__.py").is_file(), "P10 shipped nhsd/term/")
+        self.assertGreaterEqual(len(files), 4, "screen, parser, attrs, init — no orphan modules")
+
+    def test_term_imports_stay_inside_the_allow_list(self):
+        offenders: list[str] = []
+        for path in self.term_files():
+            offenders.extend(self._violations(path))
+        self.assertEqual(offenders, [], "nhsd/term lost its purity (§11 P10 gate 5)")
+
+    def test_term_is_importable_in_a_clean_process_without_the_ui(self):
+        """The gate's own words: `python -c "import nhsd.term..."` — and no textual/rich/pty
+        appears in the interpreter's module table afterwards. A real child process, not a mock."""
+        probe = (
+            "import sys; import nhsd.term as term;"
+            "s = term.Screen(4, 8); p = term.Parser(s);"
+            "p.feed(b'\\x1b[31mhi\\x1b[0m\\n');"
+            "assert s.cell(0, 0).attrs.fg == 1 and s.line_text(1) == '', s.snapshot();"
+            "assert term.TERM == 'xterm-256color';"
+            "bad = sorted({m.split('.')[0] for m in sys.modules} & {'textual', 'rich', 'pty'});"
+            "print(','.join(bad)); sys.exit(1 if bad else 0)"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=str(PROJECT_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, f"impure modules imported: {result.stdout!r}")
+        self.assertEqual(result.stdout.strip(), "")
+
+    def test_the_purity_detector_actually_detects(self):
+        """A guard that cannot fail is not a guard — every breach shape is probed on a fake tree."""
+        with tempfile.TemporaryDirectory(prefix="nhsd-term-purity-") as tmp:
+            package = Path(tmp) / "nhsd" / "term"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("", encoding="utf-8")
+            self.TERM_PACKAGE, keep = package, self.TERM_PACKAGE
+            try:
+                probe = package / "bad.py"
+                breaches = {
+                    "textual import": "from textual import widgets\n",
+                    "pty import": "import pty\n",
+                    "os import": "import os.path\n",
+                    "escape the package": "from ..launcher import service\n",
+                    "desktop import": "import nhsd.app\n",
+                    "filesystem": "def go():\n    return open('x')\n",
+                    "eval": "def run(code):\n    return eval(code)\n",
+                }
+                for label, source in breaches.items():
+                    probe.write_text(source, encoding="utf-8")
+                    self.assertTrue(self._violations(probe), f"the detector missed {label}")
+                probe.write_text(
+                    "from __future__ import annotations\n"
+                    "import codecs, unicodedata\n"
+                    "from .attrs import Attrs\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(self._violations(probe), [], "legal term code must pass")
+            finally:
+                self.TERM_PACKAGE = keep
+
+
 class RegistryRuleTest(unittest.TestCase):
     """§3's "adding an app must touch exactly two places", as a rule rather than as prose.
 
@@ -689,8 +825,16 @@ class DeletionSafetyTest(unittest.TestCase):
     FORBIDDEN = {
         "shutil.rmtree",
         "shutil.move",  # falls back to copy + rmtree across filesystems
-        "os.removedirs",  # removes empty parents, i.e. recurses upward
+        "os.removedirs",  # removes empty directories, i.e. recurses upward
         "os.fwalk",  # walking a tree to delete it is the same mistake with a different name
+        # §11 P14: a copy built on shutil is a deletion risk wearing a copy's clothes —
+        # `copytree(dirs_exist_ok=True)` replaces what exists, and every copy entry point is
+        # one call away from that. The phase's copies are hand-rolled for the same reason
+        # the trash is: temp + `os.replace`, refuse first, roll back only via the trash.
+        "shutil.copytree",
+        "shutil.copy",
+        "shutil.copy2",
+        "shutil.copyfile",
     }
 
     @staticmethod
@@ -735,7 +879,9 @@ class DeletionSafetyTest(unittest.TestCase):
                 last = dotted.rsplit(".", 1)[-1]
                 # `rmtree` counts whether it is spelled `shutil.rmtree(...)` or imported bare: both
                 # delete a tree, and the bare form is exactly what a Name-only test would have missed.
-                if dotted in self.FORBIDDEN or last in {"rmtree", "removedirs", "fwalk"}:
+                if dotted in self.FORBIDDEN or last in {
+                    "rmtree", "removedirs", "fwalk", "copytree", "copyfile", "copy2",
+                }:
                     hits.append(f"{path.relative_to(PROJECT_ROOT)}:{line} calls {dotted}()")
         self.assertEqual(hits, [], "§9: deletion is a rename into the trash, never a recursive delete")
 
@@ -745,13 +891,16 @@ class DeletionSafetyTest(unittest.TestCase):
             probe = Path(tmp) / "probe.py"
             probe.write_text(
                 "import shutil\n"
-                "from shutil import rmtree\n"
+                "from shutil import rmtree, copytree\n"
                 "import os\n"
                 "def go(p):\n"
                 "    shutil.rmtree(p)\n"
                 "    rmtree(p)\n"
                 "    shutil.move(p, 'q')\n"
                 "    os.removedirs(p)\n"
+                "    shutil.copytree(p, 'q', dirs_exist_ok=True)\n"
+                "    copytree(p, 'q')\n"
+                "    shutil.copy2(p, 'q')\n"
                 "    obj = Thing()\n"
                 "    obj.helper.rmtree(p)\n",
                 encoding="utf-8",
@@ -760,7 +909,16 @@ class DeletionSafetyTest(unittest.TestCase):
             self.assertIn("shutil.rmtree", found)
             self.assertIn("shutil.move", found)
             self.assertIn("os.removedirs", found)
+            self.assertIn("shutil.copytree", found, "§11 P14: the copy-shaped deletion risk")
+            self.assertIn("shutil.copy2", found)
+            self.assertIn("copytree", found, "the bare imported name, same as rmtree's")
             self.assertIn("rmtree", found, "the bare imported name is what a bare call looks like")
+            self.assertEqual(
+                [dotted for _line, dotted in self._calls(probe)
+                 if dotted.rsplit(".", 1)[-1] in {"copytree", "copy2"}],
+                ["shutil.copytree", "copytree", "shutil.copy2"],
+                "every copytree/copy2 spelling is a forbidden call",
+            )
             self.assertEqual(
                 [dotted for _line, dotted in self._calls(probe) if dotted.endswith("rmtree")],
                 ["shutil.rmtree", "rmtree", "obj.helper.rmtree"],
@@ -792,6 +950,124 @@ class DeletionSafetyTest(unittest.TestCase):
             self.assertNotIn(
                 "remove", lowered, f"{name}() invites a recursive delete; §9 wants the trash"
             )
+
+
+class NotificationLayeringTest(unittest.TestCase):
+    """§11 P13 invariants: one notification signal with two payload shapes, one tray update
+    route, one modal family — the phase's own architecture, pinned like P9 pinned its seams.
+    """
+
+    TRAY_SURFACES = (
+        "nhsd/shell/taskbar.py",
+        "nhsd/widgets/notifications.py",
+        "nhsd/services/notify.py",
+        "nhsd/apps/about/view.py",
+    )
+
+    def test_only_the_notify_service_publishes_notifications_changed(self):
+        """One producer, one payload type: `Notification` on a push, `None` on read/clear.
+        Nothing outside `services/notify.py` publishes, and nothing polls the deque instead."""
+        publishers = []
+        for path in (PACKAGE_ROOT.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            if "notifications_changed.publish" in path.read_text(encoding="utf-8"):
+                rel = str(path.relative_to(PROJECT_ROOT))
+                if rel != "nhsd/services/notify.py":
+                    publishers.append(rel)
+        self.assertEqual(publishers, [], "a second publisher invents a parallel notification route (§1)")
+
+    def test_the_tray_surfaces_add_no_poll_loops(self):
+        """§8's batch rule, applied to P13: the tray must not grow timers. The clock and the
+        sweep are `workspace.py`'s own, already named; every tray surface must hold zero."""
+        offenders = []
+        for relative in self.TRAY_SURFACES:
+            path = PROJECT_ROOT / relative
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in {"set_interval", "set_repeating_timer"}
+                ):
+                    offenders.append(f"{relative}:{node.lineno}")
+        self.assertEqual(offenders, [], "the tray grew a poll loop (§8, §11 P13 gate 5)")
+
+    def test_the_workspace_holds_exactly_the_two_shipped_intervals(self):
+        """One `set_interval` drives the panel, not one per widget — and P13 changed that count
+        not at all."""
+        tree = ast.parse(
+            (PACKAGE_ROOT / "shell" / "workspace.py").read_text(encoding="utf-8"),
+            filename="workspace.py",
+        )
+        names = sorted(
+            keyword.value.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "set_interval"
+            for keyword in node.keywords
+            if keyword.arg == "name"
+        )
+        self.assertEqual(names, ["nhsd-clock", "nhsd-system"])
+
+    def test_the_notification_view_is_a_modal_screen_and_the_modal_family_is_named(self):
+        """§4: true overlays are `ModalScreen`s. The tray view joins the dialog/keyhelp family
+        (the test asserts against the real classes so the list cannot rot)."""
+        import importlib
+
+        from textual.screen import ModalScreen
+        from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
+        from nhsd.widgets.keyhelp import KeyHelpScreen
+        from nhsd.widgets.notifications import NotificationHistoryScreen
+
+        self.assertTrue(issubclass(NotificationHistoryScreen, ModalScreen))
+        self.assertTrue(issubclass(KeyHelpScreen, ModalScreen))
+        family = [PromptScreen, ConfirmScreen, ChoiceScreen, KeyHelpScreen, NotificationHistoryScreen]
+        for screen in family:
+            self.assertTrue(issubclass(screen, ModalScreen), f"{screen.__name__} left the modal family")
+
+    def test_the_notification_view_reaches_the_desktop_through_the_shell_only(self):
+        """§3's boundary: only the shell imports the history view; no app, service or the
+        registry names it (the tray is a shell surface, not an application)."""
+        importers = set()
+        for path in PACKAGE_ROOT.rglob("*.py"):
+            if "__pycache__" in path.parts:
+                continue
+            targets = absolute_import_targets(path)
+            if any(t.startswith("nhsd.widgets.notifications") for t in targets):
+                importers.add(str(path.relative_to(PROJECT_ROOT)))
+        self.assertEqual(importers, {"nhsd/shell/workspace.py"},
+                         "the tray view grew an import path around the shell")
+
+    def test_theme_module_scope_has_no_textual_imports(self):
+        """§11 P13: `services/theme.py` keeps its Textual imports *inside* the theme builders —
+        that is what lets `--version` answer the tier question from the same source without
+        loading the framework (the P0 CLI gate). A module-scope textual import here is a
+        regression of the capability unification, so it is banned by AST — and unlike a
+        `sys.modules` probe, it fails from the module's own shape, not from process history."""
+        path = PACKAGE_ROOT / "services" / "theme.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        offenders = []
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root_name = alias.name.split(".")[0]
+                    if root_name == "textual":
+                        offenders.append(f"{node.lineno}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                if node.module.split(".")[0] == "textual":
+                    offenders.append(f"{node.lineno}: from {node.module} import")
+        self.assertEqual(offenders, [], "textual entered theme.py at module scope: --version would import the UI")
+
+    def test_the_modal_family_is_pinned_by_the_test_predicate_itself(self):
+        """A guard that cannot fail is not a guard: the issubclass probe must reject a fake."""
+        from textual.screen import ModalScreen, Screen
+
+        class NotModal(Screen[None]):
+            pass
+
+        self.assertFalse(issubclass(NotModal, ModalScreen), "the family predicate is vacuous")
 
 
 if __name__ == "__main__":

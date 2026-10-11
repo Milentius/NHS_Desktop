@@ -41,3 +41,11 @@ class AppSpec:
     min_size: Optional[tuple[int, int]] = None  # None = wm.geometry.MINIMUM_SIZE
     singleton: bool = True  # re-opening focuses the existing window instead of stacking a second
     workspace: Optional[int] = None  # pin to a workspace; consumed by P7 (§4 models workspaces as ints)
+    # §11 P14: can this app's window take a *file path* ("Open with…", **enter** on a file)?
+    # Declared by the app's own SPEC line — the list of openers is registry data, §3's single
+    # source, so the Files app never names an application and P16 can extend the same list
+    # with discovered entries. Delivery rides `DesktopContext.open_app(id, path=…)`: the
+    # window's body is asked to answer a generic `request_path()`, the same duck-hook family
+    # as `save_state`/`close_requested` (§3) — an app that declares itself an opener but
+    # answers no such hook gets a visible notification, never a silent drop (§6).
+    accepts_path: bool = False

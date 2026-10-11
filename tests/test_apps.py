@@ -23,6 +23,7 @@ from textual.widgets import DataTable, RichLog, Sparkline, Static
 from nhsd.apps.about.view import build_report
 from nhsd.apps.files.view import FilesView, format_row, summarize
 from nhsd.apps.system.view import SystemView, format_metrics
+from nhsd.app import NhsdApp
 from nhsd.services.files import EntryKind, FileService
 from nhsd.services.launcher import Launch, LauncherService, ProcessState
 from nhsd.services.system import DiskUsage, SystemService, SystemSnapshot
@@ -161,6 +162,309 @@ class AboutReportTest(unittest.TestCase):
 
     def test_no_snapshot_is_stated_not_guessed(self):
         self.assertIn("no sample taken yet", build_report(self.config, None))
+
+
+class AboutAuditReportTest(unittest.TestCase):
+    """§11 P13: the §9 audit rows — watched directories and the capabilities readout."""
+
+    def setUp(self):
+        self.config = default_config()
+
+    def test_watched_directories_are_named_with_their_window(self):
+        text = build_report(self.config, watched=[("/home/u/project", "Files")])
+        self.assertIn("Watched directories", text)
+        self.assertIn("/home/u/project", text)
+        self.assertIn("Files", text)
+
+    def test_no_watcher_is_stated_honestly(self):
+        text = build_report(self.config, watched=())
+        self.assertIn("none right now — no open Files window is watching", text)
+
+    def test_capabilities_rows_render_label_value_and_source(self):
+        text = build_report(
+            self.config,
+            capabilities=[("colour tier", "truecolor", "detected via Rich; `--version` prints this value")],
+        )
+        self.assertIn("Terminal capabilities", text)
+        self.assertIn("colour tier", text)
+        self.assertIn("truecolor", text)
+        self.assertIn("--version", text)
+
+    def test_no_capabilities_argument_keeps_the_section_absent_not_empty(self):
+        """`build_report` without capability facts must not *fabricate* a section (§7 honesty)."""
+        self.assertNotIn("Terminal capabilities", build_report(self.config))
+
+    def test_the_panel_names_its_own_limits(self):
+        """§9 legibility: an audit read-out, not an OS security boundary — it says so."""
+        self.assertIn("not an OS security boundary", build_report(self.config))
+
+    def test_hostile_paths_and_values_stay_data(self):
+        text = build_report(
+            self.config,
+            watched=[("[b]evil[/b]", "Files\x1b[2J")],
+            capabilities=[("mouse", "SGR\x1b[0m", "[b]note[/b]")],
+        )
+        self.assertNotIn("\x1b", text)
+        self.assertIn("\\[b]evil\\[/b]", text)  # Rich's escape shape (P2 addendum)
+        self.assertNotIn("[b]evil[/b]", text)
+
+
+class CapabilityRowsTest(unittest.TestCase):
+    """§7 / §11 P13: every capability line names its source; unknown reads as unknown."""
+
+    def test_the_tier_comes_from_the_theme_service_and_names_the_override(self):
+        from types import SimpleNamespace
+
+        from nhsd.apps.about.view import capability_rows
+
+        rows = dict(
+            (label, (value, note))
+            for label, value, note in capability_rows(
+                SimpleNamespace(capability=SimpleNamespace(value="eight_bit"), color_system_override=""),
+                app=None,
+                env={"TERM": "xterm-256color"},
+            )
+        )
+        self.assertEqual(rows["colour tier"][0], "eight_bit")
+        self.assertIn("--version", rows["colour tier"][1])
+
+    def test_a_configured_override_is_reported_as_the_override_it_is(self):
+        from types import SimpleNamespace
+
+        from nhsd.apps.about.view import capability_rows
+
+        (_label, value, note), *_ = [
+            row for row in capability_rows(
+                SimpleNamespace(capability=SimpleNamespace(value="standard"), color_system_override="standard"),
+                app=None,
+                env={"TERM": "xterm-256color"},
+            )
+            if row[0] == "colour tier"
+        ]
+        self.assertEqual(value, "standard")
+        self.assertIn("override", note)
+
+    def test_term_and_colorterm_are_shown_as_the_environment_carries_them(self):
+        from nhsd.apps.about.view import capability_rows
+
+        rows = {label: value for label, value, _note in capability_rows(
+            None, app=None, env={"TERM": "xterm", "COLORTERM": "truecolor"}
+        )}
+        self.assertEqual(rows["TERM"], "xterm")
+        self.assertEqual(rows["COLORTERM"], "truecolor")
+        self.assertEqual(rows["colour tier"], "unknown")  # no service: no guess (§7)
+
+    def test_an_unset_environment_says_unset(self):
+        from nhsd.apps.about.view import capability_rows
+
+        rows = {label: value for label, value, _note in capability_rows(None, app=None, env={})}
+        self.assertEqual(rows["TERM"], "unset")
+        self.assertEqual(rows["COLORTERM"], "unset")
+
+    def test_control_characters_in_env_cannot_escape_into_the_rows(self):
+        from nhsd.apps.about.view import capability_rows
+
+        rows = {label: value for label, value, _note in capability_rows(
+            None, app=None, env={"TERM": "xte\trm\x1b[2J", "COLORTERM": "\x00"}
+        )}
+        self.assertNotIn("\x1b", rows["TERM"])
+        self.assertNotIn("\t", rows["TERM"])
+        self.assertEqual(rows["COLORTERM"], "unset")
+
+    def test_mouse_capability_answers_the_deterministic_cases(self):
+        from nhsd.apps.about.view import mouse_capability
+
+        self.assertEqual(mouse_capability(""), "none (TERM=unset)")
+        self.assertEqual(mouse_capability("dumb"), "none (TERM=dumb)")
+
+    def test_sync_is_three_states_never_a_silent_maybe(self):
+        from types import SimpleNamespace
+
+        from nhsd.apps.about.view import capability_rows
+
+        class HeadlessDriver:  # 8.2.8 spells the test driver exactly this name
+            pass
+
+        def sync_value(app):
+            return {label: value for label, value, _ in capability_rows(None, app=app, env={})}[
+                "synchronized out"
+            ]
+
+        self.assertIn("supported", sync_value(SimpleNamespace(_sync_available=True)))
+        self.assertIn(
+            "not negotiated (headless driver)",
+            sync_value(SimpleNamespace(_sync_available=False, _driver=HeadlessDriver())),
+        )
+        self.assertIn("not confirmed", sync_value(_FakeLiveDriverApp()))
+
+
+class _FakeLiveDriverApp:
+    """A stand-in for a running app whose driver is not headless and has no DEC 2026 answer."""
+
+    class _D:
+        pass
+
+    _driver = _D()
+    _sync_available = False
+
+
+class AuditHookRowsTest(unittest.TestCase):
+    """§3's generic duck hooks, read by the about panel the way the shell reads `save_state`."""
+
+    def _record(self, title, **attrs):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(title=title, content=SimpleNamespace(**attrs))
+
+    def test_watched_rows_reads_the_hook_from_every_body_that_has_one(self):
+        from nhsd.apps.about.view import watched_rows
+        from types import SimpleNamespace
+
+        manager = SimpleNamespace(
+            records=[
+                self._record("Files", watched_directories=lambda: ("/tmp/a", "/tmp/b")),
+                self._record("System"),
+            ]
+        )
+        self.assertEqual(watched_rows(manager), [("/tmp/a", "Files"), ("/tmp/b", "Files")])
+
+    def test_a_raising_hook_reads_as_unknown_and_never_breaks_the_report(self):
+        from nhsd.apps.about.view import watched_rows
+        from types import SimpleNamespace
+
+        def boom():
+            raise RuntimeError("hook exploded")
+
+        manager = SimpleNamespace(records=[self._record("Files", watched_directories=boom)])
+        rows = watched_rows(manager)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("unknown", rows[0][0])
+
+    def test_no_manager_is_no_rows(self):
+        from nhsd.apps.about.view import child_capability_rows, watched_rows
+
+        self.assertEqual(watched_rows(None), [])
+        self.assertEqual(child_capability_rows(None), [])
+
+    def test_child_environment_names_the_terms_the_window_will_hand_its_child(self):
+        from types import SimpleNamespace
+
+        from nhsd.apps.about.view import child_capability_rows
+        from nhsd.apps.terminal.view import TerminalView
+        from nhsd.services.theme import Capability
+        from nhsd.settings import LauncherSettings
+
+        view = TerminalView(None, LauncherSettings(), mode="screen", capability=Capability.EIGHT_BIT)
+        self.assertEqual(
+            view.child_environment(),
+            "TERM=xterm-256color COLORTERM=unset · screen · tier eight_bit",
+        )
+        # The line face claims P7's `TERM=dumb` — what the spawn actually hands the child
+        # (the launcher's PTY_TERM), not the tier table's screen-mode answer.
+        dumb = TerminalView(None, LauncherSettings(), mode="line")
+        self.assertEqual(dumb.child_environment(), "TERM=dumb COLORTERM=unset · line · no model, dumb per P7")
+        manager = SimpleNamespace(records=[SimpleNamespace(title="Terminal", content=view)])
+        rows = child_capability_rows(manager)
+        self.assertEqual(rows[0][1], "TERM=xterm-256color COLORTERM=unset · screen · tier eight_bit")
+        self.assertIn("pty claim", rows[0][2])
+
+    def test_headless_driver_says_the_query_was_never_answered(self):
+        from types import SimpleNamespace
+
+        from nhsd.apps.about.view import capability_rows
+
+        class HeadlessDriver:  # the name is the detection, as 8.2.8's own class spells it
+            pass
+
+        rows = {
+            label: value
+            for label, value, _note in capability_rows(
+                None, app=SimpleNamespace(_driver=HeadlessDriver(), _sync_available=False), env={}
+            )
+        }
+        self.assertIn("not negotiated (headless driver)", rows["synchronized out"])
+
+
+class AboutAuditDesktopTest(unittest.IsolatedAsyncioTestCase):
+    """The audit rows against the live desktop: the *actual* watch, the *actual* source."""
+
+    async def asyncSetUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory(prefix="nhsd-about-audit-")
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.home = root / "home"
+        self.home.mkdir()
+        patcher = mock.patch.dict(
+            "os.environ",
+            {
+                "HOME": str(self.home),
+                "XDG_CONFIG_HOME": str(root / "config"),
+                "XDG_STATE_HOME": str(root / "state"),
+                "XDG_CACHE_HOME": str(root / "cache"),
+                "XDG_DATA_HOME": str(root / "data"),
+            },
+            clear=False,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.app = NhsdApp()
+        self._context = self.app.run_test(size=(100, 30))
+        self.pilot = await self._context.__aenter__()
+        self.addAsyncCleanup(self._close)
+        await self.pilot.pause()
+
+    async def _close(self) -> None:
+        try:
+            await self._context.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - teardown of a torn-down app
+            pass
+
+    async def _open(self, app_id: str):
+        await self.app.screen.context.open_app(app_id)
+        await self.pilot.pause()
+        return self.app.screen.window_manager.record_for_app(app_id)
+
+    async def test_about_lists_the_watched_directory_while_files_is_open(self):
+        """Acceptance 5, on the real service: Files open → About names its actual watch."""
+        files_record = await self._open("files")
+        self.assertTrue(
+            await wait_until(lambda: files_record.content.loads > 0, self.pilot),
+            "the files window never finished its first scan",
+        )
+        watched = files_record.content.watched_directories()
+        self.assertEqual(len(watched), 1, "DirectoryWatch holds exactly one path (§11 P4)")
+        about_record = await self._open("about")
+        await self.pilot.pause()
+        text = str(about_record.content.content)
+        self.assertIn("Watched directories", text)
+        self.assertIn(watched[0], text, "the about panel must show the path the watcher holds")
+        self.assertIn("Files", text)
+
+    async def test_about_follows_the_watch_when_files_closes(self):
+        files_record = await self._open("files")
+        self.assertTrue(await wait_until(lambda: files_record.content.loads > 0, self.pilot))
+        about_record = await self._open("about")
+        await self.pilot.pause()
+        self.assertIn(str(self.home), str(about_record.content.content))
+        self.app.screen.close_window(files_record)
+        await self.pilot.pause()
+        text = str(about_record.content.content)
+        self.assertIn("none right now", text, "a closed Files window must leave a stale row (§8 event-driven)")
+
+    async def test_about_reports_the_same_colour_tier_as_version(self):
+        """Acceptance 6: one source of truth — the *desktop's* About text equals `--version`."""
+        from nhsd.__main__ import detected_colour_system
+
+        about_record = await self._open("about")
+        await self.pilot.pause()
+        text = str(about_record.content.content)
+        tier = detected_colour_system()  # what `--version` prints right now, same process env
+        self.assertIn("colour tier", text)
+        self.assertIn(tier, text, f"--version says {tier!r}; About says:\n{text}")
+        # And the theme service the shell renders with is that same answer (§7 never-trust-TERM).
+        self.assertEqual(self.app.screen.theme_service.capability.value, tier)
 
 
 class ServiceViewHarness(ServiceHarness):

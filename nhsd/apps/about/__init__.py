@@ -7,8 +7,19 @@ TITLE = AboutView.window_title
 
 
 def create(desktop) -> AboutView:
-    """Build the view from the desktop context (§3: the only thing an app receives)."""
-    return AboutView(desktop.config, system=desktop.system, launcher=desktop.launcher)
+    """Build the view from the desktop context (§3: the only thing an app receives).
+
+    P13 hands it two more *existing* objects from the context — the theme service (the one
+    capability source of truth) and the window manager (the live watched-directory and
+    child-terminal read-out walks its records generically) — neither owned by this app.
+    """
+    return AboutView(
+        desktop.config,
+        system=desktop.system,
+        launcher=desktop.launcher,
+        theme=desktop.theme,
+        manager=desktop.wm,
+    )
 
 
 SPEC = AppSpec(

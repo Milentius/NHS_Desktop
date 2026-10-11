@@ -133,5 +133,98 @@ class NotifyServiceTest(ServiceHarness):
         self.assertEqual(self.service.limit, 5)
 
 
+class UnreadStateTest(ServiceHarness):
+    """§11 P13: the tray's read/unread contract, tested where the state lives — the service."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.service = NotifyService(self.owner, NotifySettings(history_limit=5))
+        self.seen = self.observe(self.service.notifications_changed)
+
+    async def test_push_increments_unread(self):
+        self.assertEqual(self.service.unread_count, 0)
+        first = self.service.push("a")
+        second = self.service.push("b", severity="error")
+        self.assertEqual(self.service.unread_count, 2)
+        self.assertTrue(self.service.is_unread(first))
+        self.assertTrue(self.service.is_unread(second))
+
+    async def test_mark_all_read_keeps_history_and_clears_the_count(self):
+        self.service.push("a")
+        self.service.push("b")
+        await self.settle()  # let the two push deliveries land before watching for the next one
+        self.seen.clear()
+        marked = self.service.mark_all_read()
+        self.assertEqual(marked, 2)
+        self.assertEqual(self.service.unread_count, 0)
+        self.assertEqual(len(self.service.history), 2, "'read' must not silently become 'cleared'")
+        await self.settle()
+        self.assertEqual(self.seen, [None], "one state-only publish for one change (§8)")
+
+    async def test_mark_all_read_on_a_clean_history_signals_nothing(self):
+        """§8 diff-before-signal: an action with no effect must not wake the tray."""
+        self.service.mark_all_read()  # nothing unread: publishes nothing at all
+        note = self.service.push("a")
+        self.service.mark_read(note)
+        await self.settle()  # let the push/mark deliveries land before watching for a third
+        self.seen.clear()
+        self.assertEqual(self.service.mark_all_read(), 0)
+        self.assertEqual(self.seen, [])
+
+    async def test_mark_read_is_per_notification(self):
+        first = self.service.push("a")
+        second = self.service.push("b")
+        self.assertTrue(self.service.mark_read(first))
+        self.assertFalse(self.service.mark_read(first), "a second mark is a no-op, not a re-signal")
+        self.assertEqual(self.service.unread_count, 1)
+        self.assertTrue(self.service.is_unread(second))
+        self.assertFalse(self.service.is_unread(first))
+
+    async def test_eviction_evicts_the_unread_flag_with_the_entry(self):
+        """The count can never advertise an entry the bounded history no longer holds."""
+        for index in range(8):  # limit 5: entries 0..2 pushed out again
+            self.service.push(f"n{index}")
+        self.assertEqual(len(self.service.history), 5)
+        self.assertEqual(self.service.unread_count, 5)
+        held = {note.id for note in self.service.history}
+        self.assertTrue(all(note.id in held for note in self.service.history))
+
+    async def test_clear_drops_history_and_unread_and_keeps_working(self):
+        self.service.push("a")
+        self.service.push("b", severity="warning")
+        await self.settle()  # the push deliveries land, and only the clear's is left to see
+        self.seen.clear()
+        self.service.clear()
+        self.assertEqual(self.service.history, ())
+        self.assertEqual(self.service.unread_count, 0)
+        await self.settle()
+        self.assertEqual(self.seen, [None])
+        # Clearing must not swallow the *next* notification (P13's explicit semantics):
+        later = self.service.push("c")
+        self.assertEqual(len(self.service.history), 1)
+        self.assertEqual(self.service.unread_count, 1)
+        self.assertTrue(self.service.is_unread(later))
+        self.assertGreater(later.id, 2, "ids keep climbing; a clear never re-issues one")
+
+    async def test_clear_of_an_empty_history_signals_nothing(self):
+        self.service.clear()
+        await self.settle()
+        self.assertEqual(self.seen, [])
+
+    async def test_pushes_arrive_unread_again_after_a_mark_all_read(self):
+        """Read state never suppresses a *future* notification: every push re-flags itself."""
+        self.service.push("a")
+        self.service.mark_all_read()
+        pushed = self.service.push("b")
+        self.assertTrue(self.service.is_unread(pushed))
+        self.assertEqual(self.service.unread_count, 1)
+
+    async def test_read_ids_do_not_outlive_the_history(self):
+        """A read entry evicted by the ring leaves no trace in the unread set."""
+        notes = [self.service.push(f"n{index}") for index in range(6)]
+        self.service.mark_read(notes[5])
+        self.assertEqual(self.service.unread_count, 4)  # n0..n2 evicted, n3/n4 unread, n5 read
+
+
 if __name__ == "__main__":
     unittest.main()

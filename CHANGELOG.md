@@ -4,6 +4,447 @@ Lines for `nhsd`, by roadmap phase (`architecture.md` §11). §11's cross-phase 
 after P1 leaves a line here; P0 and P1 are backfilled in P2 because the rule arrived with the phase that
 first needed a history.
 
+## P15 — Global file search index (2026-10-11)
+
+* **"Where is that file?" over SSH, without a terminal-and-`find`.** `services/search.py` keeps a
+  bounded background index of file and directory *paths* under configured roots in a stdlib
+  `sqlite3` cache — `~/.cache/nhsd/search/index.sqlite3`, disposable per §6 (delete the file and
+  the next open rebuilds; a corrupt file or a foreign schema is deleted-and-rebuilt by the service
+  itself, with a one-shot notification naming the recovery, never a crash). The tree walk is P4's
+  resumable `DirectoryScan` shape applied across directories (`IndexBuild`: one open `scandir` per
+  hop, BFS with name-sorted queueing, rows written and dropped inside the hop that read them —
+  a 100k tree never stands in a Python list at once; measured +7.6 MiB peak growth). **No SQLite
+  connection ever crosses a thread**: every method opens, transacts, and closes inside one hop, so
+  a cancelled worker leaves no lock and no orphan. `ctrl+backslash` (or `search` in the palette — one
+  registry line, §3) opens the Search window: query box, bounded paged table, `down`/`up` into the
+  results, indeterminate bar + live counts while indexing, freshness in the status line, `?` keys,
+  session save/load of query + browsed directory.
+* **Confinement is the design, not a mode.** `search.roots` (colon-separated absolute dirs like
+  `$PATH`; default empty = `$HOME`) is validated before anything walks: `/` is refused in any
+  spelling, relative items are ignored with a warning (the §6 rule), a symlink-loop or file root
+  is refused by the `stat` that *follows* (`resolve(strict=False)` answers ELOOP with the written
+  path — §0 P4's fact, and this phase tripped on it), nested roots collapse outer-wins, at most
+  8 roots (the watcher budget), and the trash plus nhsd's own cache directory — where the index
+  file itself lives — are never entered: indexing the index is the recursion hazard the plan
+  named, cut where it starts. Symlinks are stored as entries and never descended, so traversal
+  loops are unrepresentable and no path outside a root is ever walked; names that are not valid
+  UTF-8 are skipped and counted, never a crash. `search.max_entries` (default 100,000, clamped)
+  caps the walk and the state says `truncated` — a capped walk is never reported finished.
+* **Event-driven where the watcher can answer, bounded refresh where it cannot.** Each accepted
+  root (and the browsed directory) holds one §11 P4 `DirectoryWatch` — one path, replaced never
+  accumulated — while the window is open, all stopped on unmount; a notification runs `DeltaWalk`:
+  enumerate that one directory level in hops, diff stored-vs-observed children, apply — and a
+  *removed directory* takes its whole subtree through the indexed `parent` chain (chunked BFS
+  deletes; the Unicode-unsafe path-byte-range trick was measured wrong and dropped). Events during
+  running work coalesce into that work's end (Files' idiom). There is **no periodic rewalk, no
+  poller, no new desktop interval** (§8's on-demand rule kept): `r` re-plans — re-queueing
+  interrupted roots and queuing one bounded top-level delta per ready root — and interrupted
+  builds stay `building` until a plan re-queues them, never lying as completed.
+* **Two-stage queries, Textual's fuzzy, nothing else's.** `QueryWalk` fetches at most
+  `search.candidates` (2,000) rows with one parameterised `LIKE` *subsequence* pattern (escaped
+  character by character and bound — a query of `x' OR 1=1; --` is a string, never syntax) over
+  a case-folded path column ordered by the expression index `(LENGTH(path_lc), path_lc)`, which
+  stops the scan at the ceiling (measured 4–35 ms fetch against the warm 100k); then
+  `textual.fuzzy.FuzzySearch` (§10 B — the engine ships with Textual, and no second one was
+  built) ranks in `RANK_CHUNK = 250`-row hops with the name first and the path as the discounted
+  fallback, deterministic ties, bounded pages of `search.page_rows` (25). `search_sync("")` is
+  *no query* — and must be, since `FuzzySearch.match("")` raises (measured); the guard is pinned.
+* **Results open through P14's proven door, only.** `enter` on a file/link takes
+  `DesktopContext.open_path_targets()` (the registry's own `accepts_path` list) and
+  `open_with(spec_id, path=…)` — the editor test reused: content arrives clean, and the dirty
+  buffer's Save/Don't-Save/Cancel veto still intercepts the close; `O` shows the same registry
+  list. No shell, no `find`, no argv, no second registry or search UI (§9's boundary holds,
+  `ctrl+r` stays the desktop's only typed-command door). A result whose path the filesystem has
+  since deleted answers "Gone", forgets the row (subtree included) and opens nothing; `enter` on
+  a directory browses its indexed children inside this window — an app names no other app (§2).
+* **§8 measured as an acceptance gate, with its paired control.** Cold-indexing a deterministic
+  100,000-path tmpfs tree through the real view: **6.8–15.0 s wall across repeated runs (budget
+  30 s — ~2× the worst measured run, assertable; the spread is this box's thermal state), p95
+  loop overshoot 11.5–32.9 ms against Textual's own 500 ms boundary, peak RSS +7.1–7.6 MiB
+  (budget 120 MiB), db 59.5 MB (budget 96 MB), 101 hops** — and the same sampler, with the same
+  100k walk deliberately performed *on* the event loop in one call, blows the boundary with a
+  3.4 s stall ("cannot fail is not a gate"). Warm battery (8 queries × 3 over the 100k index):
+  median 54–62 ms, p95 254–316 ms (battery budget 400 ms; the chunking itself asserted
+  structurally — hop count must equal ceil(candidates ÷ RANK_CHUNK) — with rank-hop wall
+  guarded at p95 < 120 ms under quiesced GC, a shared-heap collection pause being no part
+  of what P15 can be made to answer for), correctness asserted in the same loop. A cap below
+  the tree size still indexes exactly the ceiling and reports `truncated`.
+  One units trap caught by the control: `textual.constants.SLOW_THRESHOLD` is **milliseconds**,
+  not the P4 suite's local 0.5 s alias — the budget names its unit in the file now.
+* **Suite: 1122 → 1206 tests:** `tests/test_search.py` +49 (roots, refusals, exclusions with a
+  $HOME-wide real walk, symlink stored-not-descended, caps, schema/corrupt/interrupted recovery,
+  delta and subtree facts, query semantics and safety, metrics), `tests/test_searchview.py` +29
+  (background build across hops, watcher caps/coalescing/no-rewalk, paging and selection, the
+  desktop open-with-editor and dirty-veto series, gone results, the audit hook, the 80×24 floor
+  case of the window), `tests/test_searchperf.py` +6 (the gates above). A real-PTY run drove
+  the workflow on a live `python -m nhsd` terminal — `ctrl+backslash` (0x1c) opened Search, typing
+  produced match counts, `down` + `enter` opened the found file in the editor with its content
+  on the real screen, `ctrl+q` quit with exit 0 and termios restored. Existing registry,
+  file-manager, editor, terminal and architecture-boundary suites run unchanged and green.
+  Dependencies unchanged (`sqlite3` is stdlib, taken because §10's named condition —
+  "only if history/search demands an index" — is now met); still exactly four CLI flags;
+  content search/FTS, system-wide indexing, and external `locate`-class tools remain
+  explicitly out — recorded splits, not accidental omissions.
+* **One recorded collision, and the pinned test that caught it:** the phase first claimed
+  `ctrl+o` — vacated by P1's demo scaffolding — but `test_wm` asserts that key opens *no*
+  window (a deliberate dead slot) and the editor owns it as Open. The test stayed, the key
+  moved: the chord is now `ctrl+backslash` (classic byte 0x1C, bound by nothing measured
+  against `Input`/`TextArea`/`DataTable`, pty-proven). No existing acceptance test was
+  weakened or removed to get green — the esc focus-cycle change (a focused query box eats
+  `q` by design, `ctrl+q` is the §7 hatch) came out of driving the real terminal.
+
+## P14 — File operations completion (2026-10-11)
+
+* **The mutation surface P4 deferred, shipped without a new deletion mechanism anywhere.**
+  `y` copies a file or a whole tree into a *prompted* directory through a bounded resumable
+  worker (`open_job`/`next_batch` on threads, the scan's own progress idiom), `Y` duplicates
+  in place, `v` moves, `m` onto a taken name confirms, `enter` on a file opens the editor,
+  `O` opens with a registry-declared app. Confined writes ride P4's `guard` unchanged; the
+  trash remains the only deletion in `nhsd/`, and a cancelled or failed copy rolls back
+  *its own* partial output through that same door with a `rollback` manifest.
+* **Copy collision policy: it renames, never replaces.** A taken landing name becomes the
+  free `name (copy).txt` slot (dotfile- and suffix-correct: `.bashrc (copy)`,
+  `a.tar (copy).gz`); type mismatch is a sentence, not a question. Because a copy cannot
+  overwrite, it never needs confirming — the confirmation belongs to the two acts that can
+  destroy: rename-onto and move-onto. Both name the actual destination in a `ConfirmScreen`
+  and carry its `destination_identity` — `(is_dir, dev, ino, mtime_ns, size)` via `lstat` —
+  into the service call, where it is re-checked at the rename instant: a destination
+  substituted since the answer is refused (`identity-changed`), never destroyed, and cancel
+  changes nothing on either side. P4's unconfirmed `rename_entry` refusal stands untouched.
+* **Cross-device moves are refused — recorded policy, P4's `EXDEV` precedent kept.** The
+  convenient fallback (copy the tree, then remove the source) is the desktop performing a
+  large destructive act behind a rename's word, with two fresh mid-flight failure modes;
+  `shutil.move` is banned by the deletion guard because it hides exactly that sequence. The
+  refusal names both paths and the alternative (copy, then trash — both visible, both
+  theirs), and the test plants a zombie source precisely to fail an implementation that fakes
+  it, in the mocked branch and, when the box offers a second device, for real. Same-device
+  move is **one** `os.rename` — a spy counts it.
+* **"Open with…" is registry data end to end.** `AppSpec.accepts_path` declares it,
+  `registry.openers()` filters it, `DesktopContext.open_path_targets()` is the only view an
+  app may see (the Files app names no application, no argv, no command string — `ctrl+r`
+  stays the desktop's sole typed-command point), and §3's long-promised `open_app(spec_id,
+  **kwargs)` channel finally exists: `path=` rides that door and is delivered to the
+  window's body via a generic `request_path()` — the same duck-hook family as `save_state`/
+  `close_requested` — so the factory signature stands as §3 fixes it and a re-opened
+  singleton editor is *re-targeted*, not merely refocused. The editor's dirty guard rides
+  the open too: `OPEN_CHOICES` (Save first / Discard / Cancel) worded for opening, Save
+  chaining through the existing save worker, and — found while writing its test — a Cancel
+  that *ends* the exchange with a report rather than re-asking: a guard that reopens its own
+  dialog is a trap.
+* **§8 measured, §9 structural.** A 120-file/60 MiB copy driven through the view's real
+  worker holds the loop inside Textual's 500 ms boundary (p95 with the paired blocked-loop
+  control, the workspace gate's own sampler), and watcher changes under an in-flight job
+  coalesce into the job's one end-of-run refresh without wedging the monitor. The deletion
+  guard grew: the whole `shutil` copy family is now `FORBIDDEN` with detector-probe proof,
+  and a job-class AST test pins that the copy jobs' only removal is *their own*
+  `.nhsd-copy-*.tmp`, inside the single helper whose name says so. Three real bugs fell out
+  of taking the bounds seriously — straddling a hop boundary orphaned temp files while the
+  copy "succeeded", the resumed landing forgot to pop its queue entry and tripped the
+  walk's own overwrite belt, and a directory copied into its own subtree recursed forever
+  (each one has a named regression test).
+* **Suite: 1081 → 1122 tests:** `tests/test_files.py` +18 (byte-exact file/tree copies,
+  the straddle-resume census with leftover-temp check, vanished-file refusal and rollback,
+  cancel, `(copy)` naming, confinement, EXDEV both ways, one-rename, stale confirmations),
+  `tests/test_filemanager.py` +23 (`FileMutationUiTest` key-driven prompts and both confirm
+  answers; `FileOperationsDesktopTest` enter/O→editor through the real context, the dirty
+  matrix, the P13 history route, the 80×24 floor; `CopyResponsivenessTest` p95 + control).
+  A real-PTY run drove the whole **copy → move → collision-rename → open-with** workflow on
+  a live terminal and checked the bytes on disk after every step: 20/20 checks, exit 0,
+  termios restored, no survivors. Dependencies unchanged; the CLI is still exactly four
+  flags; no interval, poller or timer was added.
+
+## P13 — Notification tray & capabilities/audit closeout (2026-10-10)
+
+* **The tray is the unbuilt half of §5's history, and it rides the one signal that already
+  existed.** `NotifyService` grew the read state the tray genuinely needed — an unread-id set
+  bounded by the history itself (eviction evicts the flag with the entry, so the chip can never
+  advertise what the deque dropped) — and `notifications_changed` now carries `Notification`
+  for a push and `None` for a state-only change (mark-read/clear): one event route, no second
+  poller, no new interval. The shell's existing §5 bridge syncs the taskbar chip on every
+  delivery, `TrayButton` diffs before it writes, and the regression test pins the workspace
+  tick counter across a push so "signal-driven" is a measured word, not a claim.
+  `test_architecture` holds the static half: the tray surfaces contain zero `set_interval`
+  calls and the desktop still runs exactly the two shipped timers.
+* **`ctrl+b` opens a `ModalScreen` (`widgets/notifications.py`) — the history newest-first,
+  severity as a *word* plus colour, one marker per row (● unread / ○ read, the taskbar's
+  state-without-colour convention), source and body retained.** `enter` marks the row read, `a`
+  marks all held rows read, `c` clears the history, `esc` closes — semantics defined and unit-
+  tested at the service: *read* never empties, *clear* drops the history and its flags but can
+  never swallow the next push (ids climb), and an empty history / zero-unread states are stated,
+  not hidden. It is the fourth member of the dialog/keyhelp family, so §4's modal and focus
+  rules apply unchanged: focus returns to the widget that held it, a second `ctrl+b` guards
+  rather than stacks, and the palette keeps listing the registry's apps and nothing else
+  (§14 P3's boundary; the taskbar chip is the optional mouse door to the same action).
+* **P7's boot-restored notifications landed in the tray with zero new mechanism** — the restore
+  warnings were always pushes into the one service; a torn `session.json` now shows up as
+  `▲ n` on the chip and a `Session · invalid JSON` row in the history (named test), which is the
+  whole integration: no parallel history, no boot-only UI.
+* **§9's auditability row closed: About now lists the directories actually watched.** Each open
+  window's real `DirectoryWatch` state (`FileMonitor._paths` — the set handed to the thing that
+  stats) is read through a generic `watched_directories()` duck hook — the same §3 protocol
+  family as `save_state`/`close_requested`, so nobody names the files app and no watcher, poller
+  or mirrored list exists for display. The row repaints on signals the desktop already fires
+  (`windows_changed`, plus the child/system signals About already had); the recorded limit is
+  that a Files navigation without a window event lands on the next repaint. The footer states
+  what the panel is *not*: a desktop read-out of what it touches, not an OS security boundary.
+* **Live capabilities inside the app (§7's debug answer, still exactly four CLI flags).** A
+  Terminal-capabilities section reports the detected colour tier, mouse (terminfo `kmous` via
+  stdlib `curses` — no `infocmp` spawn, read once per process because ncurses keeps global
+  state), synchronized output (three honest states from Textual's own DEC 2026 flag: answered /
+  not negotiated under the headless driver / no answer yet), and `TERM`/`COLORTERM` as
+  strip_control'd by the same code that renders them — each row naming its source, unknown
+  printed as unknown. Open Terminal windows add their *child's* claim (`child_environment()`:
+  per-tier `TERM`/`COLORTERM` for the screen face, `TERM=dumb` for the line face — the spawn's
+  own truth, not the tier table's).
+* **One source of truth for the colour tier: About and `--version` are now literally the same
+  call.** `detected_colour_system()` delegates to `detect_capability` from `services/theme.py`
+  — and `services/theme.py` moved its two Textual imports inside the theme-building functions,
+  so `--version` answers the tier question without loading the framework (the P0 gate re-runs
+  green: 0 textual modules after `main(["--version"])`). The CLI's tier word is now the same
+  vocabulary as the theme downgrade and About (`eight_bit` where Rich's raw name was `256`,
+  `standard` on a pipe where the old non-tty answer was `none`) — deliberate, because a
+  *reported* tier should be the tier the desktop will paint with. New named tests pin the
+  equality across the full tier table and assert About's rendered tier equals what
+  `--version` prints, on the live desktop, from the same process environment.
+* **Rich 15's `escape()` gap, found by a real desktop render and closed.** `escape()` only
+  brackets tag-shaped sequences (`[a-z#/@]`-prefixed); Textual's markup parser opens tags far
+  more widely, so the `kmous` value `\E[<` rendered into About raised `MarkupError` on the
+  first mounted-desktop test (string-only tests could not see it). The about view's rows now
+  pass untrusted audit fields through `safe_markup` — strip control bytes (§9), escape *every*
+  `[` — pinned by markup-injection tests for paths, window titles and capability triples.
+* **Real-PTY spot run:** 12 checks — desktop boots with the chip at `△ 0`, `ctrl+r` + a typed
+  `false` runs the launcher's real argv path, the failure notification drives the painted chip
+  to `▲ 1` with the modal still closed, `ctrl+b` lists it with its severity word, `a` returns
+  the chip to zero while the row stays (read ≠ cleared), `esc`/`q` exit rc 0 with ISIG restored
+  and no surviving process group. Harness facts recorded in `architecture/13`: assertions read
+  the *painted grid* through `nhsd.term`'s own model (differential repaint makes the raw byte
+  stream meaningless), and the check isolates `$HOME` — a real user session restoring a real
+  Terminal window legitimately owns the keystrokes, and the first run's "input dead" failure was
+  the desktop behaving correctly.
+* **Suite: 1032 → 1081 tests** (the working tree's measured baseline at phase start → the final
+  green run): `tests/test_tray.py` 21 (tray chip, signal-driven repaint with the tick counter
+  pinned, modal family and semantics, bounded newest-first rows, boot-restored notifications,
+  focus return, floor pair, mouse courtesy, subscription-leak and stale-count checks),
+  `tests/test_notify.py` +10 (unread state: push, per-row mark, all-read, clear keeps working,
+  eviction evicts, no-signal-without-change), `tests/test_apps.py` +21 (audit rows, capability
+  rows, `safe_markup` injection cases, duck-hook readers, the live-desktop watched/clear/
+  subscription tests, and the About-tier-equals-`--version` desktop test), `tests/test_ssh_caps.py`
+  +2 (the tier-source equality across the terminal table, and the exact CLI line shape),
+  `tests/test_architecture.py` +7 (`NotificationLayeringTest`: one publisher of
+  `notifications_changed`, no poll loops on any tray surface, exactly the two shipped intervals,
+  the modal family pinned — with a probe proving the predicate can fail — and the no-parallel-
+  channel guard for boot notifications), plus the two About panel repaint-discipline tests. The
+  floor pairs are covered (80×24 works; 79×23 refuses cleanly like every other surface), and
+  `ctrl+b` enters the documented-keys guard with no edit to it. Full-suite run note: the last
+  timing-gated editor test flaked twice under concurrent suite load on this box (a second agent
+  session was verifying at the same time); it passes in isolation and in the final 1081-test
+  clean run. **Dependencies unchanged: `textual==8.2.8`, `rich==15.0.0`.** DBus/notification-daemon integration, toasts/animations
+  and tray-icon protocols stay **parked** (§5's reasoning unchanged — this phase is what makes
+  the daemon trigger unlikely to fire); there is no per-app grouping or filter by design (the
+  history is bounded small, and inventing navigation for ≤100 rows is the second framework §13
+  refuses).
+
+## P12 — Terminal conformance & hardening (2026-10-10)
+
+* **The xterm-ops conformance subset is now a recorded, executable contract**
+  (`tests/test_term_conformance.py`: 31 named rows, driven by 15 test methods): each is a byte
+  stream → asserted *model
+  state* (P10's golden harness reused verbatim), re-run chunked (1/2/7/4096 + empty-feed pauses)
+  **and sliced at every byte boundary**, so "any split lands on one model" holds per-case, not just
+  in aggregate. `SubsetRowCoverageTest` pins the case list against the declared row ids both ways
+  (the table cannot silently shrink); `EscapeFloodTest` replays a seeded escape/half-sequence flood
+  at model scale (bounded grids, `pending_bytes` under cap, `reset()`→GROUND, chunk-invariant);
+  and a paired control (`TheSubsetDetectsABrokenParserTest`) *fails* if a consuming parser regressed
+  to a leaking one. A colour program was **recorded from a live PTY** on this box
+  (`tests/fixtures/term/colour-program.raw`) and pinned to replay chunk-invariant with truecolour and
+  256 claims intact as data.
+* **Two parser/model defects, fixed in `nhsd/term`, not the renderer.** **SGR `58`/`68`
+  (underline foreground/background colour) did not consume their extended-colour arguments** — real
+  xterm parses `58;5;n`/`58;2;r;g;b` as an argument group and applies nothing the cell model stores,
+  but the pre-P12 parser skipped only the lead and then mis-read the trailing numbers as
+  **blink/italic/dim on every following cell** — the exact corruption class the recorded htop stream
+  taught for `> 4;2m`. Fixed by routing `58`/`68` through the *same* `_sgr_extended` consume-and-
+  validate walk as `38`/`48` (a `discard=` flag), with four named regression rows and the colon form
+  confirmed already-correct. Malformed args drop the rest of the sequence — one grammar, one refusal
+  rule, seen from the ignore side too.
+* **Truecolour and the colour tiers, proven against the recorded stream**
+  (`tests/test_term_colour_tiers.py`, 19 cases): the model stores every claim as data (an off-cube
+  triple like `(255,128,0)` survives untouched — no approximation is even representable); the
+  renderer passes a triple through **only** at the truecolour tier, maps it to the exact squared-RGB
+  **argmin of 256** at `EIGHT_BIT`, and collapses everything to the **nearest of 16** at the 8-colour
+  floor — never producing a raw-RGB `ColorType` below truecolour (P6's standing wire rule, applied to
+  the *child's* paints, asserted over every cell). `child_terminal` is pinned to the §11-P11 tier
+  table; a control distinguishes an index answer from a leaked triplet so the downgrade gate can
+  fail.
+* **A child's OSC 52 now reaches P9's clipboard — through the same single bounded seam, validated as
+  untrusted input first** (§9). `osc52.decode_request` is the seam's read half (still no second
+  `\x1b]52` writer — the architecture guard proves it): it refuses a query (`?`), malformed base64,
+  a bad clipboard selection or an empty payload *before* forwarding, and decodes valid text with
+  `surrogateescape` so binary content round-trips byte-exact. The surface drains the model's OSC ring
+  each hop and hands only a validated text to the view → the unchanged `app.copy_to_clipboard`; the
+  64 KiB cap and refusal-by-size stay the seam's *single* decision, so a 70 KiB child request (valid
+  under the parser's 128 KiB frame bound, over the clipboard cap) is refused whole, never flooded.
+  `tests/test_term_child_osc52.py` (13 cases) covers decode, routing, a bounded burst, and a **real
+  pty child** writing valid/oversized/query/malformed requests through the actual `TerminalView`.
+* **A real P11 integration regression, caught by the wire and fixed: dragging a text selection over
+  the terminal crashed in Textual's compositor.** The surface's scrollback counter was a public
+  `scroll_offset` property returning an `int`, but `Widget.scroll_offset` is a contract returning an
+  `Offset` that feeds the drag-selection maths — a selection drag raised `TypeError: … 'Offset' +
+  'int'` inside Textual's reactive watcher (reproduced on the real PTY, and *only* for this widget:
+  the panel, Files/System and the editor drag-select cleanly). The count is renamed
+  `scrollback_offset`; the inherited property is left intact, `test_architecture`'s
+  shadowed-internals guard now bans the `scroll_offset` name beside `_render`/`_name`, and
+  `test_term_widget` gained a real-mouse drag-and-copy regression test plus a property-contract test.
+* **Long-run stability and pathological input, on the wire.** The harness's `p12_section`
+  (`--p12-only`, checks **144–178**) runs a sustained busy child, a **676 KiB escape-flood +
+  half-sequences** through the real widget, and `ctrl+w` group termination at **both required
+  `TERM`s**, plus the three-tier colour run and the four-way child OSC 52 — asserting fd/thread
+  bounds, terminal restored at every boundary, `q` exit 0 and zero zombies. `tests/test_term_stability.py`
+  (5 cases) mirrors the sustained/pathological/leak/group claims with real ptys inside `make test`
+  (open→close cycles leak nothing; the flood stays bounded and the shell returns functional; `ctrl+w`
+  kills a nested process group and the master fd comes back).
+* **Suite: 966 → 1022 tests** (conformance 15, colour tiers 19, child OSC 52 13, stability 5, widget
+  +4), whole-suite green on this box; the full real-PTY sweep (checks 1–178) is green with no
+  zombies. **Dependencies unchanged: `textual==8.2.8`, `rich==15.0.0`; no new dependency.**
+  Image protocols (sixel/kitty) and *full* xterm compliance stay **parked** (P10 refuses pillow; the
+  subset table is the contract); the §13 "Real terminal emulator" item is **delivered** except those,
+  finalising the P10/P11/P12 terminal project.
+
+## P11 — Terminal widget integration (2026-10-09)
+
+* **The window learns to read a screen: `ctrl+t` is now the P10 model, painted.** `apps/terminal/
+  surface.py` mounts `nhsd.term` as **one bounded widget** — the pty reader's bytes go to
+  `Parser.feed()` verbatim (no scrubber in front of a parser), rows render as `Strip`s through
+  `render_line` (rows are cells, never per-cell widgets — a test counts the surface's children:
+  zero), and a repaint is *diffed* against the model's own `snapshot()` before anything is
+  signalled: bytes that change nothing never wake the compositor, Textual coalesces the rest into
+  one repaint per frame (§8, §11 P11's own wording). Attributes keep their styles and palette/
+  truecolour data on the strip, `?25`/DECCKM/DECKPAM/bracketed-paste states are *honoured* (P10
+  tracked them for this), the alternate buffer renders as its own canvas, and the child's OSC 0/1/2
+  title becomes the window title (record → title bar → taskbar; an empty title restores
+  "Terminal"). The whole P7 window contract — open, `ctrl+w` close through the single path, the
+  shell's `exit` closing the window, failed-spawn visibility, the hidden-workspace keep-alive —
+  now runs **twice per test**, pinned identically on both faces (`TerminalWindowScreenModeTest` /
+  `TerminalWindowLineModeTest`).
+* **Keys leave as the classic bytes the wire can carry** (§7's lesson, applied): CR for Enter,
+  0x7F for Backspace, `ESC O A` for an arrow in DECCKM application mode and `ESC [ 1 ; 2 A` under
+  Shift, the xterm tilde/SS3 families for insert/delete/page/`f1`–`f12`, control bytes for
+  `ctrl+letter` and the classic 0x1C–0x1F punctuation, UTF-8 for printables, `ESC [ 200~ … 201~`
+  paste **only when the child asked**. What the desktop promised globally stays the desktop's —
+  `ctrl+w`, `shift+tab`, the workspace pair, `ctrl+delete` — and the phase records every key it
+  does not forward rather than quietly swallowing it. `pilot.press` proves routing; the harness
+  proves the wire (its DECCKM check feeds real terminal bytes and asserts what the *child*
+  receives). Two ownership facts the wire, not the pilot, discovered: the app's priority `q`
+  stole every printable `q` from the surface until `ScreenSurface.check_consume_key` claimed
+  printables exactly as the line `Input` and the editor `TextArea` do (vim's `:wq` had been
+  quitting the *desktop*); and 8.2.8 delivers the ring's chords natively — `\x1b[5;2~`/
+  `\x1b[1;2F` decode to `shift+pageup`/`shift+end` — so paging needs no special input path,
+  only a paint signal that counts the offset as content (the diff-before-signal comparison
+  originally treated it as focus churn; headless `render_line` answered while the real screen
+  never moved — now pinned by a paint spy).
+* **Resize is one fact:** the surface's measured geometry drives `TIOCSWINSZ` and `Screen.resize`
+  in one synchronous step, and the spawn takes its initial size from the window's record — the
+  phase caught and fixed a **vanishing-first-line bug** (a 1×20 placeholder scrolls a fast child's
+  opening `print` off a one-row model permanently; the same cancellation race quietly eats P7's
+  fds too: a spawn cancelled mid-fork closed master/slave into numbers the *next* launch
+  recycles — `launch_pty` now shields the handoff, `close_pty`/`shutdown` signal before closing,
+  and teardown unregisters before it closes). `stty size` follows a drag on the wire, measured.
+* **Colour and `TERM` per the §6 tier, honestly:** the renderer downgrades the child's attrs to
+  the host's detected capability — truecolour passes through only when detected, RGB becomes the
+  nearest of 256 at the 256 tier and the nearest ANSI at the 8/16 floor, and the child's `TERM`
+  is capped by the same rule (`xterm-256color` at 256-and-up, `xterm` at the floor, `COLORTERM`
+  only at truecolour) — P10's "the model claims xterm-256color, the tier is P11's" resolved
+  explicitly, nothing raw-RGB below a truecolour host (P6's standing wire rule, one layer down).
+  The claim is readable in the status line (`7×46 · xterm→8-colour`, §7's capabilities idea
+  surfaced where it is used).
+* **Scrollback is a fixed 2000-row ring** fed through the model's documented `scroll_out_hook`,
+  main-screen only (the alternate screen is not history — pinned), paged by `shift+PageUp/
+  PageDown`, jumped by `shift+Home/End`, and any forwarded keystroke returns to live; the pump
+  queue is capped (1 MiB, bounded synchronous drain, bytes never dropped) and §11 P11's 5 MB
+  escape-heavy replay runs through the actual widget path: **p95 loop reaction ~20 ms against
+  Textual's own `SLOW_THRESHOLD` (500 ms)**, with the paired control that blocks the loop and
+  *must* be noticed.
+* **5b-lite stays shipped** as `terminal.mode = "line"` — the untouched P7 window (bounded log,
+  escape filter, `TERM=dumb`), proven on the real wire as the config path; the phase's decision,
+  as required, recorded either-way-honest. `nhsd/term/` stayed pure (its own boundary tests
+  green; nothing outside it imported pty/asyncio — the *consumer* holds that side) and P10 shipped
+  no defect that blocked integration, so `nhsd/term/` has no source changes in this phase.
+  Suite: **913 → 966 tests** (the window contract doubled across faces, the raw-route/child-env/
+  byte-write launcher cases, 35 headless widget cases, the replay gate + control); the real-pty
+  harness continues the numbered sweep with checks **115–143** (`--p11-only`), both required
+  `TERM`s + the 5b-lite session — the full sweep (checks 1–143, 162 PASS / 0 FAIL) is green on
+  this box with fds flat and no zombies. Dependencies unchanged:
+  `textual==8.2.8`, `rich==15.0.0`.
+
+## P10 — VT screen model & parser (2026-10-09)
+
+* **The terminal project's pure core ships: `nhsd/term/`** — §11-P5's 5b "documented VT100
+  subset", part 1 of the P10/P11/P12 split: a **screen model + byte-stream parser in pure
+  Python, zero Textual imports, zero pty contact, zero new dependencies** (§10's stack is still
+  exactly `textual==8.2.8` + `rich==15.0.0`). `attrs.py` keeps rendition **as data** (palette
+  index, tagged truecolour, style bits — `38;2` stores the triple, resolves nothing);
+  `screen.py` is fixed `rows × cols` grids of frozen cells × two buffers — cursor with the
+  VT100's **deferred wrap**, inclusive scroll region, tab stops, alternate screen, separate
+  DECSC/DECRC and `?1049` save slots, background-colour erase, titles, bounded OSC ring and
+  response queue; `parser.py` runs the state machine (C0/ESC/CSI/SGR/OSC/DCS/APC, incremental
+  UTF-8, DEC special graphics from the VT100 guide's Table 3-9, cross-checked against this box's
+  own `infocmp` acsc). No `apps/terminal`, WM, or widget file was touched — P11's contract.
+* **The subset table is the contract, and it is executable** (`architecture/10-terminal-screen-model.md`):
+  every row — cursor modes, SGR incl. 256/truecolour, erase/insert/delete, regions, tabs,
+  alt-screen + save/restore, key-modifier *state* (DECCKM/DECKPAM/2004/2026 for P11), OSC
+  titles + ring pass-through, DEC modes honoured vs deliberately ignored (no `?3` resize, no
+  mouse, no DECSLRM, DA1/DA2 unanswered — each justified) — has a golden byte-stream →
+  asserted-model-state case in `tests/test_term_model.py`, and `SubsetTableRowCoverageTest`
+  fails the suite if the table and the golden cases drift apart in either direction.
+* **Chunk-invariance, the phase's core property, proven four ways:** every golden stream, a
+  torture composite and each recorded fixture fed whole, in 1/7/4096-byte chunks and with
+  empty "pause" feeds lands on one `Screen.snapshot()`; every single-byte split point of the
+  torture stream and of UTF-8 strings is checked; seeded `FuzzTest` streams keep the equality
+  with `validate()` after every chunk and random mid-stream `resize` calls. Malformed input is
+  refused, never raised: over-limit params/floods ignore the sequence whole, an over-cap OSC
+  is **consumed to its terminator but refused entirely** (§11-P9's discipline as a parser
+  bound), CAN/SUB cancel, ESC mid-string re-frames, invalid UTF-8 replaces.
+* **Memory bounded by the model's own dimensions** (§8): grids are `rows × cols × 2 buffers`
+  and never more; caps on CSI bytes/groups/values, OSC (128 KiB — P9's clipboard cap on the
+  wire so P12 fits), combining marks (8/cell), title (256), ring (32), responses (64), and the
+  width cache self-clears at 4096 keys. `Screen.validate()` asserts them all after every feed;
+  `parser.pending_bytes` states the transport's bound honestly.
+* **Real programs, recorded not pretended:** `vim` (startup, 30-line insert, `:set number`)
+  and `htop` captured through `script(1)` on this box at 24×80 `TERM=xterm-256color`, trimmed
+  to wire bytes, checked into `tests/fixtures/term/` — P10's tests open no pty. They replay
+  bounded and coherent in every chunking; at each stream's final `?1049l` the model holds
+  vim's status line and bright-blue tilde rows (palette 12 *as data*), htop's per-CPU meters.
+  The capture caught a real misdispatch before any test: htop's `CSI > 4;2m` would have applied
+  SGR 4+2 underline-dim to everything after — now the `<>?=` marker bytes route whole sequence
+  families (`CSI < …M` can never execute as DL, pinned).
+* **`TERM` decided, honestly: `xterm-256color`** — the plan's "reuse xterm claims deliberately"
+  branch, because a bespoke `nhsd-vt` needs terminfo installed where children run, a packaging
+  concern that is P22's, not a library's; the table *is* the xterm-family subset, and every
+  deviation is a named row (no DECSLRM/rectangles/`?3`, unanswered DA, `21`-as-bold-off,
+  capped combining). Exported as `nhsd.term.TERM`; P11 sets it plus `COLORTERM` per the §6 tier.
+* **Gate 4 measured on the SBC** (aarch64 Cortex-A55, Python 3.13.5): **1.05 MB/s** best-of-3
+  on a deterministic ~1 MB text+SGR+addressing corpus, floor **0.5 MB/s** — and it can fail:
+  the naive first implementation measured **0.47** below it (profiled: a million blank-cell
+  allocations per megabyte; shared frozen blanks + slice-fill erases + a C-speed ground scan +
+  an ASCII fast path doubled it with the identical tests green), `make bench-term` re-measures,
+  and `test_the_floor_can_fail` asserts the machinery rejects an impossible bound (§8: a gate
+  that cannot fail is not a gate).
+* **Purity pinned at both layers** (gate 5): `TermPurityTest` scans every `nhsd/term` file
+  against an exact import allow-list and bans `open`/`eval`-class calls — with a breach-shape
+  probe proving the detector fires — *and* runs a fresh interpreter that imports the package
+  and asserts `textual`/`rich`/`pty` never entered `sys.modules`: the gate's own `python -c`
+  words, executed literally. Static scans read what an import line says; the clean-process
+  check reads what importing actually loads — the two can disagree (dynamic imports), so both
+  run.
+* **Suite: 846 → 913 tests.** `tests/test_term_model.py` (52), `tests/test_term_fixtures.py`
+  (8), `tests/test_term_bench.py` (3), `test_architecture` +4 (`TermPurityTest`). Whole suite
+  green on this box; dependencies unchanged; `make bench-term` joins the Makefile targets.
+* **Deliberately not here:** no widget, no rendering, no keyboard path, no pty I/O, no
+  scrollback (P11's fixed ring; `scroll_out_hook` is its feed), no sixel/images, no mouse
+  reporting, no OSC 52 *interpretation* from children (P12 wires the ring to P9's seam), no
+  conformance sweep (P12). **P11 (widget integration) and P12 (conformance/hardening) remain
+  future work** — P11's gate opens because P10's is green.
+
 ## P9 — Clipboard integration (2026-10-08)
 
 * **One bounded OSC 52 seam, and it is Textual's own channel.** `nhsd/util/osc52.py` (pure stdlib
