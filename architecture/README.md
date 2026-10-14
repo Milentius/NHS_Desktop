@@ -67,7 +67,11 @@ registry-driven open-with (the paste-into-directory clipboard model stays parked
 delivered too** (their records carry the delivered notes above), and **P23 — the terminal
 phase of the roadmap — is delivered** (2026-10-13): the whole-desktop scenario passed at both required
 `TERM`s, the bounded soak held every budget, the guard probes and interval audit are in its
-record, and the reorganised P8+ roadmap is closed.
+record, and the reorganised P8+ roadmap is closed. Closing the roadmap delivers the *plan*, not
+the deferrals: what P23 deferred by name (copy-from-history gesture, visual-bell flash, the
+cosmetic `SUB_TITLE`/`label.lower()` wordings, rebuilding/releasing the `.deb` with the final P23
+source, version policy and CI) and every §13 parked item remain unimplemented — recorded, with
+reasons, in `23-integration-hardening-sweep.md`'s Dispositions and `future-expansion.md`.
 P19 shipped `widgets/metric.py` with its two real consumers (System + the new Dashboard app)
 and no new data source, interval or dependency — see `19-widget-dashboard.md` for what was
 measured, including the `Digits` non-use and the tile-width limits. **P20 added the second layout

@@ -89,7 +89,12 @@ first needed a history.
   feature, no gate loosened. **The reorganised P8+ roadmap — sixteen phases, P8 through
   P23 — is delivered: every acceptance gate above passed on this box with the suite
   green (1652 tests, 3423.6 s, OK), the §13 parked list stands exactly as recorded, and
-  §23's addendum carries the full dispositions.**
+  §23's addendum carries the full dispositions.** Explicitly deferred by name, not silently:
+  the copy-from-history gesture (P9/P13), the visual-bell flash (P11's polish note), the
+  cosmetic `SUB_TITLE`/`label.lower()` wordings P21 flagged, rebuilding/releasing the `.deb`
+  with the final P23 source (the fixes ride the source tree — the installed 0.0.0 artifact
+  predates them), package versioning/release policy and CI/autopkgtest, and every §13 parked
+  item — the roadmap closing implements none of these; each stands recorded.
 
 ## P22 — Debian packaging & system configuration (2026-10-13)
 

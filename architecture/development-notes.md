@@ -209,7 +209,10 @@ sessions-dialog wording was rewritten, the taskbar got its two-button floor, bac
 NHSD's own terminal, the i18n fragment slots became whole msgids, and the P6/P12/P18 5 MB gates' aggregate-load sensitivity was measured to its root (the suite process's own gen-2 heap —
 the P15 bug-8 method, thresholds untouched) and passes under the full-suite load. No feature,
 no dependency, no loosened gate; the §13 parked list and every parked mapping row above stand
-exactly as written.
+exactly as written, and the deferrals the sweep itself named — copy-from-history gesture,
+visual-bell flash, the cosmetic `SUB_TITLE`/`label.lower()` wordings, rebuilding/releasing the
+`.deb` with the final P23 source, version policy and CI — are recorded unimplemented in that
+file's Dispositions.
 
 | # | File | Objective (one line) |
 |---|---|---|
@@ -230,7 +233,11 @@ exactly as written.
 | P22 | `22-debian-packaging-system-config.md` | `.deb` + system drop-in + close the `/etc` decision — **delivered** |
 | P23 | `23-integration-hardening-sweep.md` | Whole-desktop scenario, soak, budget + docs audit — **delivered** |
 
-**Total: 16 future phases (P8–P23), all delivered (P23 closed the roadmap 2026-10-13).** Every phase file states its own prerequisites, non-goals, and a
+**Total: 16 future phases (P8–P23), all delivered (P23 closed the roadmap 2026-10-13).** The
+closed roadmap is the complete *plan*, not a claim that deferred work exists: the deferrals named
+in `23-integration-hardening-sweep.md`'s Dispositions and every §13 parked row above stay open
+work (or deliberate nevers), and future release work — a `.deb` rebuild with the final source,
+version policy, CI — is not implemented by the close. Every phase file states its own prerequisites, non-goals, and a
 bounded, testable gate. Cross-phase rules (`performance.md`, `security.md`, `dependencies.md`,
 `decisions.md`, `architecture-and-layout.md`) remain authoritative in place and are *read*, never
 copied, by the future phases.
