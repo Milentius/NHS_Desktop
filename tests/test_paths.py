@@ -128,5 +128,24 @@ class EnsureDirTest(XDGTestCase):
         self.assertEqual(oct(target.stat().st_mode & 0o777), oct(0o700))
 
 
+class PackagedDropInPathTest(XDGTestCase):
+    """§14's still-open item, closed by P22: the packaged system drop-in IS
+    `/etc/xdg/nhsd/config.json` — §6's spec default, which `system_config_dirs`
+    already resolves. These two tests pin the decision at the resolver: the
+    unpackaged default path equals the path debian/rules installs to, and a
+    faked `XDG_CONFIG_DIRS` root receives exactly the packaged layout."""
+
+    def test_spec_default_is_the_packaged_path(self):
+        self.clear_env("XDG_CONFIG_DIRS")
+        self.assertEqual(paths.system_config_files(), [Path("/etc/xdg/nhsd/config.json")])
+
+    def test_fake_root_receives_the_packaged_layout(self):
+        root = Path(os.environ["XDG_CONFIG_DIRS"])
+        drop_in = root / "nhsd" / "config.json"
+        drop_in.parent.mkdir(parents=True)
+        drop_in.write_text("{}", encoding="utf-8")
+        self.assertEqual(paths.system_config_files(), [drop_in])
+
+
 if __name__ == "__main__":
     unittest.main()

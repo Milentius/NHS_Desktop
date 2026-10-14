@@ -31,9 +31,10 @@ from rich.text import Text
 from textual.widgets import Tree
 
 from nhsd.services.files import EntryKind, FileService
+from nhsd.util.i18n import _
 from nhsd.util.text import safe_name
 
-EMPTY_LABEL = "(no sub-folders)"
+EMPTY_LABEL = _("(no sub-folders)")
 
 
 class PathTree(Tree[Path]):

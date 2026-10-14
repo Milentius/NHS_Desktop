@@ -1,0 +1,7 @@
+#!/bin/sh
+# nhsd — Debian launcher (P22). The canonical invocation stays `python -m nhsd`
+# (§0); this runs it on the package's own prefix, where the §14 pins are what
+# actually import: never Debian's python3-textual (2.1.2 in trixie — the
+# desktop crash-boots against it, measured), never the user's ~/.local.
+# architecture/22 records the dependency decision and its consequences.
+exec /opt/nhsd/bin/python3 -m nhsd "$@"

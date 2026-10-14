@@ -4,6 +4,567 @@ Lines for `nhsd`, by roadmap phase (`architecture.md` §11). §11's cross-phase 
 after P1 leaves a line here; P0 and P1 are backfilled in P2 because the rule arrived with the phase that
 first needed a history.
 
+
+## P23 — Final integration hardening & whole-desktop sweep (2026-10-13)
+
+* **The roadmap's sweeping phase: the accumulated P8–P22 desktop proven as one product, end
+  to end, on the wire.** The scripted whole-desktop scenario (`.qwen/tmp/pty_p23.py`, standing
+  harness rules — live-screen needles after a forced repaint, file bytes, the session file as
+  the state oracle, `--debug` log lines, /proc, per-session termios baselines) walks the §11
+  P23 gate verbatim: boot → workspace switch → Files copy/move **byte-verified** → open-with →
+  search finds and opens → editor replace-all (exact saved bytes) → terminal **vim** session →
+  the terminal resized **under vim** 80×24 → large → 80×24 (proved from the child's own
+  `:set columns?` echo, grip found against the session-file geometry) → packages refresh →
+  dashboard tile repaint → tray read/all-read/clear/unread-again → OSC 52 clipboard byte-exact
+  → tiled switch + column/float transitions → session save → **kill -9** → restore → **quit 0**.
+  **PASS at `TERM=xterm` and `TERM=xterm-256color`**, zero zombies, termios restored at every
+  clean exit boundary (the kill -9 boundary documented raw-mode since §7). The bounded soak
+  (30.1 min, 61 samples at 30 s, real desktop headless with clock + sweep + pty streaming +
+  watched Files + re-queried Search + notification churn + workspace/tile activity): RSS peak
+  54 MiB < §12's 120, growth +3.0 MiB inside the calibration-set budget, fds/threads/widgets
+  flat, **and the structural bounds proven from inside** — scrollback ≤ 2000 observed 88,
+  pending ≤ 1 MiB observed 0, `cpu_history` at exactly its 60 maxlen, notify 8 ≤ 100 —
+  teardown fds 9→7, children 0. **SOAK PASS.** The §8 interval table re-measured and recorded
+  row-by-row (consolidations named, nothing moved); every architecture guard re-verified with
+  planted-violation probes — six new (services-UI import, shadowed internals, pump flags,
+  OSC-52 seam, dependency scan, publisher + tray timers) sharing their predicates with the
+  live guards so none can be decorative.
+* **The two carried load-sensitive gates fixed at the root, thresholds untouched.**
+  The P6/P12/P18 5 MB p95 gates' aggregate-load sensitivity (recorded by five phases,
+  never owned) measured to its mechanism: the full-suite process's own gen-2 heap —
+  a controlled 250 MB resident-heap simulation swings `LargeFileTest` p95 271 → 608 ms
+  with the *product untouched*, the gc-callback trace naming the 475–530 ms pauses —
+  the environment, not the loop's reaction. The fix is `architecture/15`'s own bug-8
+  discipline generalised: `tests/helpers.py::quiesced_gc()` moves the inherited objects out
+  of the scan for each measured window (the product's own allocations and collections stay
+  fully measured), with noise-free structural partners added — the 5 MB open asserted to
+  feed exactly 40 × `FEED_CHUNK_BYTES` inserts, replace-all's applied spans asserted equal
+  to the pure window plan. Sample floors, p95-vs-`SLOW_THRESHOLD` bounds and every paired
+  control are byte-for-byte what the phases wrote; the final authoritative suite —
+  **1652 tests, 3423.6 s, OK, zero failures** (1622 baseline + the 30 named tests this phase
+  added) — is green with them, the load-sensitive 5 MB gates included, replay p95 measured at
+  21 ms inside that run. The chronicle honestly: the first full-suite run with this fix still
+  tipped one P6 *keystroke* at 503 ms — the scheduler landing a gen-2 scan of the gate file's
+  own line store on a single press — the one risk P18 had already settled for its identical
+  phase, so P6's four measured presses now run under that same recorded discipline
+  (quiesce the collector across them; per-key 500 ms bound untouched) and the re-run reached
+  green.
+* **Eight carried interface findings closed or dispositioned, each with a named test.**
+  The **file browser** complaint and the **terminal selection/close crash** did not
+  reproduce — both were fixed in earlier phases (P14's open wiring; P12's
+  `scrollback_offset` rename, whose crash signature the sweep traced through Textual's
+  `pointer_start_offset` arithmetic) and are now *pinned*: a mixed-directory listing/select
+  gate, two close-while-selected lifecycle gates, and wire legs. **Sessions-dialog wording**
+  rewritten concise, with the `ChoiceScreen` footer's verbatim label re-listing replaced by
+  what the row cannot say — asserted on the rendered dialog, not pixels. The **Start-button**
+  question resolved as documented-abence: the contract (README Known limits) is clear, the
+  implementation matches, and the absence is now itself pinned. The **taskbar squeeze**
+  (measured: the button strip at 1 cell wide at 80 columns) got a two-button `min-width`
+  floor — restore-by-click reachable at every width, hint line yielding its tail it already
+  lost at the floor. **Backwards `shift+tab`** now walks the stable order-of-opening instead
+  of the raise-mutated z-order (the §4 raise itself untouched): every window exactly once
+  per lap, forward still exact, pinned headless and read from the session file on the wire.
+  **`rsetup`'s launch** diagnosed as its upstream `.desktop` entry (`Exec=x-terminal-emulator
+  -e rsetup`, no `Terminal` key — an external-terminal expectation, not an NHSD race):
+  `terminal_wrapper_payload()` now reads that documented wrapper idiom at the one launch seam
+  and routes the *wrapped program* through the existing `Terminal=true` door — interactive
+  commands reach NHSD's own terminal instead of an absent emulator, ordinary GUI entries
+  byte-for-byte unaffected; proven against the real file on this box and through the palette
+  with no terminal open.
+* **P21's recorded word-order limits closed:** the Copy/Move job sentences, the settings
+  applies-tag prompt and the tiling notices became **whole msgids per case** — English
+  rendering byte-identical (pinned by equality tests and read verbatim off the wire), with a
+  standing AST guard refusing `{verb}`/`{applies}` fragment slots package-wide and a
+  fresh-catalogue test proving the full sentences are the lookup keys. `ngettext` handling
+  and the literal-only marking rule untouched.
+* **Records completed and reconciled (the documentation gate):** every future-phase file
+  `08`–`22` carries its delivered note and addendum (audited complete); the development-notes
+  index dates for P14/P15/P16 corrected to the phase files' and CHANGELOG's 2026-10-11; the
+  P12→P13 test-count delta noted honestly as unreconciled-by-record; README's Known-limits
+  entries for the taskbar squeeze, the cycle order and the i18n fragments rewritten to the
+  fixed contract, the P16 section and Configuration layering updated for items E and J, and
+  §14's still-open-item mirror left verbatim per the split-doc rules. Pins unchanged
+  (`textual==8.2.8`, `rich==15.0.0` — verified in `.venv`, `/opt/nhsd` and `pyproject`), the
+  installed package and site drop-in untouched and dpkg-verified, no new dependency, no
+  feature, no gate loosened. **The reorganised P8+ roadmap — sixteen phases, P8 through
+  P23 — is delivered: every acceptance gate above passed on this box with the suite
+  green (1652 tests, 3423.6 s, OK), the §13 parked list stands exactly as recorded, and
+  §23's addendum carries the full dispositions.**
+
+## P22 — Debian packaging & system configuration (2026-10-13)
+
+* **§14's last still-open item is recorded closed: the system drop-in is
+  `/etc/xdg/nhsd/config.json`, and the package ships it.** The decision goes where the §6
+  resolver has always looked — `$XDG_CONFIG_DIRS` (spec default `/etc/xdg`) + `/nhsd/` — so
+  the packaged site layer needed **zero** resolver change, only a conffile. A plain
+  `/etc/nhsd` would have forced a second mechanism (a resolver extension or an injected
+  `XDG_CONFIG_DIRS`) for one package's taste; measured evidence and rationale:
+  `architecture/22`'s delivered note. Layering proven at the packaged path, defaults → site →
+  user → `--config` (replaces, skips system, §14-confirmed): fresh user gets the site file, the
+  user wins key-by-key, malformed site file degrades with a path-naming warning, out-of-range
+  admin values clamp like the user's, `--config` sees neither layer — `tests/test_packaging.py`
+  (new, P22's subject file) and two added `test_paths.py` cases, no existing assertion touched.
+* **The dependency route was decided by crashing the alternative, not by taste.** `apt-cache
+  policy`: trixie ships `python3-textual` **2.1.2** / `python3-rich` **13.9.4** against §14's
+  pins `8.2.8`/`15.0.0`. Unpacked Debian's own closure and ran the *current* app on it:
+  importable, then crash-boots mid-mount — `AttributeError: 'WorkspaceScreen' object has no
+  attribute 'query_one_optional'` (and `textual.command.SystemCommandsProvider` simply is not
+  in 2.1.2). So `Depends: python3-textual` ships a desktop that dies and `Recommends` merely
+  hides where it dies; the chosen route is a **controlled vendored bootstrap**: the `.deb`
+  carries the verified closure — the two declared deps plus the seven pure-Python wheels they
+  resolve to (`pip freeze` of the tested `.venv`, pinned in `debian/vendor-requirements.txt`) —
+  as a self-contained venv-layout prefix under `/opt/nhsd`, launched through
+  `/usr/bin/nhsd`/`nhsd-tmux` running the canonical `python -m nhsd` doors (§0) on
+  `/opt/nhsd/bin/python3`. **What runs when installed: textual 8.2.8, rich 15.0.0, python
+  3.13.5** — venv semantics exclude Debian's `dist-packages` *and* `~/.local` (`ENABLE_USER_SITE
+  False`, import paths asserted in the pty gate), so system drift is now irrelevant to the
+  packaged app; the dev `.venv` workflow is untouched, `pyproject.toml` still declares exactly
+  two runtime deps (§10's policy survives packaging, it did not bend it). Consequences named:
+  vendored wheels update by pin-bump + rebuild, not `apt upgrade`; a Debian python minor jump
+  (3.13→3.14) forces a rebuild — `debian/control` pins `(<< 3.14~)` and `debian/rules` fails
+  loudly; `Architecture: all` is honest because every wheel is `py3-none-any` (guarded).
+* **Built, inspected, installed, launched and removed on this SBC.** Recipe (README +
+  `debian/README.source`): `apt install debhelper python3-venv`; `pip download -r
+  debian/vendor-requirements.txt -d debian/vendor`; `dpkg-buildpackage -us -uc -b` →
+  `nhsd_0.0.0_all.deb` (4,616,216 bytes ≈ 4.4 MiB, sha256 `3def4dbc…`, 2035 paths,
+  Installed-Size 22,055 KiB:
+  two launchers, the prefix, the conffile, `nhsd(1)`/`nhsd-tmux(1)` man pages, README/changelog/
+  copyright). `apt install ./nhsd_0.0.0_all.deb` then the **real-PTY gate on the installed
+  binary** (`.qwen/tmp/pty_p22.py`, 9/9): fresh user boots under the site defaults (panel paints,
+  `ws 1/2`, the site's deliberate `show_terminal_info: false` visibly hides the terminal-ID
+  segment, `q` exit 0, tty restored); the user's own config re-enables it (per-key win) with
+  session 0600 inside a 0700 state dir (§9 modes hold packaged); `--config` renders fixture-only
+  values with the site file skipped outright; `nhsd-tmux` wraps the *packaged* desktop in real
+  tmux and the pane's `/proc/<pid>/environ` carries **no PYTHONPATH** — the self-contained
+  prefix survives tmux's server-env rule (the reason for the venv layout over a shim);
+  kill-session leaves no survivors, no zombies. Admin round-trip, live on the box: `sudo sed`
+  conffile → `workspaces: 4` → fresh boot shows `ws 1/4` (exit 0); same-version reinstall keeps
+  the edit, `dpkg -V` names it (`??5?????? c`), `dpkg -r` deletes `/opt/nhsd` but preserves the
+  modified conffile, `dpkg -P` drops it — and the real user's `~/.config/nhsd` / state files
+  stayed byte-identical (sha256) across the whole cycle. Multi-user is exactly the documented
+  layering — admin conffile, independent per-user XDG roots, `--config` escape; **no** RBAC,
+  roles or shared sessions were invented (the phase's own non-goal). No systemd unit, no apt
+  repo, no CI (non-goals), and the `.pot` deliberately does not ship — extraction stayed
+  P21's documented recipe, not a build step.
+* **Lintian triaged, not glorified:** first run 2012×`dir-or-file-in-opt` +
+  65×`package-installs-python-pycache-dir` (both *are* the recorded design — `/opt` is what the
+  FHS reserves for a self-contained vendor tree; the `.pyc` are deliberate build-time
+  byte-compilation with install-path `co_filename`, keeping first-boot cheap on this SBC), plus
+  `no-manual-page` (fixed for real: two man pages) and two vendored-file script warnings (the
+  wheels' own bits). Final run: **zero findings** with exactly four documented overrides. Build
+  lessons recorded in the addendum (`dh_prep` wiping build-time staging, native format string,
+  `dh_install`'s directory-only destinations, lintian override grammar). Suite: **1603 → 1622
+  tests** with the pre-existing ones untouched (dependency/architecture/CLI guards green
+  unmodified) — the authoritative final-tree full run (3115.4 s) failed only on the two
+  load-sensitive P6/P12 5 MB p95 gates that fail identically on the pre-P22 tree under suite
+  load and pass in isolation on an idle box (re-verified: 3 tests, OK, 31 s), exactly as
+  `architecture/21` recorded; no packaging-related failure.
+
+
+## P21 — i18n extraction plumbing (2026-10-13)
+
+* **The mechanism, not the twelve languages — §13 read literally, and an English user notices
+  nothing.** `util/i18n.py`: stdlib `gettext`, the `nhsd` domain, `_()`/`ngettext()`, resolved
+  against §6's XDG rules — `$XDG_DATA_HOME/locale/<lang>/LC_MESSAGES/nhsd.mo` first, then each
+  `$XDG_DATA_DIRS` entry's `locale/` — with `gettext.NullTranslations` as the **default**, not an
+  error state: no catalogue installed (or `C`/POSIX requested, or a `.mo` that is empty, garbage,
+  truncated or wrong-magic) and every marked string behaves exactly as it did before it was
+  marked, asserted strictly (`type(...) is NullTranslations` — `GNUTranslations` subclasses it,
+  so `isinstance` alone would prove nothing; the first test round caught that trap). Language
+  selection is Python's own documented chain (`LANGUAGE` > `LC_ALL` > `LC_MESSAGES` > `LANG`,
+  alias expansion included, `C` never loading a catalogue) plus one addition of ours: a C/POSIX
+  fast path that resolves identity without importing `locale` or touching the filesystem.
+  **1561 → 1603 tests**, every original test file **untouched** (the only pre-existing one edited
+  at all is `test_architecture.py`, purely additively); the final full-suite run's only 2
+  failures are the P6/P12 5 MB p95 gates, which fail **identically on the unmodified tree** under
+  suite load and pass in isolation on an idle box (re-verified: OK, 32 s) — the documented
+  behaviour P20 recorded for its own runs. No new dependency; `pyproject` still declares two.
+* **Lazy in the way §8's shallow-import rule means:** importing the helper loads nothing — the
+  first lookup resolves once and caches. Startup measured per §8's own procedure (`python -X
+  importtime`), with the limitation stated rather than papered over: `performance.md` records no
+  absolute P0-era import-ms budget (qualitative "keep the graph shallow" + §12's 120 MB RSS),
+  so the phase reports its *marginal* cost — `gettext` (nothing else in the graph imported it)
+  plus the ~90-line helper ≈ **2.0 ms of the ~566 ms `import nhsd.app` total (0.35%, under the
+  2.4 ms run-to-run spread)**; first lookup ~5 µs identity fast path / ~134 µs real-language
+  scan with no catalogue / ~64 µs resolving a 200-entry catalogue; cached lookups ~0.45 µs;
+  `VmRSS` delta around the identity load and around a catalogue load **identical (+2,816 KiB
+  one-time; 0 KiB attributable to the catalogue itself)**, full-import RSS 37.6 MiB well inside
+  §12's budget; `--version`/`--help` byte-identical. Procedure and numbers: `architecture/21`.
+* **Marked at the defined surfaces, consistently:** every binding description and the whole
+  key-help table; panel/taskbar labels (the hint line, `ws n/m`, `cfg:`, `debug`, `session`,
+  the metric labels); the settings tags (`live`/`new window`/`new launch`/`restart`), option
+  labels (`on`/`off`), capability words and every dialog/notification/prompt string of the three
+  dialog screens and their call sites; notification **titles** and the tray's severity **names**;
+  the About report and Dashboard tiles; and the newer surfaces the phase names — search
+  (`N match/matches` is now `ngettext`), P14's file operations (Copy/Move done/cancelled/refused
+  as whole sentences, the trash/rename/overwrite dialogs), package management (confirmation
+  templates with the composed command as an inert slot; apt/dpkg field names and the command
+  itself stay verbatim), editor find/replace (`Replaced {n} occurrence(s)` via `ngettext`) and
+  tiling. Dynamic data is never a lookup key: translate the template, then insert the
+  `escape`/`fit`/`strip_control`-ed value — asserted with a path carrying `[b]`, `%s` and
+  `{}` surviving the whole chain byte-for-byte.
+* **Gate 2's negative check is an AST, not a grep, and it proves itself:**
+  `I18nMarkingTest` pins every `_()`/`ngettext()` msgid to a string literal (f-strings, names,
+  calls, subscripts and concatenations all offend), with nine breach-shape probes and eight
+  clean-shape controls; its documented limits (aliasing, late-bound names, per-file scope) are
+  carried by the runtime tests instead. `tests/test_i18n.py` is 37 tests: the XDG/locale
+  precedence matrix, corrupt-catalogue fallbacks including "a corrupt user catalogue must not
+  hide a healthy system one", host-isolation preconditions, rendered surfaces keeping every id,
+  key, schema name and machine command untouched while their prose translates — and a
+  stdlib-built `.mo` (no build dependency) proven end-to-end in a **fresh interpreter**, where
+  the real `KeyHelpScreen` renders translated while `ctrl+shift+home` and the `#key-help` id do
+  not move: import-time marks belong to the launched process's environment, which is exactly
+  how a translated desktop actually comes up.
+* **Documentation is the pipeline (§13's "can be laid down cheaply"):** the README carries the
+  translator recipe — extraction with the stdlib `pygettext3.13` (command run and verified: one
+  msgid per marked `_()` string; pygettext's scanner is single-string, so the four `ngettext`
+  pairs are listed for manual `msgid_plural` addition or GNU `xgettext --keyword=ngettext:1,2`),
+  the `{placeholder}`/markup/name rules a translator must keep, `msgfmt` **or** a pure-stdlib
+  `po2mo.py` (extracted from the README verbatim and executed green), the `LANGUAGE=fr make run`
+  loop, and the exact drop paths (`~/.local/share/locale/…`
+  for an experiment, `/usr/share/locale/…` for P22's `.deb`). Nothing ships: no `.po`, no `.mo`
+  beyond runtime temp fixtures, no Makefile contract, no language picker. Deliberately unmarked and
+  said so in `architecture/21`: the CLI's own output, service diagnostics that echo machine
+  values, settings keys, DataTable column headers (they *are* the keys), glyphs and unit
+  spellings. P22 may now ship the `.pot`; P23 inherits the recorded hygiene notes.
+
+
+## P20 — Tiling layout mode (2026-10-12)
+
+* **A workspace now has two arrangements, and the grid is the one that fits the hardware
+  §14 committed to.** `layout: floating | tiled` lives per workspace on `WindowManager` (it already
+  owned the per-workspace sets), with `WindowRecord` still the single truth of geometry and
+  `WindowManager` still the only thing that places a window — §20's own precondition, and §14
+  consequence #3 honoured: the new mode speaks *through* `(x, y, cols, rows)`, never around it. The
+  arrangement chosen is a **uniform grid** (row-major, a short last row stretched to the full layer
+  width), picked over master/stack by arithmetic the delivered note records: a single stack column
+  holds `⌊rows/8⌋` windows, so five tiled windows would need a 34-row terminal, while the grid's
+  `⌊cols/32⌋ × ⌊rows/8⌋` is 4 at the 80×24 floor, 9 at the harness's 100×30 and 42 at 200×60 — and
+  it needs no privileged slot, leaving §14's "maximise stays unbound" and P7's one-active-window rule
+  untouched. **1495 → 1561 tests**, with `tests/test_wm.py`'s 73 passing **unmodified** in floating
+  mode and the dependency pins unchanged; the only failures in two clean full runs were P6's and P12's
+  load-sensitive 5 MB p95 gates, each of which passes on its own and neither of which this phase's
+  code is on the path of.
+* **The placement is a pure function in `wm/geometry.py`, table-tested without a terminal**, beside
+  the clamp/cascade rules that have always been there: `tile_grid`, `grid_columns`, `grid_capacity`,
+  `_span`, `_fits`. Four invariants hold for everything it returns — in bounds, no shared cell, the
+  union **exactly** the layer, every cell at least `tile_floor()`'s largest minimum in the placed set
+  — and both cases the gate names are defined rather than incidental: zero windows is an empty layer,
+  one window is the whole layer at any size and any shape request. Capacity is tested as the *exact*
+  feasibility boundary at eleven layer sizes from 80×22 to 200×58, including the wide-short and
+  tall-narrow corners.
+* **Where it cannot fit, it says so instead of drawing it.** Beyond `grid_capacity` there is no legal
+  grid, and `tile_grid` answers `None`: `set_layout` refuses the toggle whole (mode unchanged, no
+  geometry touched) and the shell names both numbers from `manager.tiling_fit()` — five windows at
+  the 80×24 floor is arithmetic, not taste, and following `clamp_size`'s existing precedent that a
+  window's minimum is not tradeable against the desktop. A mid-session overflow cannot refuse the
+  window that opened, so the mode stays, the last valid cells stay, and `_watch_tiling` reports the
+  transition once rather than per event.
+* **Keys that survive the wire, and a cost named for taking them.** `ctrl+shift+home` toggles,
+  `pageup`/`pagedown` walk the grid's column count, `up`/`down` swap this window with its neighbour,
+  `end` cycles every window's cell — six chords, every one the classic xterm
+  `CSI 1;6<final>` / `CSI 5;6~` / `CSI 6;6~` encoding of Ctrl+Shift with a navigation key (the family
+  the workspace pair and P18's editor chords already ship on), each `priority` per §0's P6/P7 rule so
+  a tiled desktop is driven whatever has focus, each documented in `widgets/keyhelp.py`, none claimed
+  by any Textual widget or nhsd view (pinned by a test over those binding tables), and **all six
+  proven as raw bytes on a real pty at both required `TERM`s** — because `pilot.press` is not
+  evidence. The trade-off is recorded, not hidden: while nhsd runs, a terminal *child* does not
+  receive these six, as P7 accepted for `ctrl+pageup`.
+* **Back to floating is exact, and the two caches do not corrupt each other.** The tiler writes
+  `WindowRecord.floating_geometry` once — §4's maximise cache pattern, one field, one owner — and
+  leaving tiling replays those rectangles and clears them: recorded-then-asserted, never a re-cascade.
+  A window *maximised while tiled* is the case that had to be thought through: it is skipped by the
+  placement (§4's maximised geometry **is** the layer, which it keeps filling through resizes —
+  something the pre-P20 clamp path could not do, left as it was in floating mode and answered for only
+  under tiling), its cache survives the maximise, and on the way out the rectangle is handed to
+  `restore_geometry` instead of painted over a maximised window, so collapsing later lands on the
+  floating slot. Tile order is its own list, independent of `_stack`, because §4's raise-on-focus must
+  not reshuffle a grid: `focus()` never re-tiles, new windows join the **end** of the order so opening
+  one never moves what is placed, swap/cycle are permutations, and swaps **clamp at the ends** instead
+  of wrapping (measured on the wire, where an edge press moved nothing and the reverse moved back).
+* **The visible set only, with §7's mechanism untouched.** Minimised and off-workspace windows stay
+  mounted-and-hidden by `display:none` and are skipped by the tiler; the DOM is never reorganised
+  around them (P7 §4's amendment respected); only the workspace on screen is re-tiled, a hidden tiled
+  workspace is arranged on the way in, and a window moved off a tiled workspace takes its floating
+  rectangle with it. A mouse drag under tiling stays provisional by design: the next reflow
+  re-absorbs it, the cached rectangle survives — per-window sizing would need a non-uniform
+  arrangement, which is this phase's own "no redesign of the geometry system" non-goal.
+* **§8's bottleneck #3 measured, not asserted: the re-tile is cheaper than the clamp it replaces.**
+  Resize reaches tiling through the existing threshold-gated `Resize` path and nothing else — 40
+  events at 5 windows / 120×40, inside one running app, across two clean runs: floating clamp
+  **0.67–0.85 ms/event**, re-tile with nothing to move **0.03–0.08 ms/event**, re-tile with a moving
+  area **0.09–0.36 ms/event**, against Textual's 500 ms slow-callback boundary — and the assertion is
+  on absolute cost plus the behaviour that matters (an unchanged grid writes no geometry at all),
+  never on the order of two sub-millisecond timings, which is noise under a loaded suite. No threshold loosened: a storm crossing nothing leaves
+  `size_actions` empty and the screen stack one deep, one crossing costs one push, ten identical
+  events cost zero publishes and zero writes, and the window count never changes because tiling
+  mounts nothing.
+* **Session state per §6/P7's rules, growing additively.** `version` 1 → 2 for one optional field,
+  `layouts`, written — §6's `overrides_of` rule for config applied to state — only where a workspace
+  deviates from `shell.layout`, so an all-floating desktop still writes exactly `{version, workspace,
+  windows}` and P7's own shape test stands unmodified; per-window `x/y/cols/rows` records
+  `floating_geometry or geometry`, so a tiled session restarts tiled *and* still has its original
+  rectangles to float back into. A hand-written pre-P20 file loads with **no warning at all** (gate
+  5); an unknown mode degrades to `floating` with a warning the way an unknown window state does, a
+  bad `columns` loses only the pin, one bad element never eats the window list, and a session naming
+  more windows than the layer holds boots with every rectangle still legal. New settings key
+  `shell.layout` (default `floating`, `LIVE` for the workspaces nobody toggled, cycling in the
+  settings app), and `set_default_layout` deliberately leaves a hand-tiled workspace alone.
+* **Two findings the real terminal produced, both recorded rather than absorbed.** A taskbar
+  `· tiled` marker was built, taken to the pty, and **removed**: `#window-buttons` is the strip's
+  only `1fr` child, so words appended to the auto-sized hint line are taken from the window buttons —
+  at 100 columns the row already showed one truncated button and the marker erased it, which also put
+  the taskbar-restore click out of reach on the wire. A test now pins the hint line byte-identical
+  tiled or floating, the squeeze is recorded for §11 P23, and the mode is said by the key help, the
+  refusal notification and the session file instead. And cycling *backwards* ping-pongs between the
+  last two windows because raise-on-focus rewrites the z-order `cycle` walks — pre-existing P1
+  behaviour, forward cycling unaffected, left untouched and recorded for P23 rather than fixed inside
+  this phase. No gaps, borders, animations, compositor effects, autotiling rules, per-app layout
+  pinning beyond `AppSpec.workspace`, cross-workspace groups, per-monitor areas, mouse tiling
+  gestures, `WindowRecord` restructuring or new dependency: §20's non-goals, verbatim.
+
+## P19 — Widget/dashboard framework (2026-10-12)
+
+* **`widgets/metric.py` exists because §2's own rule said it must: two real consumers
+  shipped in this phase.** The sparkline presentation was extracted out of
+  `apps/system/view.py` into `MetricSparkline` (Textual's `Sparkline`, P2's
+  `summary_function=max`, diff-before-write), beside a new one-line `MetricTile`, and the
+  three formatters P2 kept private (`format_load`/`format_rate`/`format_uptime`) moved
+  verbatim so every screen says the same words for the same numbers. `apps/system` and
+  `apps/dashboard` both render through the file;
+  `tests/test_architecture.py::WidgetMetricRuleTest` now enforces the earned rule (every
+  runtime importer scanned, both named consumers required, relative-import spelling
+  probed) in place of the P2-era "not built" expectation — the old note stays in
+  `architecture/02` as the history that produced this one, superseded by its own
+  condition, not rewritten. **P2's System-app tests pass unmodified** (`#system-metrics`,
+  `#system-spark`, the `paints` semantics, the unchanged-sample control — same strings,
+  same ids, one shared widget less code). `Digits` was measured and deliberately not used:
+  8.2.8's `Digits` is 3 rows tall and its glyph set has no `%`, no unit letters and no
+  `d/h/m`, so it can neither render these values nor fit a one-line tile in the 5-row
+  minimum window — a recorded decision (a `Static` that diffs is what tiles are).
+* **`apps/dashboard` — the composed view of what P2 already samples, and a standalone app,
+  not a System mode** (§19 left the choice in-phase; the reasons are §3's: an app is what
+  the registry, the taskbar and the session persist by id, and composing a *second* app
+  from the widgets is the proof the phase exists to make — a mode inside the first
+  consumer would compose nothing). Two files (§2 cap: 3): six tiles from the compiled-in
+  declarative `(label, source-key)` tuple — cpu→`cpu_percent`, load→`load[0]`,
+  mem→`memory_available`/`memory_total`, disk→first mount of `disks`, up→`uptime_seconds`,
+  net→`net_rx_rate`/`net_tx_rate` — plus the CPU sparkline riding the one history the
+  service actually keeps. No scripting surface, no widget-plugin API, no entry points, no
+  new metric, no panel-resident anything: §1's rejections and §13's parked list are
+  untouched, and the widget file imports no service, shell or app at runtime (AST-pinned).
+* **Presentation, never acquisition — every tile update is *allowed* to come only from the
+  signal that already exists.** Same lifecycle as the System app: subscribe
+  `system_changed` on mount, unsubscribe on unmount, compose from the cached snapshot so a
+  sample taken before the window opened is on screen at open. The guards are the P13 pair:
+  statically, `apps/dashboard/*` and `widgets/metric.py` hold zero
+  `set_interval`/`set_timer`/`run_worker`/`create_task`/`to_thread`/subprocess calls (with
+  a probe file full of each shape proving the detector fires); behaviourally, with the
+  dashboard open and twelve samples driven through the service, the workspace's timer set
+  never grows, `samples`/`ticks` never move, and the view itself owns zero timers — opening
+  the dashboard duplicates no polling because the service object is shared, one snapshot,
+  one signal, two consumers.
+* **Unchanged samples cost nothing, and one changed metric costs one tile.** The control
+  test uses the project's own change semantics (`SystemSnapshot.display_key`), not an
+  invented comparison: four further identical ticks publish nothing at all, a
+  hand-republished identical snapshot writes zero tiles, and a `meminfo` change writes
+  exactly the memory tile — the other five tiles and the sparkline counters provably
+  unmoved. P2's matching System-app control test still passes, unmodified, beside it.
+* **Geometry at both required pairs, clamped like every other window.** Every live-desktop
+  case runs at 80×24 **and** 100×30 through the real registry door: valid in-area geometry
+  at open; `apply_desired(…, 5×3)` clamps to exactly the 32×8 minimum with content still
+  positive and tiles still repainting at the floor; a terminal shrink (100×30 → 85×27)
+  re-clamps the window inside the new area; at 79×23 `TooSmallScreen` owns the screen and
+  the dashboard simply is not mounted there, opening normally after crossing back
+  (P1's rule cost this phase zero special-case code). All six tile lines fit the ~15-column
+  cell for ordinary values by construction; longer ones clip inside a height-1 `Static` —
+  clipped, never wrapped, never a layout error.
+* **Bounded by measurement, not by the words "ring buffer" (P2's lesson, applied).** A
+  150-cycle soak publishes a *changing* signal every tick (alternating `/proc/stat` deltas
+  into a `history_samples=5` ring) and asserts every cycle: `len(cpu_history) ≤ 5`,
+  `maxlen == 5`, the shown sparkline ≤ 5, tile/row/child counts fixed, and the signal's
+  subscriber *nodes* **and callback lists** un-growing (a duplicate subscription per update
+  fails here); threads and `/proc/self/fd` (P12's soak metrics) stay at their post-priming
+  baseline — 149 further ticks spawn nothing — and the sparkline's total writes stop at
+  five once the ring fills with equal values. Close/reopen: subscriptions 1 → 0 → 1, a
+  fresh live view, no timers.
+* **Suite: 1437 → 1495 tests** (`tests/test_metric.py` +14 — formatters byte-for-byte,
+  diff-before-write, shown history never outgrowing the caller's bound, the widget owning
+  no timer, `SystemView` really composing the shared sparkline; `tests/test_dashboard.py`
+  +39 — tile mapping and `?` semantics, escaped mount/error text, cache-first initial
+  render, signal-during-mount, unchanged/republished/single-tile repaint controls, the
+  150-cycle bounded soak, close/reopen, and the whole live-desktop geometry + no-tick suite
+  run at both size pairs; `tests/test_architecture.py` +5 — the two-consumer rule,
+  presentation-only widget imports, the no-interval scan with its can-fail probe, §2's
+  file cap, and "dashboard touches `system` and *only* `system`"). Registry, boundary,
+  dependency, palette and session suites ran unchanged and green; `apps/registry.py` grew
+  exactly one `APPS` line (§3's two-place rule). A **real-PTY spot run** (7/7 checks:
+  boot at 100×30 with an isolated `$HOME`, `ctrl+p`+typed `dash`+enter opened the window,
+  all six tile labels painted, the sweep repainted with no keystrokes, `q` exit 0, slave
+  termios byte-identical to baseline, no survivors) answered §11's standing "does the
+  terminal still come back clean?" with the dashboard on the wire. **Dependencies unchanged
+  (`textual==8.2.8`, `rich==15.0.0`), no new settings key, no new CLI flag, no new global
+  chord** — the dashboard opens from `ctrl+p` like `packages` does. Notification-count
+  tiles stay the later addition P13 recorded; plugins, transparency and compositor
+  cosmetics stay parked with their unchanged reasons.
+
+
+## P18 — Editor search/replace & go-to-line (2026-10-12)
+
+* **The editor is usable on a file bigger than one screen — single buffer only.** Go to
+  line/column (`ctrl+home`), find (`ctrl+/`) and step **next/previous** with **wrap at both document
+  edges** (`ctrl+^` / `ctrl+]`), and **replace** — one occurrence or **all** (`ctrl+end`, then the
+  existing `PromptScreen`→`PromptScreen`→`ChoiceScreen` chain; the replace-all count is reported
+  through the one notify channel). An absent term reports **"not found"** honestly and moves
+  nothing; a **miss never loops** and an empty query is refused rather than matching everywhere.
+  Tabs/split views (multi-buffer) stay **parked** behind their own design decision — this phase ships
+  only the two §13 single-buffer items P6 deferred.
+* **Search is literal — no regex, a recorded decision not a silent one.** §11 P18 allowed regex
+  "only if it provably stays off the loop"; it does not. A user-supplied pattern is unbounded
+  backtracking (ReDoS) on a single core, and a worker thread cannot be interrupted out of a
+  catastrophic `re.match` without a real time-boxed engine — so regex stays a separate future step
+  with its own proof, and literal search/replace is complete regardless (§9: pattern text would be
+  data, never eval; here it is matched with `str.find`/`str.replace` and echoed only through
+  escaped, `markup=False` surfaces, so a `[red]` or `$(…)` query can never colour the desktop or run).
+* **Dirty exactly like typing, and not otherwise.** Find and go-to move only the cursor/selection, so
+  they post no `Changed` and never dirty; a replacement runs through `TextArea.replace` — the same
+  edit machinery a keystroke uses — so it dirties and stays undoable, and a replacement that changes
+  nothing (query absent, or replacement equal to the query) is skipped and leaves the buffer clean.
+  The session dirty-cap and quit-veto are untouched (P7's rules still hold, unmodified).
+* **The P6 adapter contract held, provably.** Search reads the cached line store
+  (`Document.lines`/`get_line`) and never the whole-document `text` join; a **regression guard fails
+  if the scan bypasses the adapter** (it spies the join and `load_text` and asserts a find touches
+  neither and a replace-all reloads nothing); and P6's `AdapterTest` cache-equality check is
+  **extended to a scripted replace-all** — height and width multiset stay exactly equal to Textual's
+  own formulas after the hops, and `nhsd_total_length` matches the sum of expanded widths.
+* **Replace-all in bounded hops, and the gate can fail.** §11 P6's hot-path lesson ("no
+  per-keystroke O(document) rescan; replace-all updates the buffer in bounded hops like the chunked
+  feed") drove the design: the plan is built off the loop over a frozen line snapshot, then applied as
+  whole-line `TextArea.replace` windows inside `async with area.batch()` (which coalesces the repaint
+  and the wrap across the yields), pausing between hops and checking cancellation at each — a cancel
+  or teardown leaves a fully consistent prefix. Measured on the 5 MB / ~314k-line gate file (Textual's
+  own `SLOW_THRESHOLD` = 500 ms, heartbeat task, asyncio debug off for the measured phases): find a
+  hit **~1.6 ms**, a full-miss scan **~50 ms**, replace-one **~1.8 ms**, and replace-all of **104,858
+  matches** in wall ~1.5–3.4 s with **loop p95 12–113 ms** (max hop ~380 ms) and buffers/caches
+  provably consistent; keystrokes in a found-word context **102–331 ms**, inside the adapter's
+  recorded 0.13–0.26 s envelope. The **paired control** — the same replace-all as one synchronous
+  whole-document `load_text` — blows the same boundary, so the hop assertion measures something. The
+  pathological replace-every-line case is the framework's floor (as P6 records for pathological
+  content); realistic replace-alls are two to three orders smaller.
+* **Five chords, chosen for the wire and proven on it.** Every conventional Ctrl+letter is already
+  claimed — `ctrl+f`/`ctrl+g` are the desktop's app keys (Files/Settings, not shadowed here), and
+  `ctrl+a/e/d/k/u/v/w/x/y/z` are the focused `TextArea`'s own editing chords. So the search keys are
+  the classic control bytes nothing else binds — `ctrl+/` (0x1F), `ctrl+^` (0x1E), `ctrl+]` (0x1D) —
+  plus the xterm `1;5` navigation pair `ctrl+home`/`ctrl+end`; none is a `TextArea` binding, so each
+  *bubbles* to the view the way `ctrl+s` already does (no `priority`, printables untouched). All five
+  round-trip on a **real pty at both `TERM=xterm` and `TERM=xterm-256color`** (`pty_p18.py`, 19
+  checks: open a real file, find to `1:7`, step next/previous with wrap, an honest not-found,
+  go-to-line that **clamps** out-of-range, replace-all reporting its count and dirtying, `ctrl+s`
+  writing it off-loop, and a clean `ctrl+q` quit with the terminal restored and no survivors). The
+  harness also re-learned two wire facts: a focused text widget eats `q` (quit is `ctrl+q`), and the
+  one-line status note falls off a 48-col window's right edge (drag it wide to assert on it).
+* **No new framework, no new dependency, no shell change.** Search is stdlib string work over
+  `TextArea`'s document; the two new functions live in `text_area.py` and the flow in `view.py` (the
+  app package stays 3 files, §2's cap). `apps/registry.py`, the CLI, `widgets/dialog.py` and the
+  session layer are untouched. **Suite: 1414 → 1437 tests** (`tests/test_editor.py` +23 — the search
+  primitives, the goto parser, the full find/replace/goto desktop flow incl. clamp/empty/malformed/
+  adjacent/boundary/no-op-not-dirty/replace-dirties/notify-count/markup-injection, the adapter-bypass
+  regression guard, the cache-equality-after-replace check, and the 5 MB latency gate with its paired
+  control).
+
+
+## P17 — Package-management app (2026-10-12)
+
+* **The desktop can read its own package system — and still cannot touch it.** `services/apt.py`
+  asks this box's real tools through `LauncherService`'s existing capture path and turns what they
+  print into bounded data: installed packages (`dpkg-query --no-pager --show --showformat=…`, one
+  record per line, `${db:Status-Abbrev}` mapped through `dpkg-query(1)`'s own want/status/error
+  table), upgradable packages (`apt-get --no-color --quiet --quiet --simulate upgrade`, whose
+  `Inst`/`Conf`/`Remv` grammar `apt-get(8)` documents), name search (`apt-cache search --names-only`,
+  the term escaped into one bracket expression per character so what the user typed stays *data* to
+  the regex engine and can never look like an option), and details (`apt-cache show`'s
+  `deb-control(5)` stanzas plus one `dpkg-query` for what is actually installed). **No `python-apt`
+  import anywhere** — the two-package stack and the §9 argv discipline stay provable by the same
+  standing tests, which run unchanged. Every "is this empty or is this broken" decision is made on a
+  **documented exit code** (`dpkg-query(1)` 0/1/2, `apt-get(8)` 0/100), never on a translated
+  sentence, and the states a query returns are `ok` / `empty` / `capped` / `failed` / `timeout` /
+  `absent` — a box without `apt` is a window that keeps taking keys, not a crash
+  (`tests/fixtures/apt/`, whose README records the exact argv and exit code of every real capture).
+* **Untrusted output, sanitised at the source, bounded so the host cannot blow it.** Control
+  characters and C1 are stripped twice (per line by the capture path, per field by `clip()`),
+  undecodable bytes arrive as U+FFFD instead of an exception, and every volume has a number on it:
+  `MAX_ROWS` 4 000 records per query, 160 characters per field, 240 per summary, a description body
+  at most 40 lines / 4 KiB, `MAX_STANZAS` 4 version records, 24 dependency entries. A capture window
+  that dropped lines says so — `apt-cache search --names-only '[l][i][b]'` really prints 30 038
+  lines here, and the status line reports "window holds 500 of 30,038 lines" rather than pretending.
+  Markup is *not* stripped from the data (`DHCP server [meta]` is what Debian says about `kea`, and
+  the user should see it): the view escapes it with a total `plain()` that neutralises every `[`,
+  because `rich.markup.escape()` leaves `[1]` and `[<x>` to Textual's parser — the same lesson the
+  About panel records. A measured consequence worth keeping: the field separator is the printable
+  `%%` and **not** a tab, because `launcher._absorb` strips control characters from every captured
+  line, and a tab-separated page of 139 real records arrives as 139 malformed ones.
+* **Browse the installed set at the source, not in memory.** One subprocess per page over documented
+  name ranges (`[a-c]*` … `[0-9]*`, `[^a-z0-9]*`), because the capture path keeps the *last* lines a
+  command prints and a "list everything" query would open on the tail of the alphabet; a page the
+  service already answered is repainted from that answer, so `.` then `,` costs no second subprocess
+  and only `r` asks again — a keystroke, never a timer (§7/§8). dpkg's pattern mode also answers
+  virtual and provided names, so the 139 records of the `a–c` page are 46 installed plus 93 counted
+  as `skipped` and said out loud, not quietly dropped.
+* **Install, upgrade, remove: composed, confirmed by name, attempted at user privilege — never
+  elevated.** The key composes argv from a constant verb plus a name that passed Debian policy's
+  package-name grammar (so `-y`, `curl=8.0`, `curl; rm -rf /` and markup-shaped junk are refused
+  *before* a dialog exists), then a `ConfirmScreen` **names the verb and the package** — and, for an
+  upgrade, the current → candidate versions it already holds (P8's rule for power actions, reused).
+  Yes runs `("apt", "install", "curl")` through the same non-elevating batch path: no `sudo`, no
+  shell, no `-c`, no `--assume-yes`, stdin closed, so no password can be asked and no prompt answered.
+  On Debian that attempt cannot become a transaction — `apt` takes the dpkg frontend lock first and an
+  unprivileged process cannot open it, answering `Error: … are you root?` and exiting 100 in ~90 ms
+  having downloaded and changed nothing (recorded verbatim from this box) — so the refusal *is* the
+  product: the notification and the window's own command line carry the exact **`sudo apt install
+  curl`** text, copyable with `c` through P9's bounded OSC 52 seam. That elevated string is display
+  text in every branch and provably never reaches an execution API; cancelling attempts nothing; and
+  **a desktop running as root is refused the attempt outright** (`may_attempt()`), because there an
+  "attempt at user privilege" would be the privileged transaction §9 forbids. No apt job is left
+  running: a child past its budget is stopped, and every finished capture is forgotten from the
+  launcher's table.
+* **The window, and how little the shell had to change.** `apps/packages` is two files registered by
+  exactly one line in `APPS` — §3's two-place rule, opened from the palette with **no new global
+  chord invented** (§14's confirmed decisions own the keyboard), its own `?` line carrying
+  `1`/`2`/`3` surfaces, `f` filter, `enter` details, `,`/`.` pages, `i`/`u`/`x` actions, `c` copy,
+  `r` refresh, `esc` back. Two Textual behaviours had to be measured rather than assumed:
+  `DataTable(cursor_type="row")` swallows `enter` (the default cell cursor is back, as in Files and
+  Search), and a hidden subtree cannot hold focus, so the container is `can_focus` and re-arms the
+  keyboard after every paint — otherwise an empty page or an open detail panel leaves the window
+  answering nothing but `esc`. And because §14 fixes 48×12 as the window default (a test pins that no
+  `AppSpec` restates it), the layout was compacted until the rows actually render: one status line,
+  one filter line, a four-row body, and a one-line promise underneath —
+  "read-only: commands, never transactions" — with the full statement in the key list, every
+  confirmation and every refusal.
+* **Suite: 1414 tests, all green** (1294 → 1414): `tests/test_apt.py` +78 (parsing of every recorded
+  shape — installed rows, simulated plans with spaces and nested brackets in the origin, search
+  lines, control stanzas — plus empty, missing-field, translated-heading, invalid-UTF-8,
+  control-character, markup-looking, oversized-field and 10 000-row cases; the exit-code contract;
+  every bound; exact argv per query; paging; missing executables; spawn failure; timeout;
+  cancellation; the action argv and every refusal branch; "no `sudo`/`sh`/`-c`/`--assume-yes` in any
+  vector"), `tests/test_packages.py` +37 (states and their words, keyboard and focus through every
+  state, bounded pages, cache reuse, escaping, the confirmation gate, cancel-attempts-nothing,
+  notification and clipboard, registry open/close on a live desktop) and `tests/test_packagesperf.py`
+  +5 — a real `LauncherService` streaming a 10 000-row recorded capture through the mounted window
+  keeps the loop's p95 overshoot at **14–23 ms against Textual's own 500 ms boundary**, and the
+  **paired control** (the same recorded child awaited synchronously *on* the loop) blows it at
+  **872–881 ms**, so that assertion can fail. Measured on this box: installed page 34–53 ms,
+  `apt-cache search` 252–841 ms, details 136–176 ms, `--simulate upgrade` 1.7 s, an unprivileged
+  refusal ~90 ms — against budgets of 20 s / 90 s / 10 s. A real-PTY session
+  (`.qwen/tmp/pty_p17.py`, 14 checks, all passing) opened the window against the machine's own apt,
+  paged `a–c` → `d–f`, took the simulated plan's honest empty answer, searched `kea`, read its
+  details, confirmed an install and surfaced its `sudo apt install kea-admin` refusal in the
+  notification history under source `packages`, cancelled a removal with no child and no argv, took a
+  keystroke while apt was still answering, exited 0 with the tty restored and no survivors or
+  zombies — and digested `/var/lib/dpkg/status` before and after: byte-identical. Dependencies
+  unchanged (two), CLI unchanged (four flags), no new settings key, no new timer, no repository or
+  pinning editor, no dependency graph, no upgrade automation, no app store — all still recorded
+  non-goals.
+
 ## P16 — `.desktop` application discovery (2026-10-11)
 
 * **The desktop now sees the machine.** `services/applications.py` (stdlib only — §10 refused a

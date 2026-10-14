@@ -374,6 +374,43 @@ class DesktopSurvivalTest(unittest.IsolatedAsyncioTestCase):
         await pilot.pause()
         self.assertIsInstance(app.screen, ChoiceScreen, "the taskbar `⏻` opens the same door")
 
+    async def test_the_session_menu_says_it_once_and_says_it_plain(self):
+        """§11 P23 item B: the dialog's four text surfaces carry no duplicated composition.
+
+        The sweep found the description repeating the safety model in three near-identical
+        "machine" clauses while the footer re-listed every option label, lower-cased, under
+        the row that had just shown the same keys and labels. The contract now: one concise
+        description, the option row as the only key list, and a footer that says only what
+        the row cannot. Asserted on the *rendered Static contents* — not a screenshot, and
+        not only on constructor arguments (compose is where composition happens).
+        """
+        app, pilot = await self._boot()
+        await self._menu(pilot)
+        menu = app.screen
+        self.assertIsInstance(menu, ChoiceScreen)
+        from rich.text import Text
+
+        surfaces = [Text.from_markup(str(static.content)).plain
+                    for static in menu.query("#choice-box > Static")]
+        self.assertEqual(len(surfaces), 4, "title, description, option row, footer")
+        title, description, row, footer = surfaces
+        self.assertIn("Session", title)
+        self.assertEqual(
+            description,
+            "Restart the desktop or request a machine power action. Power actions require "
+            "individual confirmation and never use privilege escalation.",
+        )
+        for _value, key, label in SESSION_CHOICES:
+            self.assertIn(f"{key} {label}", row, "the row is the key list")
+        self.assertEqual(footer, "1-4 or letter picks · enter restarts · esc cancels")
+        # The redundancy, pinned away: the footer must not re-list a full option label
+        # (that was the composition defect), and the description is pinned byte-exact above.
+        for _value, _key, label in SESSION_CHOICES:
+            self.assertNotIn(label.lower(), footer, f"footer re-lists {label!r}")
+        await pilot.press("escape")
+        await pilot.pause()
+        self.assertIsInstance(app.screen, WorkspaceScreen, "esc still cancels untouched")
+
     async def test_the_chord_works_whatever_holds_focus(self):
         # §0 P6/P7's lesson re-armed for P8's key: the three focus sinks the desktop actually
         # has each get a chance to eat it — TextArea (editor), Input (terminal), and the

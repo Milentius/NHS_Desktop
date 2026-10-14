@@ -30,16 +30,31 @@ from rich.markup import escape
 from textual.containers import Vertical
 from textual.widgets import ListView, ListItem, Static
 
-from nhsd.settings import COLOR_SYSTEM_CHOICES, TERMINAL_MODES, Config, default_config, validate
+from nhsd.settings import COLOR_SYSTEM_CHOICES, LAYOUT_MODES, TERMINAL_MODES, Config, default_config, validate
+from nhsd.util.i18n import _
 from nhsd.util.text import fit
 from nhsd.widgets.dialog import PromptScreen
 
 #: Apply-later tags, in the row's words. The wording is the §11 P6 requirement: "if a setting cannot
-#: safely be hot-applied, document why and make the behaviour explicit."
-LIVE = "live"
-NEW_WINDOW = "new window"
-NEW_LAUNCH = "new launch"
-RESTART = "restart"
+#: safely be hot-applied, document why and make the behaviour explicit." §11 P21: these constants
+#: ARE the display words (rows render `row.applies`); comparisons against the constants keep
+#: working under a catalogue because every user of the tag reads the same translated value.
+LIVE = _("live")
+NEW_WINDOW = _("new window")
+NEW_LAUNCH = _("new launch")
+RESTART = _("restart")
+
+#: §11 P23: whole-sentence prompt msgids per applies tag (the prompt used to compose one template
+#: around the translated tag — the word-order limit `architecture/21` recorded, closed here).
+#: Keyed by the tag itself, so under any catalogue the row's own tag finds its own sentence;
+#: the English text is byte-identical to the old composition. The fallback keeps a composed form
+#: for any future tag that forgets to register one — honest, never a crash.
+_PROMPT_QUESTIONS: dict[str, str] = {
+    LIVE: _("{kind} · applied live · esc cancels"),
+    NEW_WINDOW: _("{kind} · applied new window · esc cancels"),
+    NEW_LAUNCH: _("{kind} · applied new launch · esc cancels"),
+    RESTART: _("{kind} · applied restart · esc cancels"),
+}
 
 
 @dataclass(frozen=True)
@@ -79,6 +94,10 @@ _APPLIES: dict[tuple[str, str], str] = {
     ("shell", "show_terminal_info"): RESTART,
     ("shell", "show_metrics"): RESTART,
     ("shell", "workspaces"): LIVE,  # §11 P7: the workspace count re-sizes through `set_workspace_count`
+    # §11 P20: the arrangement a workspace boots in. LIVE for the workspaces nobody has toggled —
+    # `WindowManager.set_default_layout` re-seeds those and leaves a hand-tiled one alone, because a
+    # settings edit must not quietly undo something the user did with the keyboard.
+    ("shell", "layout"): LIVE,
     ("system", "sample_seconds"): LIVE,  # the sweep timer re-arms on config.changed
     ("system", "disk_seconds"): LIVE,  # SystemService compares its cadence at each refresh
     ("system", "disk_timeout_seconds"): LIVE,
@@ -121,6 +140,10 @@ def build_rows(config: Config, *, theme_names: Sequence[str] = ()) -> list[Entry
                 options = COLOR_SYSTEM_CHOICES
             if (section_name, field.name) == ("terminal", "mode"):
                 options = TERMINAL_MODES
+            # §11 P20: the boot arrangement cycles like an enum, because there are exactly two legal
+            # words and a prompt for a two-valued setting is how typos get into a config file.
+            if (section_name, field.name) == ("shell", "layout"):
+                options = LAYOUT_MODES
             entries.append(
                 Entry(
                     field.name,
@@ -139,7 +162,7 @@ def build_rows(config: Config, *, theme_names: Sequence[str] = ()) -> list[Entry
 class SettingsView(Vertical):
     """The settings window: read the live config, change a row, persist through the service."""
 
-    window_title = "Settings"
+    window_title = _("Settings")
 
     DEFAULT_CSS = """
     SettingsView {
@@ -162,7 +185,7 @@ class SettingsView(Vertical):
     }
     """
 
-    NOTE = "[dim]enter changes · values vs defaults shown · applied as tagged[/dim]"
+    NOTE = _("[dim]enter changes · values vs defaults shown · applied as tagged[/dim]")
 
     def __init__(self, desktop: object) -> None:
         super().__init__()
@@ -201,7 +224,7 @@ class SettingsView(Vertical):
 
     def _display(self, row: Row, value: object) -> str:
         if row.kind is bool:
-            return "on" if value else "off"
+            return _("on") if value else _("off")
         text = str(value)
         if row.kind is str and len(text) > 34:
             return fit(text, 34)
@@ -212,15 +235,27 @@ class SettingsView(Vertical):
         return theme.names() if theme is not None else ()
 
     #: What the capability tier is called in the enum, and what a human should read on screen.
-    _CAPABILITY_WORDS = {"none": "monochrome", "standard": "8-colour", "eight_bit": "256-colour",
-                         "truecolor": "truecolour", "auto": "auto"}
+    #: §11 P21: the *values* are display words (marked); the *keys* are `Capability` enum values
+    #: and stay exactly as `theme.capability.value` spells them.
+    _CAPABILITY_WORDS = {"none": _("monochrome"), "standard": _("8-colour"),
+                         "eight_bit": _("256-colour"),
+                         "truecolor": _("truecolour"), "auto": _("auto")}
 
     def _status_text(self) -> str:
         theme = getattr(self._desktop, "theme", None)
         raw = theme.capability.value if theme is not None else "auto"
         capability = self._CAPABILITY_WORDS.get(raw, raw)
         where = self._config_path()
-        return f"[dim]terminal: {escape(capability)} · saved to {escape(fit(str(where), 36))}[/dim]"
+        # §11 P21 order: translate the fixed template, escape the dynamic data (the config path is
+        # machine data that may contain "["), then display. The `[dim]…[/dim]` wrapper is layout,
+        # kept outside the msgid so it never reaches a translator as prose.
+        return (
+            "[dim]"
+            + _("terminal: {capability} · saved to {path}").format(
+                capability=escape(capability), path=escape(fit(str(where), 36))
+            )
+            + "[/dim]"
+        )
 
     def _config_path(self):
         service = getattr(self._desktop, "config_service", None)
@@ -254,9 +289,18 @@ class SettingsView(Vertical):
         self.app.push_screen(
             PromptScreen(
                 f"{row.section}.{row.key}",
-                f"{row.kind.__name__} · applied {row.applies} · esc cancels",
+                # §11 P23 closes the word-order limit P21 recorded for this prompt: each
+                # applies-tag gets a whole msgid, not one template with a translated
+                # fragment dropped into `{applies}`. English renders byte-identical to the
+                # composed form ("int · applied live · esc cancels"), and a translator can
+                # reorder the full sentence. `{kind}` is a type name — data, per P21. The
+                # fallback covers a hypothetical fifth tag: it composes unmarked (the tag set
+                # is closed today; a future tag registers its own whole sentence).
+                _PROMPT_QUESTIONS.get(
+                    row.applies, "{kind} · applied {applies} · esc cancels"
+                ).format(kind=row.kind.__name__, applies=row.applies),
                 placeholder=str(self._value(row)),
-                hint="enter applies · esc cancels",
+                hint=_("enter applies · esc cancels"),
             ),
             lambda text: self._prompt_applied(row, text),
         )
@@ -266,7 +310,7 @@ class SettingsView(Vertical):
             return  # cancelled
         parsed = self._parse(row, text.strip())
         if parsed is None:
-            problem = f"{text.strip()} is not a {row.kind.__name__}"
+            problem = _("{value} is not a {kind}").format(value=text.strip(), kind=row.kind.__name__)
             self.rejected.append(problem)
             self._report(problem, severity="error")
             self._paint()
@@ -293,7 +337,9 @@ class SettingsView(Vertical):
         # a file written later can only ever contain values the loader itself would accept (§6).
         accepted, coerced, reason = self._validate(row, value)
         if not accepted:
-            problem = reason or f"{value!r} is not a valid {row.section}.{row.key}"
+            problem = reason or _("{value} is not a valid {key}").format(
+                value=repr(value), key=f"{row.section}.{row.key}"
+            )
             self.rejected.append(problem)
             self._report(problem, severity="error")
             self._paint()
@@ -306,7 +352,9 @@ class SettingsView(Vertical):
     def _validate(self, row: Row, value: Any) -> tuple[bool, Any, Optional[str]]:
         """Ask the schema — the same validator that guards boot — about one candidate (§6)."""
         if row.options and str(value) not in row.options:
-            return False, None, f"{value!r} is not one of: {', '.join(row.options)}"
+            return False, None, _("{value} is not one of: {options}").format(
+                value=repr(value), options=", ".join(row.options)
+            )
         candidate, warnings = validate({row.section: {row.key: value}})
         prefix = f"{row.section}.{row.key}"
         for warning in warnings:
@@ -322,7 +370,7 @@ class SettingsView(Vertical):
         """
         service = getattr(self._desktop, "config_service", None)
         if service is None:  # pragma: no cover - the desktop always builds one
-            self._report("no config service — changes are live but cannot be saved", severity="warning")
+            self._report(_("no config service — changes are live but cannot be saved"), severity="warning")
             self._paint()
             return
         self.run_worker(self._persist_worker(service), exclusive=True, group="settings-save")
@@ -331,13 +379,13 @@ class SettingsView(Vertical):
         saved = await asyncio.to_thread(service.save)
         self.last_persist = saved
         if saved:
-            self._report("saved", severity="info")
+            self._report(_("saved"), severity="info")
         else:
             # The live value is applied and the old file is intact: `save()` never truncates (§6).
             self._report(
-                "saved nowhere — the file was not written; live values still apply until restart",
+                _("saved nowhere — the file was not written; live values still apply until restart"),
                 severity="error",
-                title="Settings",
+                title=_("Settings"),
             )
         self._paint()
 
@@ -374,7 +422,7 @@ class SettingsView(Vertical):
 
     # -- reporting ------------------------------------------------------------------------
 
-    def _report(self, message: str, *, severity: str = "info", title: str = "Settings") -> None:
+    def _report(self, message: str, *, severity: str = "info", title: str = _("Settings")) -> None:
         notify = getattr(self._desktop, "notify", None)
         if notify is not None:
             notify.push(title, message, severity, source="settings")

@@ -1,0 +1,6 @@
+NOTE: This is only a simulation!
+      apt-get needs root privileges for real execution.
+      Keep also in mind that locking is deactivated,
+      so don't depend on the relevance to the real current situation!
+Inst at-spi2-common [2.56.2-1+deb13u2] (2.62.0-2~bpo13+1 Debian Backports:stable-backports [all])
+Conf at-spi2-common (2.62.0-2~bpo13+1 Debian Backports:stable-backports [all])

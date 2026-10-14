@@ -38,6 +38,7 @@ from nhsd import __version__
 from nhsd.services.launcher import Launch
 from nhsd.settings import Config
 from nhsd.util import paths
+from nhsd.util.i18n import _
 from nhsd.util.text import fit, strip_control
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -127,35 +128,35 @@ def capability_rows(
     # else Rich's detection — *is* what `--version` prints (`__main__.detected_colour_system`
     # calls the same `detect_capability`), and what the renderer downgrades against.
     if theme is None:
-        tier, tier_note = "unknown", "no theme service mounted"
+        tier, tier_note = "unknown", _("no theme service mounted")
     else:
         tier = theme.capability.value
         override = theme.color_system_override
         if override:
-            tier_note = f"configured override {override} (theme.color_system)"
+            tier_note = _("configured override {value} (theme.color_system)").format(value=override)
         else:
-            tier_note = "detected via Rich; `--version` prints this value"
+            tier_note = _("detected via Rich; `--version` prints this value")
 
     driver_name = type(getattr(app, "_driver", None)).__name__ if app is not None else ""
     headless = "Headless" in driver_name
     if getattr(app, "_sync_available", False):
-        sync = "supported (DEC 2026 answered)"
+        sync = _("supported (DEC 2026 answered)")
     elif headless or app is None:
-        sync = "not negotiated (headless driver)"
+        sync = _("not negotiated (headless driver)")
     else:
-        sync = "not confirmed (no DEC 2026 answer yet)"
+        sync = _("not confirmed (no DEC 2026 answer yet)")
 
     rows: list[CapabilityRow] = [
-        ("colour tier", tier, tier_note),
-        ("mouse (kmous)", mouse_capability(term), "terminfo read of this desktop's TERM"),
-        ("synchronized out", sync, "Textual's DEC 2026 capability reply"),
-        ("TERM", term or "unset", "desktop environment (as seen)"),
-        ("COLORTERM", colorterm or "unset", "desktop environment (as seen)"),
+        (_("colour tier"), tier, tier_note),
+        (_("mouse (kmous)"), mouse_capability(term), _("terminfo read of this desktop's TERM")),
+        (_("synchronized out"), sync, _("Textual's DEC 2026 capability reply")),
+        ("TERM", term or "unset", _("desktop environment (as seen)")),
+        ("COLORTERM", colorterm or "unset", _("desktop environment (as seen)")),
     ]
     if config is not None:
         # §14: `terminal.mode` decides which *face* a child terminal gets; its TERM claim is
         # per-tier by `child_terminal` and shown next to any open Terminal window below.
-        rows.append(("terminal mode", config.terminal.mode, "config: which face ctrl+t opens"))
+        rows.append((_("terminal mode"), config.terminal.mode, _("config: which face ctrl+t opens")))
     return rows
 
 
@@ -174,9 +175,11 @@ def child_capability_rows(manager: Optional["WindowManager"]) -> list[Capability
         if callable(reporter):
             try:
                 # Raw data out of the hook; `build_report` applies `safe_markup` on display (§9).
-                rows.append((f"child: {record.title}", str(reporter()), "this window's pty claim"))
+                rows.append(
+                    (_("child: {title}").format(title=record.title), str(reporter()), _("this window's pty claim"))
+                )
             except Exception:  # noqa: BLE001 - a broken audit hook reads as unknown (§6)
-                rows.append((f"child: {record.title}", "unknown", "hook raised"))
+                rows.append((_("child: {title}").format(title=record.title), _("unknown"), _("hook raised")))
     return rows
 
 
@@ -233,28 +236,32 @@ def build_report(
     lines.append(DIM.format(f"deps: {escape(_dependency_versions())} — two declared, nothing else"))
     lines.append("")
 
-    lines.append(HEADING.format("This machine"))
+    lines.append(HEADING.format(_("This machine")))
     if snapshot is None:
-        lines.append(DIM.format("no sample taken yet"))
+        lines.append(DIM.format(_("no sample taken yet")))
     else:
         lines.append(f"  {escape(snapshot.system_name)} on {escape(snapshot.hostname)}")
-        lines.append(f"  {snapshot.cores or '?'} cores, load {escape(_format_load(snapshot))}")
+        lines.append(
+            "  " + _("{cores} cores, load {load}").format(
+                cores=snapshot.cores or "?", load=escape(_format_load(snapshot))
+            )
+        )
         if snapshot.uptime_seconds is not None:
-            lines.append(f"  up {_format_uptime(snapshot.uptime_seconds)}")
+            lines.append("  " + _("up {uptime}").format(uptime=_format_uptime(snapshot.uptime_seconds)))
     lines.append("")
 
-    lines.append(HEADING.format("What nhsd reads and writes (§9)"))
+    lines.append(HEADING.format(_("What nhsd reads and writes (§9)")))
     lines.append(f"  config   {escape(str(config_source or paths.config_file()))}")
     lines.append(f"  system   {escape(_system_config_note())}")
     lines.append(f"  state    {escape(str(paths.user_state_dir()))} (session, P7)")
     lines.append(f"  cache    {escape(str(paths.user_cache_dir()))} (logs, owner-only)")
     lines.append(f"  data     {escape(str(paths.user_data_dir()))} (trash, P4)")
-    lines.append(DIM.format("  it runs as you, never elevated, and owns no login or authentication (§7)"))
+    lines.append(DIM.format(_("  it runs as you, never elevated, and owns no login or authentication (§7)")))
     lines.append("")
 
-    lines.append(HEADING.format("Watched directories (§9)"))
+    lines.append(HEADING.format(_("Watched directories (§9)")))
     if not watched:
-        lines.append(DIM.format("  none right now — no open Files window is watching a directory"))
+        lines.append(DIM.format(_("  none right now — no open Files window is watching a directory")))
     for path, where in watched:
         # §9 sanitised at display: a filename *is* untrusted input, and unlike argv there is no
         # service-side strip for it (`FilesView.watched_directories` reports raw paths), so the
@@ -262,14 +269,16 @@ def build_report(
         lines.append(f"  {fit(safe_markup(path), 38):<38} {DIM.format(safe_markup(where))}")
     lines.append(
         DIM.format(
-            "  one `DirectoryWatch` per Files window, the directory in view only (§8); "
-            "this row reads the watcher's own state"
+            _(
+                "  one `DirectoryWatch` per Files window, the directory in view only (§8); "
+                "this row reads the watcher's own state"
+            )
         )
     )
     lines.append("")
 
     if capabilities:
-        lines.append(HEADING.format("Terminal capabilities (§7 — in-app, not a new flag)"))
+        lines.append(HEADING.format(_("Terminal capabilities (§7 — in-app, not a new flag)")))
         for label, value, note in capabilities:
             # Same rule as the watched rows above: labels/values reach the screen as data, and
             # a duck hook (P16's future bodies included) is an untrusted producer (§9).
@@ -279,33 +288,40 @@ def build_report(
             )
         lines.append(
             DIM.format(
-                "  the colour tier is the value `nhsd --version` prints and the theme downgrade "
-                "applies — one detection (§7)"
+                _(
+                    "  the colour tier is the value `nhsd --version` prints and the theme downgrade "
+                    "applies — one detection (§7)"
+                )
             )
         )
         lines.append("")
 
-    lines.append(HEADING.format("Keys"))
+    lines.append(HEADING.format(_("Keys")))
     lines.append(
         DIM.format(
-            "  ? for the full list · ctrl+r runs a command · ctrl+w closes a window · "
-            "ctrl+b opens the notification tray"
+            _(
+                "  ? for the full list · ctrl+r runs a command · ctrl+w closes a window · "
+                "ctrl+b opens the notification tray"
+            )
         )
     )
     lines.append("")
 
-    lines.append(HEADING.format("Children this desktop started"))
+    lines.append(HEADING.format(_("Children this desktop started")))
     if not children:
-        lines.append(DIM.format("  none right now"))
+        lines.append(DIM.format(_("  none right now")))
     for launch in children:
         state = escape(launch.state.value)
         pid = launch.pid if launch.pid is not None else "-"
         lines.append(f"  {pid:>7}  {state:<8} {escape(launch.command)}")
-    lines.append(DIM.format("  argv is stored as given; no shell is involved (§9)"))
+    lines.append(DIM.format(_("  argv is stored as given; no shell is involved (§9)"))
+    )
     lines.append(
         DIM.format(
-            "  this is the desktop's own read-out of what it touches and detects — not an OS "
-            "security boundary; everything here runs with your full rights (§9)"
+            _(
+                "  this is the desktop's own read-out of what it touches and detects — not an OS "
+                "security boundary; everything here runs with your full rights (§9)"
+            )
         )
     )
     return "\n".join(lines)
@@ -342,7 +358,7 @@ class AboutView(Static):
     and the system tick already repaints it anyway.
     """
 
-    window_title = "About nhsd"
+    window_title = _("About nhsd")
 
     DEFAULT_CSS = """
     AboutView {

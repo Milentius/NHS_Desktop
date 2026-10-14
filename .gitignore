@@ -15,6 +15,16 @@ htmlcov/
 build/
 dist/
 
+# P22: debhelper staging + the vendored-wheel build cache (the wheels are a
+# re-fetchable prerequisite pinned by debian/vendor-requirements.txt — binary
+# blobs never enter history, same rule as .venv; see architecture/22)
+debian/nhsd/
+debian/.debhelper/
+debian/files
+debian/*.substvars
+debian/debhelper-build-stamp
+debian/vendor/
+
 # Local scratch
 *.swp
 .DS_Store

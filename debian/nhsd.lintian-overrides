@@ -1,0 +1,24 @@
+# P22 lintian triage — findings that are the *recorded design decision*, not defects.
+# Full rationale: architecture/22-debian-packaging-system-config.md (delivered note).
+# The phase's rule is "triage, do not glorify"; these are the only overrides, and
+# everything lintian flagged that *could* be fixed for real was (man pages added).
+
+# dir-or-file-in-opt: the /opt tree IS the point. Debian trixie's python3-textual is
+# 2.1.2 and the desktop crash-boots against it (measured 2026-10-13), so the package
+# carries the pinned, verified closure (§14's textual==8.2.8 / rich==15.0.0) as a
+# self-contained vendor application prefix — exactly what the FHS reserves /opt for.
+# dist-packages installation would put PyPI-pinned code where Debian policy says it
+# does not belong, and a python3-textual Depends would ship a known-crashing desktop.
+dir-or-file-in-opt
+
+# package-installs-python-pycache-dir: deliberate build-time byte-compilation of the
+# vendored prefix (cpython-313 bytecode; the python3 (>=3.13~) (<<3.14~) pin guarantees
+# it loads). First-boot compile cost matters on this SBC; dh_python3 must not touch
+# /opt, which is why those dirs exist here and nowhere else in a Debian package would.
+package-installs-python-pycache-dir
+
+# markdown-it ships a shebang'ed CLI module inside the wheel; the bits/interpreter are
+# upstream's, vendored verbatim — not ours to re-mode. (lintian globs the description,
+# which is wrapped in [...]; the trailing star closes it.)
+script-not-executable *markdown_it/cli/parse.py*
+unusual-interpreter *markdown_it/cli/parse.py*

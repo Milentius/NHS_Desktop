@@ -1,0 +1,4 @@
+# The developer note travels with the package (dh_installchangelogs already ships
+# CHANGELOG.md as changelog.gz); README.md carries the config-layering table the
+# man pages point at.
+README.md

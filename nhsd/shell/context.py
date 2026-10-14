@@ -23,6 +23,7 @@ from nhsd.services.notify import NotifyService, Severity
 from nhsd.services.system import SystemService
 from nhsd.services.theme import ThemeService
 from nhsd.settings import Config
+from nhsd.util.i18n import _
 from nhsd.wm.manager import WindowManager
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, keeps this module light to import
@@ -107,8 +108,13 @@ class DesktopContext:
         """
         app_spec = registry.spec(spec_id)
         if app_spec is None:
+            # `spec_id` is a registry id (data, deliberately shown so a stale config key names
+            # itself); only the surrounding sentence is a marked UI string.
             self.notify.push(
-                "Unknown app", f"{spec_id} is not installed", "warning", source="shell"
+                _("Unknown app"),
+                _("{app_id} is not installed").format(app_id=spec_id),
+                "warning",
+                source="shell",
             )
             return None
         workspace = kwargs.pop("workspace", None)
@@ -126,7 +132,7 @@ class DesktopContext:
             requester(str(path))
             return
         title = record.title if record is not None else spec_id
-        self.notify.push("Open with", f"{title} cannot open files", "warning", source="shell")
+        self.notify.push(_("Open with"), _("{title} cannot open files").format(title=title), "warning", source="shell")
 
     async def open_with(self, spec_id: str, path: Any) -> Optional["Window"]:
         """§11 P14: the named door the file manager knocks on — `open_app(id, path=…)`.

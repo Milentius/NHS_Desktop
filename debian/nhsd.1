@@ -1,0 +1,67 @@
+.\" nhsd(1) — the desktop door (P22 Debian packaging)
+.TH NHSD 1 "2026-10-13" "nhsd 0.0.0" "User Commands"
+.SH NAME
+nhsd \- terminal-native desktop environment for a small Linux SBC
+.SH SYNOPSIS
+.B nhsd
+.RI [ --help | --version | --debug | "--config " PATH ]
+.SH DESCRIPTION
+Starts the NHS Desktop inside the SSH session you are already logged into:
+a floating window manager with workspaces, an embedded terminal, a file
+manager, editor, path search, settings, themes, a Debian package viewer and
+a notification tray, all rendered by Textual to the text terminal.
+.IR q " and "
+.B ctrl+q
+quit; the desktop starts straight away — it does not own login.
+.PP
+This package runs the desktop from the self-contained interpreter prefix
+under
+.IR /opt/nhsd ,
+whose vendored Textual/Rich are the exact versions the project was verified
+against; the system Python packages are never imported.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage and exit.
+.TP
+.BR \-\-version
+Print nhsd, Textual and Rich versions and the detected colour tier, and exit
+without starting the UI.
+.TP
+.BR \-\-debug
+Verbose file logging under the cache directory plus a debug marker in the
+shell. It never opens a network port.
+.TP
+.BI \-\-config\  PATH
+Use
+.I PATH
+instead of the layered configuration. The file is the whole config: the
+user file is replaced, not merged, and system drop-ins are skipped.
+.SH CONFIGURATION
+Layered, later wins:
+.TP
+1.
+built-in defaults (in the program),
+.TP
+2.
+site drop-in
+.IR /etc/xdg/nhsd/config.json
+(root-owned conffile; also anything else in
+.I $XDG_CONFIG_DIRS/nhsd/config.json
+in order),
+.TP
+3.
+user file
+.IR ~/.config/nhsd/config.json
+(only overrides are written; mode 0600),
+.TP
+4.
+.BI \-\-config " PATH"
+(replaces layers 2 and 3 outright).
+.SH EXIT STATUS
+0 on a clean exit; the terminal is always restored on that path.
+.SH SEE ALSO
+.BR nhsd-tmux (1),
+.IR /usr/share/doc/nhsd/README.md ,
+the project architecture notes on
+.IR /etc/xdg/nhsd .

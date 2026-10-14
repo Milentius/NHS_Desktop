@@ -19,6 +19,13 @@ Textual fixes these paths by hand, the upgrade quietly becomes a no-op rather th
 Both caches must provably equal the originals: `tests/test_editor.py` re-checks `height` and
 `get_size` against Textual's own formulas after a scripted edit sequence, so the adapter cannot drift
 into lying about the document.
+
+§11 P18 adds the *search* layer on top of the same store, and it is deliberately a set of pure
+functions over a list of lines rather than methods: they read the document's line list (the storage
+the caches above are built from) through `Document.lines`/`get_line`, never through the whole-document
+`text` join (the O(document) rescan §0 P6's hot-path lesson forbids on the loop), and they never
+touch the disk. `EditorView` drives them — a `find` in a worker over a snapshot, a `replace-all` in
+bounded `replace_range` hops — so the two caches stay exactly consistent while searching and replacing.
 """
 
 from __future__ import annotations
@@ -59,7 +66,7 @@ class _CachedSizeDocument(Document):
 
     The same maintenance gives `nhsd_total_length()` for free (the multiset's width×count sum): an
     O(1) exact character count, which §11 P7's session-save cap needs to ask "is this buffer
-    carryable?" without ever concatenating the very document the cap exists to skip.
+    carryable?" without ever concatenating the whole document the cap exists to skip.
     """
 
     def nhsd_total_length(self) -> int | None:
@@ -125,4 +132,104 @@ class EditorTextArea(TextArea):
             self.wrapped_document.__class__ = _CachedHeightWrapped
 
 
-__all__ = ["EditorTextArea"]
+# -- §11 P18: literal search, as pure functions over the line store -----------------------
+#
+# These take a *sequence of lines* — `EditorView` passes the adapter's `document.lines`, or a frozen
+# copy of it for the worker — so the search layer has exactly one source of truth with the caches
+# above. They never concatenate the document (no `text`/`get_text` join) and never read the disk; a
+# search that did either would fail `test_search_and_replace_use_the_adapter_never_the_whole_document_join`.
+#
+# Matching is *literal* and *case-sensitive*: §11 P18 ships no regex (see the delivered note — a
+# user-supplied pattern is unbounded backtracking on one core, which no worker hop can time-box),
+# and the query/replacement are treated as data end to end (§9), never as markup or an expression.
+# Coordinates are Textual's own: `Location` is a 0-based `(row, column)`; the *user* sees 1-based
+# line/column and `EditorView` converts at its edge, so nothing below has to remember which is which.
+
+
+def find_forward(lines, query: str, row: int, column: int) -> "tuple[int, int] | None":
+    """The next literal occurrence of `query` at or after `(row, column)`, wrapping to the top.
+
+    Returns the `(row, column)` where the match starts, or `None` when the document holds no
+    occurrence at all. Scanning is per-line (`str.find`), so a match never spans a line boundary —
+    which is right for a single-line query, and the reason no offset arithmetic is needed. The two
+    passes are complementary: the first runs from the cursor to the end of the document, the second
+    (the wrap) runs from the top up to but *excluding* the cursor row, so a match can never be found
+    twice and the scan is O(document) worst case, O(distance-to-next) typically.
+    """
+    if not query:
+        return None
+    length = len(lines)
+    for index in range(row, length):  # from the cursor to the end …
+        line = lines[index]
+        found = line.find(query, column if index == row else 0)
+        if found != -1:
+            return (index, found)
+    for index in range(0, row):       # … then wrapped: whole rows above the cursor …
+        found = lines[index].find(query)
+        if found != -1:
+            return (index, found)
+    # … and the cursor's own row up to (not including) the cursor, so a match ending before the
+    # cursor is still found on wrap while one starting at/after it is left to the first pass.
+    found = lines[row].find(query, 0, column)
+    return (row, found) if found != -1 else None
+
+
+def find_backward(lines, query: str, row: int, column: int) -> "tuple[int, int] | None":
+    """The previous literal occurrence of `query` starting before `(row, column)`, wrapping.
+
+    `column` is the *left edge* of the current cursor/selection, so a match counts only when it
+    *starts* before that edge — stepping back never re-lands on the match already selected. The
+    first pass runs up from the cursor to the top; the wrap then takes the last occurrence in the
+    rows below the cursor, and finally the cursor row's own matches at or after the edge, so the
+    two passes together cover every position exactly once and never return the current match.
+    """
+    if not query:
+        return None
+    length = len(lines)
+    for index in range(row, -1, -1):  # from the cursor up to the top …
+        line = lines[index]
+        found = line.rfind(query)
+        while found != -1 and (index == row and found >= column):
+            found = line.rfind(query, 0, found)  # skip matches at/after the left edge
+        if found != -1:
+            return (index, found)
+    for index in range(length - 1, row, -1):  # … then wrapped, below the cursor (last match) …
+        found = lines[index].rfind(query)
+        if found != -1:
+            return (index, found)
+    found = lines[row].rfind(query, column)   # … and the cursor row at/after the edge wraps in
+    return (row, found) if found != -1 else None
+
+
+def plan_replacements(lines, query: str, repl: str, window: int) -> "list[tuple[int, int, str, int]]":
+    """Group the literal occurrences into bounded window rewrites for a replace-all.
+
+    Returns `(first_row, last_row, new_text, occurrences)` for each *window* of `window` lines that
+    holds at least one occurrence; windows are whole and non-overlapping, so a single
+    `Document.replace_range` per window is exact and `str.replace`'s left-to-right non-overlapping
+    rule handles adjacent and same-line repeats without a second pass. Lines never split or merge
+    (the query cannot contain a newline), so row numbering is stable and no earlier window shifts
+    a later one — the sequence is resumable if the caller stops between windows. Empty `query`, or
+    `repl == query`, yields no windows: a replacement that changes nothing must not touch the
+    buffer. Off the caller's thread, so the loop is free while this runs.
+    """
+    if not query or repl == query:
+        return []
+    length = len(lines)
+    plan: list[tuple[int, int, str, int]] = []
+    for start in range(0, length, window):
+        stop = min(start + window, length)
+        block = lines[start:stop]
+        joined = "\n".join(block)
+        hits = joined.count(query)
+        if hits:
+            plan.append((start, stop - 1, joined.replace(query, repl), hits))
+    return plan
+
+
+__all__ = [
+    "EditorTextArea",
+    "find_backward",
+    "find_forward",
+    "plan_replacements",
+]

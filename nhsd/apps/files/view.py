@@ -50,13 +50,14 @@ from nhsd.services.files import (
 from nhsd.services.notify import Severity
 from nhsd.util import paths
 from nhsd.util import osc52
+from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit, human_bytes
 from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
 
-STATUS_PENDING = "[dim]listing…[/dim]"
+STATUS_PENDING = "[dim]" + _("listing…") + "[/dim]"
 # Short on purpose: the status line is one row of a 48-column window, and a progress message that gets
 # clipped off the right-hand end is a progress message nobody sees. Counts only, no percentages invented.
-STATUS_SCANNING = "[dim]listing {seen} · kept {kept}…[/dim]"
+STATUS_SCANNING = "[dim]" + _("listing {seen} · kept {kept}…") + "[/dim]"
 #: Repaint the progress line at most this often. Measured on a real pty: with a 100k directory the walk
 #: is thousands of hops, and a status write on every one is a repaint storm — the *painting*, not the
 #: filesystem, was what made the walk slow (§8: never repaint on a tick that produced no change worth
@@ -75,10 +76,14 @@ SORT_CYCLE: tuple[tuple[str, bool], ...] = (
 )
 
 KEY_HINT = (
-    "[dim]enter open(editor) · O open with · backspace up · s sort(n s m t ↑↓) · r refresh · "
-    "f filter · esc clear · t hidden · p peek · y copy · Y duplicate · v move · d trash · "
-    "n new folder · "
-    "m rename · h tree · c copy path · C copy name · , . page[/dim]"
+    "[dim]"
+    + _(
+        "enter open(editor) · O open with · backspace up · s sort(n s m t ↑↓) · r refresh · "
+        "f filter · esc clear · t hidden · p peek · y copy · Y duplicate · v move · d trash · "
+        "n new folder · "
+        "m rename · h tree · c copy path · C copy name · , . page"
+    )
+    + "[/dim]"
 )
 
 
@@ -98,23 +103,36 @@ def summarize(listing: DirectoryListing, service: FileService) -> str:
         return f"[yellow]{path}[/yellow]  [red]{escape(listing.error)}[/red]"
     directories, others = listing.counts
     shown = len(listing.entries)
-    tail = f"  [dim]showing {shown} of {listing.seen} (capped)[/dim]" if listing.truncated else ""
+    tail = (
+        "  [dim]" + _("showing {shown} of {seen} (capped)").format(shown=shown, seen=listing.seen) + "[/dim]"
+        if listing.truncated
+        else ""
+    )
     if shown == 0:
-        return f"[b]{path}[/b]  [dim]empty[/dim]{tail}"
-    return f"[b]{path}[/b]  {directories} dir, {others} file{tail}"
+        return f"[b]{path}[/b]  [dim]{_('empty')}[/dim]{tail}"
+    return (
+        f"[b]{path}[/b]  "
+        + _("{dirs} dir, {files} file").format(dirs=directories, files=others)
+        + tail
+    )
 
 
 def sort_line(key: str, reverse: bool) -> str:
     """How the current sort is announced, so `s` is never a mystery."""
-    return f"[dim]sort {key}{'↓' if reverse else '↑'}[/dim]"
+    # `{key}` is the sort field's own identifier (`name`/`size`/…): shown as-is, never translated.
+    return f"[dim]{_('sort')} {key}{'↓' if reverse else '↑'}[/dim]"
 
 
 def page_line(total: int, page_rows: int, page: int) -> str:
     """The paging state. `total` is the number of entries the current filter left."""
     pages = max(1, (total + page_rows - 1) // page_rows)
     if pages == 1:
-        return f"[dim]{total} shown[/dim]"
-    return f"[dim]page {page + 1}/{pages} · {page_rows}/page[/dim]"
+        return "[dim]" + _("{total} shown").format(total=total) + "[/dim]"
+    return (
+        "[dim]"
+        + _("page {page}/{pages} · {rows}/page").format(page=page + 1, pages=pages, rows=page_rows)
+        + "[/dim]"
+    )
 
 
 def scan_line(batch: ScanBatch) -> str:
@@ -186,12 +204,12 @@ def compact_status(
     pages = max(1, (shown_total + page_rows - 1) // page_rows)
     kept = len(listing.entries)
     if kept == 0:
-        counts = "[dim]empty[/dim]"
+        counts = "[dim]" + _("empty") + "[/dim]"
     elif listing.truncated:
-        counts = f"[dim]{kept:,}/{listing.seen:,} capped[/dim]"
+        counts = "[dim]" + _("{kept}/{seen} capped").format(kept=f"{kept:,}", seen=f"{listing.seen:,}") + "[/dim]"
     else:
         directories, others = listing.counts
-        counts = f"{directories} dir, {others} file"
+        counts = _("{dirs} dir, {files} file").format(dirs=directories, files=others)
     arrow = "↓" if sort_reverse else "↑"
     # Field, direction and page in one segment: either all of it is readable or none of it is, rather
     # than a page number that cannot say which field it is paginating.
@@ -201,7 +219,7 @@ def compact_status(
         # A filter makes "0 dir, 2 file" an outright lie — that is the whole directory, not what is on
         # screen. The match count replaces the type counts rather than competing with them for columns,
         # because at 48 columns an extra segment is a segment somebody does not see.
-        counts = f"[dim]{shown_total} of {len(listing.entries)} match[/dim]"
+        counts = "[dim]" + _("{shown} of {total} match").format(shown=shown_total, total=len(listing.entries)) + "[/dim]"
     segments = [f"[b]{path}[/b]", counts, marker]
     return fit_segments(segments, width)
 
@@ -218,7 +236,7 @@ def scanning_status(service: FileService, path: str, batch: ScanBatch, width: in
 
 
 class FilesView(Vertical):
-    window_title = "Files"
+    window_title = _("Files")
 
     DEFAULT_CSS = """
     FilesView {
@@ -292,40 +310,40 @@ class FilesView(Vertical):
     # produces silent no-input tests). `pagedown`/`pageup` stay with the DataTable, which scrolls the
     # loaded page; these two move between pages.
     BINDINGS = [
-        Binding("enter", "open_entry", "Open"),
-        Binding("backspace", "go_up", "Up"),
-        Binding("s", "cycle_sort", "Sort"),
-        Binding("r", "refresh", "Refresh"),
-        Binding("f", "show_filter", "Filter"),
-        Binding("escape", "clear_filter", "Clear"),
-        Binding("t", "toggle_hidden", "Hidden"),
-        Binding("p", "toggle_preview", "Peek"),
-        Binding("d", "trash_entry", "Trash"),
-        Binding("n", "new_folder", "New folder"),
-        Binding("m", "rename_entry", "Rename"),
+        Binding("enter", "open_entry", _("Open")),
+        Binding("backspace", "go_up", _("Up")),
+        Binding("s", "cycle_sort", _("Sort")),
+        Binding("r", "refresh", _("Refresh")),
+        Binding("f", "show_filter", _("Filter")),
+        Binding("escape", "clear_filter", _("Clear")),
+        Binding("t", "toggle_hidden", _("Hidden")),
+        Binding("p", "toggle_preview", _("Peek")),
+        Binding("d", "trash_entry", _("Trash")),
+        Binding("n", "new_folder", _("New folder")),
+        Binding("m", "rename_entry", _("Rename")),
         # §11 P14: the mutation surface P4 deferred. `y` copies (file or tree, bounded worker),
         # `v` moves (one `os.rename`; cross-device refused), `O` opens the row with a registered
         # app — the default `enter` goes to the editor without asking. Letters the table
         # consumes none of, same reachability rule as the rest of this keyboard (§7).
-        Binding("y", "copy_entry", "Copy"),
+        Binding("y", "copy_entry", _("Copy")),
         # `Y` is the copy with no prompt at all: the same directory, a fresh `(copy)` name.
         # Nothing can collide by construction, so nothing needs confirming — the one mutation
         # that is always safe to reach for.
-        Binding("Y", "duplicate_entry", "Duplicate in place"),
-        Binding("v", "move_entry", "Move"),
-        Binding("O", "open_with", "Open with"),
-        Binding("h", "toggle_tree", "Tree"),
+        Binding("Y", "duplicate_entry", _("Duplicate in place")),
+        Binding("v", "move_entry", _("Move")),
+        Binding("O", "open_with", _("Open with")),
+        Binding("h", "toggle_tree", _("Tree")),
         # §11 P9: copy is what P4 left incomplete. `c` takes the cursor row's path, `C` its name —
         # plain printable chords because the table consumes no letters (the same reachability the
         # whole Files key set relies on). Measured in 8.2.8: a classic terminal sends Shift+C as the
         # byte 'C', which the parser names `"C"` — *not* `"upper_c"` (that name only arrives from
         # kitty-protocol clients) — so the binding is the capital letter itself (§0 P6's wire rule:
         # ask what byte the terminal sends, then what name the parser gives it).
-        Binding("c", "copy_path", "Copy path"),
-        Binding("C", "copy_name", "Copy name"),
-        Binding("comma", "page_prev", "Prev page"),
-        Binding("full_stop", "page_next", "Next page"),
-        Binding("question_mark", "toggle_keys", "Keys"),
+        Binding("c", "copy_path", _("Copy path")),
+        Binding("C", "copy_name", _("Copy name")),
+        Binding("comma", "page_prev", _("Prev page")),
+        Binding("full_stop", "page_next", _("Next page")),
+        Binding("question_mark", "toggle_keys", _("Keys")),
     ]
 
     def __init__(
@@ -387,7 +405,7 @@ class FilesView(Vertical):
         # Indeterminate on purpose (§0 P4 addendum): the total is unknown until the walk ends, and a bar
         # that invents a percentage for a directory it has not finished reading would be a lie.
         progress = ProgressBar(total=None, show_percentage=False, show_eta=False, id="files-progress")
-        filter_input = Input(placeholder="filter — type a name; escape clears it", id="files-filter")
+        filter_input = Input(placeholder=_("filter — type a name; escape clears it"), id="files-filter")
         body = Horizontal(
             PathTree(self._service, self._path, id="files-tree"),
             # 8.2.8's DataTable takes `zebra_stripes` but no zebra style kwarg, and str cells are
@@ -613,7 +631,7 @@ class FilesView(Vertical):
         self._paint_status(self._status_with_progress(batch))
 
     def _row(self, entry: FileEntry) -> list:
-        note = "  [red](unreadable)[/red]" if entry.error else ""
+        note = "  [red]" + _("(unreadable)") + "[/red]" if entry.error else ""
         name = entry.display if not entry.link_broken else f"{entry.display} ->"
         row = list(format_row(name, entry.kind, entry.size, entry.modified))
         # format_row escaped the name, so the markup note is appended after that step.
@@ -686,7 +704,7 @@ class FilesView(Vertical):
         if self.peek.error:
             detail.update(f"{header}\n[red]{escape(self.peek.error)}[/red]")
             return
-        note = "[dim](truncated)[/dim]\n" if self.peek.truncated else ""
+        note = "[dim]" + _("(truncated)") + "[/dim]\n" if self.peek.truncated else ""
         detail.update(f"{header}\n{note}{escape(self.peek.text)}")
 
     # -- navigation -----------------------------------------------------------------------
@@ -763,7 +781,7 @@ class FilesView(Vertical):
         """
         entry = self.current()
         if entry is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         target = self._path / entry.name
         if entry.kind is EntryKind.DIRECTORY:
@@ -772,7 +790,10 @@ class FilesView(Vertical):
         if entry.kind is EntryKind.LINK:
             resolved = paths.resolve(target)
             if resolved is None:
-                self._report(f"{entry.display} is a link that cannot be resolved", severity="error")
+                self._report(
+                    _("{name} is a link that cannot be resolved").format(name=entry.display),
+                    severity="error",
+                )
                 return
             if is_directory(resolved):
                 self.navigate(resolved)
@@ -791,7 +812,7 @@ class FilesView(Vertical):
             return
         targets = self._desktop.open_path_targets()
         if not targets:
-            self._report("no registered app opens files yet", severity="warning", title="Open")
+            self._report(_("no registered app opens files yet"), severity="warning", title=_("Open"))
             return
         self._open_with(targets[0][0], target)
 
@@ -806,7 +827,7 @@ class FilesView(Vertical):
     def action_go_up(self) -> None:
         parent = self._path.parent
         if parent == self._path:
-            self._report("Already at the top of the filesystem", severity="warning")
+            self._report(_("Already at the top of the filesystem"), severity="warning")
             return
         self.navigate(parent)
 
@@ -834,7 +855,7 @@ class FilesView(Vertical):
             tree.set_root(self._path, include_hidden=self.show_hidden)
         self.reload()
         self._report(
-            "Hidden entries shown" if self.show_hidden else "Hidden entries hidden",
+            _("Hidden entries shown") if self.show_hidden else _("Hidden entries hidden"),
             severity="info",
         )
 
@@ -885,7 +906,7 @@ class FilesView(Vertical):
             return
         entry = self.current()
         if entry is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         self._preview(self._path / entry.name)
 
@@ -909,19 +930,19 @@ class FilesView(Vertical):
         """`c` — the cursor row's full path, as data, onto the user's terminal clipboard."""
         entry = self.current()
         if entry is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         target = self._path / entry.name
-        self._copy_osc52(str(target), f"path {self._service.display_path(target)}")
+        self._copy_osc52(str(target), _("path {value}").format(value=self._service.display_path(target)))
 
     def action_copy_name(self) -> None:
         """`C` — the row's name alone (the same truth the table shows, unsanitised: §9 confines
         *display* to the screen; the clipboard carries what the filesystem holds)."""
         entry = self.current()
         if entry is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
-        self._copy_osc52(entry.name, f"name {entry.display}")
+        self._copy_osc52(entry.name, _("name {value}").format(value=entry.display))
 
     def _copy_osc52(self, text: str, subject: str) -> None:
         """One seam for every copy (§11 P9): the bounded OSC 52 helper writes through the app's
@@ -929,15 +950,16 @@ class FilesView(Vertical):
         line below is the row's already-on-screen display form, never raw clipboard text (§9)."""
         outcome = osc52.emit(self.app, text)
         if outcome.status is osc52.Status.COPIED:
-            self._report(f"Copied {subject}", title="Clipboard")
+            self._report(_("Copied {subject}").format(subject=subject), title=_("Clipboard"))
         elif outcome.status is osc52.Status.TOO_LARGE:
             self._report(
-                f"{outcome.payload_bytes:,} bytes is over the clipboard limit of "
-                f"{osc52.MAX_CLIPBOARD_BYTES:,}; nothing was copied",
-                severity="warning", title="Clipboard",
+                _("{size} bytes is over the clipboard limit of {limit}; nothing was copied").format(
+                    size=f"{outcome.payload_bytes:,}", limit=f"{osc52.MAX_CLIPBOARD_BYTES:,}"
+                ),
+                severity="warning", title=_("Clipboard"),
             )
         else:  # EMPTY: a row always has a name, but a view handed a blank says so rather than lying
-            self._report("Nothing to copy", severity="warning", title="Clipboard")
+            self._report(_("Nothing to copy"), severity="warning", title=_("Clipboard"))
 
     # -- changes: trash, rename, mkdir (§9) -----------------------------------------------------
 
@@ -945,24 +967,24 @@ class FilesView(Vertical):
         """`d` — refuse first, confirm second, act third. Never `rmtree`, never a silent delete."""
         entry = self.current()
         if entry is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         target = self._path / entry.name
         verdict = self._service.guard(target)
         if not verdict:
             # §9: the boundary is a correctness requirement, so this is a refusal, not a warning shot.
-            self._report(f"not allowed: {verdict.detail}", severity="error", title="Refused")
+            self._report(_("not allowed: {detail}").format(detail=verdict.detail), severity="error", title=_("Refused"))
             return
         shown = self._service.display_path(target)
         trash = self._service.display_path(self._service.trash_dir)
         self.app.push_screen(
-            ConfirmScreen("Move to trash", f"{shown}  →  {trash}"),
+            ConfirmScreen(_("Move to trash"), f"{shown}  →  {trash}"),
             lambda answer: self._confirm_trash(answer, target),
         )
 
     def _confirm_trash(self, answer: Optional[bool], target: Path) -> None:
         if not answer:
-            self._report("Nothing was deleted", severity="info")
+            self._report(_("Nothing was deleted"), severity="info")
             return
         self.run_worker(self._trash_worker(target), exclusive=True, group="files-change")
 
@@ -973,18 +995,20 @@ class FilesView(Vertical):
             return  # pragma: no cover
         if result.ok:
             self.selected = None
-            self._report(f"{target.name} moved to the trash", severity="info", title="Trashed")
+            self._report(
+                _("{name} moved to the trash").format(name=target.name), severity="info", title=_("Trashed")
+            )
             self.reload()
         else:
-            self._report(result.error or result.reason, severity="error", title="Not deleted")
+            self._report(result.error or result.reason, severity="error", title=_("Not deleted"))
         self._rebase_watch()
 
     def action_new_folder(self) -> None:
         self.app.push_screen(
             PromptScreen(
-                "New folder",
-                f"Inside {self._service.display_path(self._path)}",
-                hint="enter creates · esc cancels",
+                _("New folder"),
+                _("Inside {dir}").format(dir=self._service.display_path(self._path)),
+                hint=_("enter creates · esc cancels"),
             ),
             self._prompt_new_folder,
         )
@@ -1001,14 +1025,14 @@ class FilesView(Vertical):
     def action_rename_entry(self) -> None:
         entry = self.current()
         if entry is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         self.app.push_screen(
             PromptScreen(
-                "Rename",
+                _("Rename"),
                 f"{self._service.display_path(self._path / entry.name)} →",
                 placeholder=entry.name,
-                hint="enter renames · esc cancels",
+                hint=_("enter renames · esc cancels"),
             ),
             lambda text: self._prompt_rename(text, entry),
         )
@@ -1036,14 +1060,14 @@ class FilesView(Vertical):
 
     def _confirm_rename_overwrite(self, source: Path, new_name: str, collision) -> None:
         shown = self._service.display_path(collision.destination)
-        kind = "directory" if collision.is_dir else "file"
+        kind = _("directory") if collision.is_dir else _("file")
         self.app.push_screen(
             ConfirmScreen(
-                f"Replace {escape(new_name)}?",
-                f"{shown} is already a {kind}. Renaming over it replaces that name in one "
-                f"atomic step — the existing {kind}'s contents are gone (a non-empty "
-                f"directory refuses instead). Cancel changes nothing.",
-                hint="y replace · n/esc cancel",
+                _("Replace {name}?").format(name=escape(new_name)),
+                _("{path} is already a {kind}. Renaming over it replaces that name in one "
+                  "atomic step — the existing {kind}'s contents are gone (a non-empty "
+                  "directory refuses instead). Cancel changes nothing.").format(path=shown, kind=kind),
+                hint=_("y replace · n/esc cancel"),
             ),
             lambda answer: self._rename_overwrite_choice(answer, source, new_name, collision),
         )
@@ -1051,8 +1075,8 @@ class FilesView(Vertical):
     def _rename_overwrite_choice(self, answer, source: Path, new_name: str, collision) -> None:
         if not answer:
             self._report(
-                "rename cancelled — the existing name stands untouched",
-                severity="info", title="Not changed",
+                _("rename cancelled — the existing name stands untouched"),
+                severity="info", title=_("Not changed"),
             )
             return
         # One affirmative, one worker: the identity the user was shown is the identity the
@@ -1075,7 +1099,7 @@ class FilesView(Vertical):
         if result.ok:
             self.reload()
         else:
-            self._report(result.error or result.reason, severity="error", title="Not changed")
+            self._report(result.error or result.reason, severity="error", title=_("Not changed"))
         self._rebase_watch()
 
     # -- messages ---------------------------------------------------------------------------
@@ -1134,7 +1158,7 @@ class FilesView(Vertical):
         """
         entry = self.current()
         if entry is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         self._start_job("copy", self._path / entry.name, self._path, unique=True)
 
@@ -1145,19 +1169,20 @@ class FilesView(Vertical):
         so there is no in-place copy hidden behind Enter (that is `Y`, its own key)."""
         entry = self.current()
         if entry is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         if self._job_running():
-            self._report("the file manager is already copying or moving", severity="warning",
-                         title="Busy")
+            self._report(_("the file manager is already copying or moving"), severity="warning",
+                         title=_("Busy"))
             return
-        verb = "Copy" if mode == "copy" else "Move"
         self.app.push_screen(
             PromptScreen(
-                f"{verb} {entry.display}",
-                f"Destination directory for {self._service.display_path(self._path / entry.name)}:",
+                (_("Copy {name}") if mode == "copy" else _("Move {name}")).format(name=entry.display),
+                _("Destination directory for {path}:").format(
+                    path=self._service.display_path(self._path / entry.name)
+                ),
                 placeholder=self._service.display_path(self._path),
-                hint="type a directory · enter starts · esc cancels",
+                hint=_("type a directory · enter starts · esc cancels"),
             ),
             lambda text: self._prompt_job(text, mode, entry),
         )
@@ -1242,14 +1267,22 @@ class FilesView(Vertical):
         if self._active_copy:
             self.set_class(False, "busy")
             self._active_copy = 0
-        verb = "Copy" if (job is not None and job.mode == "copy") else "Move"
+        is_copy = job is not None and job.mode == "copy"
+        # §11 P23 / P21's recorded word-order limit, now closed: the Copy/Move result sentences
+        # are whole msgids per verb, not one template with a translated fragment in a slot —
+        # a translator can reorder the full sentence. The title stays the standalone word
+        # (`_("Copy")`/`_("Move")` are complete labels there, never embedded in grammar).
+        verb = _("Copy") if is_copy else _("Move")
         if failed:
-            self._report(error or "the job failed; nothing was reported complete",
+            self._report(error or _("the job failed; nothing was reported complete"),
                          severity="error", title=verb)
         elif cancelled:
             outcome = result.reason if result is not None and result.reason else ""
             self._report(
-                f"{verb} cancelled{': ' + outcome if outcome else ''}; nothing was completed",
+                (_("Copy cancelled{detail}; nothing was completed")
+                 if is_copy else _("Move cancelled{detail}; nothing was completed")).format(
+                    detail=": " + outcome if outcome else ""
+                ),
                 severity="info", title=verb,
             )
         elif result is not None:
@@ -1260,9 +1293,16 @@ class FilesView(Vertical):
                     self._report(result.error or result.reason, severity="error", title=verb)
             elif result.ok:
                 self.selected = None
-                files = f"{result.files} file" + ("s" if result.files != 1 else "")
-                self._report(f"{verb} done — {files}, {result.bytes:,} bytes",
-                             severity="info", title=verb)
+                # Genuine singular/plural: `ngettext` chooses by the file count, the count itself
+                # stays a data slot (never a lookup key). §11 P21.
+                files = ngettext("{count} file", "{count} files", result.files).format(count=result.files)
+                self._report(
+                    (_("Copy done — {files}, {bytes} bytes")
+                     if is_copy else _("Move done — {files}, {bytes} bytes")).format(
+                        files=files, bytes=f"{result.bytes:,}"
+                    ),
+                    severity="info", title=verb,
+                )
             else:
                 self._report(result.error or result.reason, severity="error", title=verb)
         # The job may have written entries the listing has not seen: one refresh covers it.
@@ -1286,20 +1326,20 @@ class FilesView(Vertical):
             # A move is one rename: it replaces a file outright, and a directory only if the
             # target is empty — say exactly that, not "merge", which is a copy's word.
             consequence = (
-                "its contents are replaced" if not collision.is_dir
-                else "it must be empty to be replaced"
+                _("its contents are replaced") if not collision.is_dir
+                else _("it must be empty to be replaced")
             )
         else:
             consequence = (
-                "the copy will merge into it" if collision.is_dir else "its contents are replaced"
+                _("the copy will merge into it") if collision.is_dir else _("its contents are replaced")
             )
         shown = self._service.display_path(collision.destination)
         self.app.push_screen(
             ConfirmScreen(
-                f"Overwrite {escape(name)}?",
-                f"{shown} already exists — {consequence}. Cancel keeps both trees exactly as "
-                "they are.",
-                hint="y replace · n/esc cancel",
+                _("Overwrite {name}?").format(name=escape(name)),
+                _("{path} already exists — {consequence}. Cancel keeps both trees exactly as "
+                  "they are.").format(path=shown, consequence=consequence),
+                hint=_("y replace · n/esc cancel"),
             ),
             lambda answer: self._confirm_overwrite(answer, job, collision, target),
         )
@@ -1307,9 +1347,9 @@ class FilesView(Vertical):
 
     def _confirm_overwrite(self, answer, job, collision, target) -> None:
         if not answer:
-            verb = "Copy" if job.mode == "copy" else "Move"
+            verb = _("Copy") if job.mode == "copy" else _("Move")
             self._report(
-                "cancelled — the destination already had that name; nothing was written",
+                _("cancelled — the destination already had that name; nothing was written"),
                 severity="info", title=verb,
             )
             return
@@ -1327,7 +1367,9 @@ class FilesView(Vertical):
                 )
                 self.job_reports.append(result)
                 ok, reason = result.ok, result.reason
-                verb = "Move"
+                verb = _("Move")
+                done_msg = _("Move done — replaced after confirmation")
+                refused_msg = _("Move refused")
                 detail = f"{job.destination}"
             else:
                 result = await asyncio.to_thread(
@@ -1335,18 +1377,22 @@ class FilesView(Vertical):
                 )
                 self.job_reports.append(result)
                 ok, reason = result.ok, result.reason
-                verb = "Copy"
+                verb = _("Copy")
+                done_msg = _("Copy done — replaced after confirmation")
+                refused_msg = _("Copy refused")
                 detail = ""
         except Exception as error:  # noqa: BLE001 - report, never crash (§6)
-            ok, reason, verb = False, type(error).__name__, "Copy"
-            detail = ""
+            ok, reason = False, type(error).__name__
+            verb, detail = _("Copy"), ""
+            done_msg = _("Copy done — replaced after confirmation")
+            refused_msg = _("Copy refused")
         if not self._can_paint():
             return
         if ok:
             self.selected = None
-            self._report(f"{verb} done — replaced after confirmation", severity="info", title=verb)
+            self._report(done_msg, severity="info", title=verb)
         else:
-            self._report(reason or f"{verb} refused", severity="error", title=verb)
+            self._report(reason or refused_msg, severity="error", title=verb)
         self.reload()
         self._rebase_watch()
 
@@ -1369,7 +1415,7 @@ class FilesView(Vertical):
         total = job.planned_files or progress.total_files
         pct = f" {progress.files * 100 // total}%" if total else ""
         return (
-            f"[b]{escape(job.mode.capitalize())}[/b]  {escape(shown)}  "
+            f"[b]{escape(_('Copy') if job.mode == 'copy' else _('Move'))}[/b]  {escape(shown)}  "
             f"[dim]{progress.files}/{total} files · {progress.bytes:,} B{pct}[/dim]"
         )
 
@@ -1386,29 +1432,31 @@ class FilesView(Vertical):
         """
         entry = self.current()
         if entry is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         if self._desktop is None:
-            self._report("Open with needs the desktop", severity="warning", title="Open with")
+            self._report(_("Open with needs the desktop"), severity="warning", title=_("Open with"))
             return
         targets = self._desktop.open_path_targets()
         if not targets:
-            self._report("no registered app opens files", severity="warning", title="Open with")
+            self._report(_("no registered app opens files"), severity="warning", title=_("Open with"))
             return
         target = self._path / entry.name
         if entry.kind is EntryKind.LINK:
             resolved = paths.resolve(target)
             if resolved is None:
-                self._report(f"{entry.display} is a link that cannot be resolved",
-                             severity="error")
+                self._report(
+                    _("{name} is a link that cannot be resolved").format(name=entry.display),
+                    severity="error",
+                )
                 return
             target = resolved
         options = tuple((app_id, str(index + 1), title)
                         for index, (app_id, title) in enumerate(targets))
         self.app.push_screen(
             ChoiceScreen(
-                f"Open {entry.display} with",
-                "Opens in a desktop application window — never a shell command (§9).",
+                _("Open {name} with").format(name=entry.display),
+                _("Opens in a desktop application window — never a shell command (§9)."),
                 options,
             ),
             lambda value: self._open_with_choice(value, target),
@@ -1421,7 +1469,7 @@ class FilesView(Vertical):
 
     # -- reporting (§9: the user finds out, and it lands in the notification history) -------------
 
-    def _report(self, message: str, *, severity: str = "info", title: str = "Files") -> None:
+    def _report(self, message: str, *, severity: str = "info", title: str = _("Files")) -> None:
         """Route through the notification service when there is one (§5)."""
         level = Severity.coerce(severity)
         if self._desktop is not None:

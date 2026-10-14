@@ -280,6 +280,52 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(manager.cycle(1), a)
             self.assertIs(manager.cycle(-1), a)
 
+    # -- §11 P23 item G: the walk order is stable against raise-on-focus ------------------
+
+    async def test_backwards_cycle_visits_every_window_once_after_shuffled_focus(self):
+        """`shift+tab` ping-ponged between the last two windows because the cycle walked the
+        z-order that focus itself rewrites. The walk is the stable order-of-opening now; the
+        raise itself (§4's focus policy) is untouched and asserted to still happen."""
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            a = await open_window(app, pilot, "a")
+            b = await open_window(app, pilot, "b")
+            c = await open_window(app, pilot, "c")
+            d = await open_window(app, pilot, "d")
+            manager.focus(b)
+            manager.focus(d)  # shuffled raising: z-order is no longer the opening order
+            seen = []
+            for _ in range(4):
+                target = manager.cycle(-1)
+                self.assertIsNotNone(target)
+                seen.append(target)
+            self.assertEqual({r.id for r in seen}, {a.id, b.id, c.id, d.id},
+                             "a complete backwards cycle visits every window exactly once")
+            self.assertEqual(len({r.id for r in seen}), 4, "no window twice in one lap")
+            # focus still raises — §4's stacking promise is unchanged by the walk fix:
+            self.assertIs(manager.z_order[-1], manager.active)
+
+    async def test_forward_and_backward_are_the_same_walk_in_the_same_order(self):
+        """Forward cycling keeps P1's contract, and backwards is its exact reverse: from any
+        window, `+1` a full lap and `-1` a full lap cover the same set in opposite directions,
+        wraparound included (the taskbar's order-of-opening rule, §4: click targets don't move)."""
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            records = [await open_window(app, pilot, name) for name in "abcd"]
+            for record in reversed(records):
+                manager.focus(record)  # raise everything: z-order ends as d,c,b,a
+            manager.focus(records[0])
+            forward = [manager.cycle(1) for _ in range(4)]
+            self.assertEqual([r.id for r in forward], ["win-2", "win-3", "win-4", "win-1"],
+                             "forward walks the opening order and wraps")
+            backward = [manager.cycle(-1) for _ in range(4)]
+            self.assertEqual([r.id for r in backward], ["win-4", "win-3", "win-2", "win-1"],
+                             "backwards walks the same stable order, in reverse, wraparound kept")
+
     async def test_minimise_hides_without_unmounting(self):
         app = make_app()
         async with app.run_test(size=(100, 30)) as pilot:
@@ -866,6 +912,50 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             self.assertEqual(app.query_one(Taskbar).window_count(), 0)
+
+    async def test_window_buttons_keep_a_two_button_floor_at_every_width(self):
+        """§11 P23 item F: the hint line used to squeeze the button strip out of the row.
+
+        Measured before the fix, five windows open: the `1fr` `#window-buttons` region was
+        **1 cell wide at 80 columns and 11 at 100** — not even the first button (14) could
+        be shown whole, because `#window-buttons` was the only shrinkable child while the
+        tray chip, `⏻ session` and the hint line were all `width: auto`. The fix is a
+        min-width floor of two full buttons; the hint then yields its tail (which the screen
+        edge already clipped at the floor), and extra buttons clip inside the region in
+        opening order. Regions are the layout state — this asserts geometry, not pixels.
+        """
+        from nhsd.shell.taskbar import (
+            BUTTON_WIDTH, SessionButton, TaskbarHints, TrayButton, WindowButtons,
+        )
+
+        for size in ((80, 24), (100, 30)):
+            with self.subTest(size=size):
+                app = make_app()
+                async with app.run_test(size=size) as pilot:
+                    await pilot.pause()
+                    for index in range(5):
+                        await open_window(app, pilot, f"window {index} long")
+                    await pilot.pause()
+                    taskbar = app.query_one(Taskbar)
+                    area = taskbar.query_one(WindowButtons)
+                    self.assertGreaterEqual(
+                        area.region.width, 2 * BUTTON_WIDTH,
+                        "two whole buttons must fit the strip whatever the hint needs",
+                    )
+                    buttons = list(taskbar.query(WindowButton))
+                    self.assertEqual(len(buttons), 5)
+                    for button in buttons[:2]:
+                        self.assertLessEqual(
+                            button.region.x + button.region.width,
+                            area.region.x + area.region.width,
+                            "the first buttons are inside the clipped region, not under the chips",
+                        )
+                    strip_right = taskbar.region.x + taskbar.region.width
+                    for chip in (taskbar.query_one(TrayButton), taskbar.query_one(SessionButton)):
+                        self.assertLessEqual(chip.region.x + chip.region.width, strip_right,
+                                             "the tray and session chips keep their reach")
+                    # The hint text itself is unchanged by the layout fix (P20's contract).
+                    self.assertIn("ctrl+p", taskbar.query_one(TaskbarHints).build_text())
 
     async def test_one_button_per_window(self):
         app = make_app()

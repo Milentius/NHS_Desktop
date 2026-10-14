@@ -42,11 +42,22 @@ MAX_SESSION_BYTES = 256 * 1024
 #: partially restored (forward use over forward compatibility: an older nhsd must not brick a
 #: desktop the user already set up), an unversioned or differently-shaped file is treated as
 #: unknown and skipped.
-SCHEMA_VERSION = 1
+#:
+#: §11 P20 raises 1 → 2 for one added field: `layouts`, the per-workspace arrangement. The change is
+#: additive and every reader of it is optional — a version-1 file (or a version-0 one with no
+#: `version` key at all) still loads, still restores every window, and warns about nothing — so this
+#: bump says what the writer produces rather than gating what a reader accepts.
+SCHEMA_VERSION = 2
 
 #: Per-window fields the loader accepts and coerces; everything else in an entry is dropped.
 _GEOMETRY_KEYS = ("x", "y", "cols", "rows")
 _STATES = ("normal", "minimised", "maximised")
+
+#: §11 P20: the two layout modes, spelled as the file and `shell.layout` spell them. Declared here
+#: rather than imported from `wm.geometry` for the same reason `_STATES` above is: the file is
+#: untrusted input and the loader validates it against *this* module's own vocabulary (§0 P7).
+LAYOUT_MODES: tuple[str, ...] = ("floating", "tiled")
+FLOATING = "floating"
 
 
 @dataclass
@@ -72,11 +83,27 @@ class SessionWindow:
 
 
 @dataclass
+class SessionLayout:
+    """One workspace's arrangement (§11 P20): the mode, and the grid shape if it was pinned.
+
+    `columns` is None for "the automatic shape" — the file records a deviation, never a default, the
+    same way `settings.overrides_of` keeps a config file to the keys the user actually changed.
+    """
+
+    workspace: int = 0
+    mode: str = FLOATING
+    columns: Optional[int] = None
+
+
+@dataclass
 class LoadedSession:
     """Result of a load: never raises, always usable — the same contract as `LoadedConfig`."""
 
     workspace: int = 0
     windows: list[SessionWindow] = field(default_factory=list)
+    # §11 P20: the workspaces whose arrangement differs from the default. Absent (every session
+    # written before this phase) is not a warning: it means all floating, which is what they were.
+    layouts: list[SessionLayout] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -121,6 +148,60 @@ def _window_entry(raw: object, warnings: list[str]) -> Optional[SessionWindow]:
         active=bool(raw.get("active")),
         app_state=app_state,
     )
+
+
+def _layout_entry(raw: object, warnings: list[str]) -> Optional[SessionLayout]:
+    """Validate one `layouts` element (§11 P20). Bad element → warning, and it is skipped alone.
+
+    An unknown *mode* is not a reason to drop the entry: it degrades to `floating` with a warning,
+    exactly the way an unknown window `state` does above, because "workspaces start floating" is what
+    every session before this phase meant. A workspace index that is not a usable number *is* a
+    reason: there is no workspace to apply the answer to.
+    """
+    if not isinstance(raw, dict):
+        warnings.append(f"session layout {raw!r} is not an object; skipped")
+        return None
+    workspace = raw.get("workspace")
+    if isinstance(workspace, bool) or not isinstance(workspace, int) or not 0 <= workspace < 256:
+        warnings.append(f"session layout with workspace {workspace!r}; skipped")
+        return None
+    mode = raw.get("mode", FLOATING)
+    if mode not in LAYOUT_MODES:
+        warnings.append(f"session layout for workspace {workspace}: unknown mode {mode!r}; using floating")
+        mode = FLOATING
+    columns = raw.get("columns")
+    if columns is not None:
+        if isinstance(columns, bool) or not isinstance(columns, int) or columns < 1:
+            warnings.append(
+                f"session layout for workspace {workspace}: columns {columns!r} is not a count; "
+                "using the automatic shape"
+            )
+            columns = None
+    return SessionLayout(workspace=workspace, mode=str(mode), columns=columns)
+
+
+def _layouts(raw: object, warnings: list[str]) -> list[SessionLayout]:
+    """The §11 P20 field, absent-by-default: no `layouts` key is not a warning.
+
+    A session written before P20 has no such key, and gate 5 says that file boots warning-free with
+    every workspace floating. A key that is there but is not a list is garbage like any other, so it
+    warns and is ignored — and a list is validated element by element, so one bad entry cannot eat
+    the rest (§0 P7's rule for the window list, applied to the new field).
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        warnings.append("session 'layouts' is not a list; ignored (every workspace starts floating)")
+        return []
+    entries: list[SessionLayout] = []
+    seen: set[int] = set()
+    for element in raw:
+        layout = _layout_entry(element, warnings)
+        if layout is None or layout.workspace in seen:
+            continue
+        seen.add(layout.workspace)
+        entries.append(layout)
+    return entries
 
 
 class SessionService:
@@ -189,11 +270,13 @@ class SessionService:
                     windows.append(window)
         else:
             warnings.append("session file has no windows to restore")
+        layouts = _layouts(raw.get("layouts"), warnings)
         for warning in warnings:
             LOG.warning("session: %s", warning)
         return LoadedSession(
             workspace=max(0, _int_or(raw.get("workspace"), 0)),
             windows=windows,
+            layouts=layouts,
             warnings=warnings,
         )
 

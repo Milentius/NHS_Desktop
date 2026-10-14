@@ -607,6 +607,78 @@ class DragSelectionRegressionTest(unittest.IsolatedAsyncioTestCase):
             # A clean quit afterwards: the desktop is alive and the terminal intact.
             self.assertTrue(view.surface is not None)
 
+    async def _close_while_dragging(self, app, pilot, view, release_after: bool):
+        """Drive the recorded crash sequence through Textual's real mouse pipeline.
+
+        `release_after=False` is the live-drag variant: MouseDown + moves inside the terminal
+        body, the window is closed while the button is still effectively down, then more moves
+        and the release arrive at a screen whose selection start references the dead widget.
+        `release_after=True` is the held-selection variant: a completed selection, then close.
+        """
+        from textual import events
+        manager = app.screen.window_manager
+        record = manager.record_for_app("terminal")
+        region = app.screen.find_widget(view.surface).region
+        ox, oy = region.x, region.y
+
+        def event(cls, sx, sy, dx=0):
+            return cls(None, sx, sy, dx, 0, 1, False, False, False, screen_x=sx, screen_y=sy)
+
+        app.screen.post_message(event(events.MouseDown, ox + 2, oy + 1))
+        await pilot.pause(0.05)
+        for x in range(3, 12):
+            app.screen.post_message(event(events.MouseMove, ox + x, oy + 1, dx=1))
+            await pilot.pause(0.02)
+        if release_after:
+            app.screen.post_message(event(events.MouseUp, ox + 11, oy + 2))
+            await pilot.pause(0.3)
+        manager.close(record)          # the window dies with the selection (or drag) live
+        await pilot.pause(0.4)
+        for x in range(12, 20):        # the events the historical traceback was sitting on
+            app.screen.post_message(event(events.MouseMove, ox + x, oy + 3, dx=1))
+            await pilot.pause(0.02)
+        app.screen.post_message(event(events.MouseUp, ox + 19, oy + 3))
+        await pilot.pause(0.4)
+        return manager
+
+    async def test_closing_the_window_mid_drag_keeps_the_desktop_alive(self):
+        """§11 P23 item D: the recorded close-while-selected crash.
+
+        The historical traceback was `TypeError: unsupported operand type(s) for +: 'Offset'
+        and 'int'` in Textual's `pointer_start_offset`, on a mouse move over the terminal
+        screen after the window closed mid-selection — the symptom of an `int` answering the
+        `Widget.scroll_offset` Offset contract from a selection that still referenced the
+        removed surface (P12's `scrollback_offset` rename). The wire repro of the full
+        sequence passes at both required TERMs; this is the standing headless leg: close
+        while the drag is live, then keep moving — the desktop must survive, focus must
+        remain valid, and the terminal must come back as a fresh clean window.
+        """
+        app = NhsdApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            view, _surface = await self._open_surface(app, pilot)
+            manager = await self._close_while_dragging(app, pilot, view, release_after=False)
+            self.assertIsNotNone(app.screen, "the desktop must survive the sequence")
+            # Focus lands on a live window or nowhere — never on the closed record:
+            active = manager.active
+            self.assertTrue(active is None or active.widget is not None,
+                            f"focus fell on a closed window: {active!r}")
+            # And the terminal comes back cleanly: open one and drive the child through it.
+            fresh = await self._open_surface(app, pilot)
+            self.assertTrue(fresh[0].surface is not None)
+            await pilot.pause(0.3)
+
+    async def test_closing_the_window_with_a_finished_selection_keeps_the_desktop_alive(self):
+        """The held-selection variant: release first, then close, then keep moving."""
+        app = NhsdApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            view, _surface = await self._open_surface(app, pilot)
+            manager = await self._close_while_dragging(app, pilot, view, release_after=True)
+            self.assertIsNotNone(app.screen)
+            active = manager.active
+            self.assertTrue(active is None or active.widget is not None)
+
 
 class ResizePathTest(unittest.IsolatedAsyncioTestCase):
     """Widget geometry → `TIOCSWINSZ` + model resize, and the child sees both."""

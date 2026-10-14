@@ -44,6 +44,93 @@ def modules():
     return sorted(PACKAGE_ROOT.rglob("*.py"))
 
 
+# -- shared detectors (§11 P23 guard-probe audit) ------------------------------------------
+# The planted-violation probes and the live guards must run the SAME predicate, or a probe
+# proves a lookalike instead of the rule. One function per shape; the guard loops over the
+# package, the probe loops over a temp file it just wrote.
+
+#: What `services/*` may import from textual (signal/timer are data plumbing, §2; the UI trio
+#: — widgets, screen, app — is not).
+SERVICE_UI_MODULES = {"textual.widgets", "textual.screen", "textual.app"}
+
+
+def service_widget_import_offences(source: str, name: str) -> list[str]:
+    tree = ast.parse(source, filename=name)
+    offences = []
+    for node in ast.walk(tree):
+        module = getattr(node, "module", "") or ""
+        if module in SERVICE_UI_MODULES:
+            offences.append(f"{name} imports {module} — services must be UI-free")
+    return offences
+
+
+#: §0 P1/P6 + §11 P12: names whose framework meaning a definition would shadow.
+BANNED_SHADOWS = {"_render", "_name", "scroll_offset"}
+
+
+def shadowed_internal_offences(source: str, name: str) -> list[str]:
+    tree = ast.parse(source, filename=name)
+    offences = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in BANNED_SHADOWS:
+            offences.append(f"{name}:{node.lineno} def {node.name}")
+    return offences
+
+
+#: §0 P7: MessagePump's own flags — readable, never assigned from UI code.
+PUMP_FLAGS = {"_closed", "_closing", "_pruning", "_running", "_task"}
+
+
+def pump_flag_assignments(source: str, name: str) -> list[str]:
+    tree = ast.parse(source, filename=name)
+    offences = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Assign, ast.AugAssign)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        for target in targets:
+            if (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "self"
+                and target.attr in PUMP_FLAGS
+            ):
+                offences.append(f"{name}:{node.lineno} self.{target.attr}")
+    return offences
+
+
+def publishes_notifications_changed(source: str) -> bool:
+    """§11 P13's single-producer predicate: the publish call site, textually."""
+    return "notifications_changed.publish" in source
+
+
+def timer_call_offences(tree: "ast.AST", name: str) -> list[str]:
+    """§8/§11 P13: `set_interval`/`set_repeating_timer` calls in a tree, as offences."""
+    offences = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"set_interval", "set_repeating_timer"}
+        ):
+            offences.append(f"{name}:{node.lineno} {node.func.attr}")
+    return offences
+
+
+#: §11 P9: the OSC 52 prefix as it appears in SOURCE TEXT (`"\x1b]52;c;"` built by
+#: util/osc52.py and nowhere else). The scan is textual on purpose — the escape can reach
+#: the wire written either way, so both spellings are checked.
+OSC52_SOURCE_PREFIX = "\\x1b]52"
+OSC52_BYTE_PREFIX = "\x1b]52"
+
+
+def osc52_emitter_offence(source: str, name: str) -> Optional[str]:
+    """The predicate behind the seam guard: a hand-built OSC 52 emitter outside util/."""
+    if OSC52_SOURCE_PREFIX in source or OSC52_BYTE_PREFIX in source:
+        return f"{name} builds an OSC 52 sequence by hand"
+    return None
+
+
 def imported_names(path: Path) -> set[str]:
     """Top-level module names imported (or used via ``from x.y import z``) by a file."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -216,18 +303,37 @@ class DependencyDisciplineTest(unittest.TestCase):
                 self.fail(f"{module} is importable, so the venv is not isolated as §0 claims")
 
 
+    def test_the_dependency_scan_actually_detects(self):
+        """§11 P23 probe: the import scan `imported_names` — the predicate the forbidden-
+        import guard runs per file — flags planted third-party imports on a temp file and
+        stays quiet on stdlib-only source. (The same function the live guard applies to
+        every module under `nhsd/`.)"""
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "sneaky.py"
+            bad.write_text("import psutil\nfrom yaml import safe_load\nimport textual\n",
+                           encoding="utf-8")
+            found = imported_names(bad) & FORBIDDEN_IMPORTS
+            self.assertEqual(found & {"psutil", "yaml"}, {"psutil", "yaml"},
+                             "the scan let a forbidden dependency through")
+            good = Path(tmp) / "clean.py"
+            good.write_text("import os\nfrom pathlib import Path\nimport rich\n",
+                            encoding="utf-8")
+            self.assertEqual(imported_names(good) & FORBIDDEN_IMPORTS, set())
+            # and the undeclared-third-party rule: a name that is neither stdlib, nhsd,
+            # textual, nor rich must be reported by the same predicate the guard uses.
+            weird = Path(tmp) / "weird.py"
+            weird.write_text("import orjson\n", encoding="utf-8")
+            self.assertTrue(imported_names(weird) & {"orjson"})
+            self.assertFalse(_is_stdlib_or_local("orjson"))
+
+
 class LayeringTest(unittest.TestCase):
     def test_services_do_not_import_widgets(self):
         """§2: services may use textual.signal/timer but must know nothing about the UI."""
         for path in (PACKAGE_ROOT / "services").glob("*.py"):
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(tree):
-                module = getattr(node, "module", "") or ""
-                if module.startswith("textual."):
-                    self.assertFalse(
-                        module in {"textual.widgets", "textual.screen", "textual.app"},
-                        f"{path.name} imports {module} — services must be UI-free",
-                    )
+            offences = service_widget_import_offences(
+                path.read_text(encoding="utf-8"), path.name)
+            self.assertEqual(offences, [], "; ".join(offences))
 
     def test_no_widget_method_shadows_a_known_textual_internal(self):
         """§0 P1 + §0 P6: two attribute names are framework landmines, banned by AST.
@@ -248,12 +354,11 @@ class LayeringTest(unittest.TestCase):
         """
         banned = {"_render", "_name", "scroll_offset"}
         offenders: list[str] = []
+        self.assertEqual(banned, BANNED_SHADOWS, "the guard and the shared detector must be one rule")
         for path in modules():
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if node.name in banned:
-                        offenders.append(f"{path.relative_to(PROJECT_ROOT)}:{node.lineno} def {node.name}")
+            offenders += shadowed_internal_offences(
+                path.read_text(encoding="utf-8"),
+                str(path.relative_to(PROJECT_ROOT)))
         self.assertEqual(offenders, [], "shadowed Textual internals (§0 P1/P6 + §11 P12 addenda)")
 
     def test_no_ui_code_assigns_a_textual_pump_internal(self):
@@ -268,27 +373,68 @@ class LayeringTest(unittest.TestCase):
         """
         forbidden = {"_closed", "_closing", "_pruning", "_running", "_task"}
         offenders: list[str] = []
+        self.assertEqual(forbidden, PUMP_FLAGS, "the guard and the shared detector must be one rule")
         for ui_dir in ("apps", "shell", "widgets", "wm"):
             for path in sorted((PACKAGE_ROOT / ui_dir).rglob("*.py")):
                 if "__pycache__" in path.parts:
                     continue
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-                for node in ast.walk(tree):
-                    if not isinstance(node, (ast.Assign, ast.AugAssign)):
-                        continue
-                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                    for target in targets:
-                        if (
-                            isinstance(target, ast.Attribute)
-                            and isinstance(target.value, ast.Name)
-                            and target.value.id == "self"
-                            and target.attr in forbidden
-                        ):
-                            offenders.append(f"{path.relative_to(PROJECT_ROOT)}:{node.lineno} self.{target.attr}")
+                offenders += pump_flag_assignments(
+                    path.read_text(encoding="utf-8"), str(path.relative_to(PROJECT_ROOT)))
         self.assertEqual(offenders, [], "assignments to Textual MessagePump internals (§0 P7 addendum)")
 
+    # -- §11 P23 guard-probe audit: each planted violation proves the guard bites, and the
+    # clean shape proves it is not a guard that merely survives by being unsatisfiable.
+
+    def test_the_services_ui_import_guard_actually_detects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = "import os\nfrom textual.widgets import Static\nfrom textual.timer import Timer\n"
+            self.assertTrue(service_widget_import_offences(bad, "probe.py"),
+                            "the detector let a service import widgets")
+            good = "from textual.signal import Signal\nfrom textual.reactive import var\n"
+            # reactive is not in the banned trio either; widgets/screen/app are the trio.
+            self.assertEqual(service_widget_import_offences(good, "probe.py"), [])
+            screen = "from textual.screen import ModalScreen\n"
+            self.assertEqual(len(service_widget_import_offences(screen, "probe.py")), 1)
+            app = "from textual.app import App\n"
+            self.assertEqual(len(service_widget_import_offences(app, "probe.py")), 1)
+
+    def test_the_shadow_name_guard_actually_detects(self):
+        shapes = (
+            "class W:\n    def _render(self):\n        return None\n",
+            "class W:\n    def _name(self):\n        return None\n",
+            "class W:\n    @property\n    def scroll_offset(self):\n        return 0\n",
+        )
+        for source in shapes:
+            self.assertEqual(len(shadowed_internal_offences(source, "probe.py")), 1,
+                             f"the shadow guard missed: {source!r}")
+        clean = "class W:\n    def render_line(self, y):\n        return None\n"
+        self.assertEqual(shadowed_internal_offences(clean, "probe.py"), [])
+
+    def test_the_pump_flag_guard_actually_detects(self):
+        for flag in sorted(PUMP_FLAGS):
+            source = f"class W:\n    def go(self):\n        self.{flag} = True\n"
+            self.assertEqual(len(pump_flag_assignments(source, "probe.py")), 1,
+                             f"the pump-flag guard missed self.{flag}")
+        clean = (
+            "class W:\n"
+            "    def go(self):\n"
+            "        seen = self._closed\n"                # reads are legal
+            "        self._mine = not seen\n"             # own names are legal
+        )
+        self.assertEqual(pump_flag_assignments(clean, "probe.py"), [])
+
+    def test_the_osc52_seam_guard_actually_detects(self):
+        planted_source = 'code = "\\x1b]52;c;" + payload\n'      # written as in source
+        planted_bytes = "code = '\x1b]52;c;' + payload\n"        # or already escapes
+        self.assertIsNotNone(osc52_emitter_offence(planted_source, "probe.py"),
+                             "a hand-built OSC 52 prefix slipped through the seam scan")
+        self.assertIsNotNone(osc52_emitter_offence(planted_bytes, "probe.py"),
+                             "the raw-byte spelling slipped through the seam scan")
+        clean = 'from nhsd.util.osc52 import encode\nsequence = encode("x")\n'
+        self.assertIsNone(osc52_emitter_offence(clean, "probe.py"))
+
     def test_settings_and_util_are_pure(self):
-        for relative in ("settings.py", "util/paths.py", "util/text.py", "util/osc52.py"):
+        for relative in ("settings.py", "util/paths.py", "util/text.py", "util/osc52.py", "util/i18n.py"):
             path = PACKAGE_ROOT / relative
             self.assertEqual(
                 {name for name in imported_names(path) if name in {"textual", "rich"}},
@@ -311,8 +457,10 @@ class LayeringTest(unittest.TestCase):
         for path in sorted(PACKAGE_ROOT.rglob("*.py")):
             if "__pycache__" in path.parts or path.name == "osc52.py":
                 continue
-            if "\\x1b]52" in path.read_text(encoding="utf-8"):
-                builders.append(str(path.relative_to(PROJECT_ROOT)))
+            offence = osc52_emitter_offence(path.read_text(encoding="utf-8"),
+                                            str(path.relative_to(PROJECT_ROOT)))
+            if offence:
+                builders.append(offence)
         self.assertEqual(builders, [], "a second OSC 52 emitter would bypass the bounded seam")
 
     def test_p2_apps_exist_and_are_small(self):
@@ -775,6 +923,70 @@ class ConfirmedDecisionTest(unittest.TestCase):
         self.assertIn("focus", body)
         self.assertNotIn("minimise", body, "taskbar clicks must not minimise (§14)")
 
+    def test_taskbar_carries_no_app_launcher_button(self):
+        """§11 P23 item C, disposition of the carried "Start button" question.
+
+        The operative contract is documented and unambiguous: `ctrl+p` is the launcher, and
+        "a mouse-only second way to reach the same list is not in any phase of `architecture.md`
+        §11" (README, Known limits) — the §2 directory note calling the taskbar a "launcher
+        button" strip is the P0-era sketch P3 superseded, not a promise. P23 adds no feature;
+        this guard pins the *absence*, so a Start-style button can only ever arrive through a
+        deliberate documented decision, never by accident. The taskbar's compose set is
+        exactly: tray chip, window buttons, session chip, hint line."""
+        import asyncio as _asyncio
+
+        from nhsd.app import NhsdApp
+        from nhsd.shell.taskbar import SessionButton, Taskbar, TaskbarHints, TrayButton
+        from nhsd.shell.taskbar import WindowButtons
+
+        async def compose_set():
+            app = NhsdApp()
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.pause()
+                taskbar = app.screen.query_one(Taskbar)
+                return [type(child) for child in taskbar.children]
+
+        children = _asyncio.run(compose_set())
+        self.assertEqual(
+            children, [TrayButton, WindowButtons, SessionButton, TaskbarHints],
+            "the taskbar's affordances are the documented set — no launcher button (§14, "
+            "README Known limits; §11 P23 item C records the disposition)",
+        )
+
+
+    def test_taskbar_carries_no_app_launcher_button(self):
+        """§11 P23 item C, the recorded disposition of the carried "Start button" question.
+
+        The contract is clear and the implementation matches it: `ctrl+p` is the launcher,
+        and "a mouse-only second way to reach the same list is not in any phase of
+        `architecture.md` §11" (README, Known limits; the §2 file-tree line naming the
+        taskbar a "launcher button" strip is the P0-era sketch P3 superseded — preserved
+        verbatim there, contradicted by no delivered phase). P23 adds no feature; this test
+        pins the *absence*, so a Start-style button can only arrive through a documented
+        decision, never by accident. The taskbar's compose set is exactly: the tray chip,
+        the window-button strip, the `⏻ session` chip, and the hint line.
+        """
+        import asyncio as _asyncio
+
+        from nhsd.app import NhsdApp
+        from nhsd.shell.taskbar import (
+            SessionButton, Taskbar, TaskbarHints, TrayButton, WindowButtons,
+        )
+
+        async def compose_set():
+            app = NhsdApp()
+            async with app.run_test(size=(80, 24)) as pilot:
+                await pilot.pause()
+                taskbar = app.screen.query_one(Taskbar)
+                return [type(child) for child in taskbar.children]
+
+        children = _asyncio.run(compose_set())
+        self.assertEqual(
+            children, [TrayButton, WindowButtons, SessionButton, TaskbarHints],
+            "the taskbar's affordances are the documented set — no launcher button (§14, "
+            "README Known limits; §11 P23 item C records the disposition)",
+        )
+
 
 class ShellShapeTest(unittest.TestCase):
     def test_app_module_stays_small(self):
@@ -971,7 +1183,7 @@ class NotificationLayeringTest(unittest.TestCase):
         for path in (PACKAGE_ROOT.rglob("*.py")):
             if "__pycache__" in path.parts:
                 continue
-            if "notifications_changed.publish" in path.read_text(encoding="utf-8"):
+            if publishes_notifications_changed(path.read_text(encoding="utf-8")):
                 rel = str(path.relative_to(PROJECT_ROOT))
                 if rel != "nhsd/services/notify.py":
                     publishers.append(rel)
@@ -984,14 +1196,31 @@ class NotificationLayeringTest(unittest.TestCase):
         for relative in self.TRAY_SURFACES:
             path = PROJECT_ROOT / relative
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(tree):
-                if (
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in {"set_interval", "set_repeating_timer"}
-                ):
-                    offenders.append(f"{relative}:{node.lineno}")
+            offenders += timer_call_offences(tree, relative)
         self.assertEqual(offenders, [], "the tray grew a poll loop (§8, §11 P13 gate 5)")
+
+    def test_the_tray_timer_guard_actually_detects(self):
+        """§11 P23 probe: a planted `set_interval` in tray-shaped source is caught; the
+        subscribe-only clean file is not."""
+        planted = (
+            "class Chip:\n"
+            "    def on_mount(self):\n"
+            "        self.set_interval(1, self.refresh_text)\n"
+        )
+        tree = ast.parse(planted)
+        self.assertEqual(len(timer_call_offences(tree, "taskbar.py")), 1,
+                         "the timer guard missed a planted set_interval")
+        planted2 = "class X:\n    def go(self):\n        self.set_repeating_timer(2, t)\n"
+        self.assertEqual(len(timer_call_offences(ast.parse(planted2), "probe.py")), 1)
+        clean = "class Chip:\n    def on_mount(self):\n        self.notify.subscribe(self.sync)\n"
+        self.assertEqual(timer_call_offences(ast.parse(clean), "probe.py"), [])
+
+    def test_the_publish_guard_actually_detects(self):
+        """§11 P23 probe: the single-producer predicate bites on a planted publish site."""
+        self.assertTrue(publishes_notifications_changed(
+            "self.app.notifications_changed.publish(note)\n"))
+        self.assertFalse(publishes_notifications_changed(
+            "self.app.notifications_changed.subscribe(self.sync)\n"))
 
     def test_the_workspace_holds_exactly_the_two_shipped_intervals(self):
         """One `set_interval` drives the panel, not one per widget — and P13 changed that count
@@ -1068,6 +1297,305 @@ class NotificationLayeringTest(unittest.TestCase):
             pass
 
         self.assertFalse(issubclass(NotModal, ModalScreen), "the family predicate is vacuous")
+
+
+class WidgetMetricRuleTest(unittest.TestCase):
+    """§11 P19 invariants: `widgets/metric.py` exists because §2's rule was met —
+    two *real* consumers — and the dashboard earns its keep without inventing a
+    single new interval, poll loop, subprocess or service.
+
+    The P2-era expectation ("`metric.py` NOT BUILT: a second consumer decides if
+    this file exists", §2 tree) is superseded by its own terms: this phase *is*
+    the second consumer. The guard below replaces "not built" with "earned", and
+    fails if either real consumer ever stops using the widget (the file must
+    keep two, or the §2 rule says it must not exist).
+    """
+
+    METRIC_MODULE = PACKAGE_ROOT / "widgets" / "metric.py"
+    DASHBOARD_PACKAGE = PACKAGE_ROOT / "apps" / "dashboard"
+    #: The two applications §2 named as the condition for the file's existence.
+    REQUIRED_CONSUMERS = {"nhsd/apps/system/view.py", "nhsd/apps/dashboard/view.py"}
+
+    #: Calls that would mean a presentation widget or a presentation app grew a
+    #: data-acquisition arm (§8 "must stay event-driven", §11 P19 gate 2). The
+    #: *behavioural* half lives in `tests/test_dashboard.py`; this is the static
+    #: half, mirroring `NotificationLayeringTest`'s tray guard exactly.
+    ACQUISITION_CALLS = {
+        "set_interval",
+        "set_timer",
+        "set_repeating_timer",
+        "run_worker",
+        "run_async",
+        "create_task",
+        "create_subprocess_exec",
+        "create_subprocess_shell",
+        "to_thread",
+    }
+    ACQUISITION_IMPORTS = {"subprocess", "asyncio", "threading"}
+
+    @staticmethod
+    def _metric_importers() -> set[str]:
+        """Every package module that imports `nhsd.widgets.metric` (any spelling)."""
+        found: set[str] = set()
+        for path in PACKAGE_ROOT.rglob("*.py"):
+            if "__pycache__" in path.parts or path == WidgetMetricRuleTest.METRIC_MODULE:
+                continue
+            targets = absolute_import_targets(path)
+            if any(
+                target == "nhsd.widgets.metric" or target.startswith("nhsd.widgets.metric.")
+                for target in targets
+            ):
+                found.add(str(path.relative_to(PROJECT_ROOT)))
+        return found
+
+    def _acquisition_offences(self, path: Path) -> list[str]:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        found: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr in self.ACQUISITION_CALLS:
+                    found.append(f"{path.name}:{node.lineno} calls {node.func.attr}()")
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = ([a.name for a in node.names]
+                         if isinstance(node, ast.Import)
+                         else [node.module or ""])
+                for name in names:
+                    if name.split(".")[0] in self.ACQUISITION_IMPORTS:
+                        found.append(f"{path.name}:{node.lineno} imports {name}")
+        return found
+
+    def test_widgets_metric_exists_and_has_two_real_app_consumers(self):
+        """§2's rule in its earned form: the file exists *because* two apps use it."""
+        self.assertTrue(self.METRIC_MODULE.is_file(), "P19 delivered widgets/metric.py")
+        importers = self._metric_importers()
+        self.assertTrue(
+            self.REQUIRED_CONSUMERS <= importers,
+            f"metric.py consumers drifted: {sorted(importers)} — §2 grants existence only to a "
+            "shared presentation with real consumers (P19 gate 1)",
+        )
+        app_consumers = {name for name in importers if name.startswith("nhsd/apps/") and "/view.py" in name}
+        self.assertGreaterEqual(len(app_consumers), 2, "the second consumer went away")
+
+    def test_the_widget_imports_stay_presentation_only(self):
+        """§1's subsystem row: widgets present, they do not *acquire*.
+
+        Top-level (runtime) imports only — a `TYPE_CHECKING` reference to the
+        snapshot *type* is documentation the §0 layering rules already allow the
+        apps to use; what must never happen is the widget reaching for a service,
+        the shell, an application, or any I/O machinery at runtime.
+        """
+        tree = ast.parse(self.METRIC_MODULE.read_text(encoding="utf-8"), filename="metric.py")
+        offenders: list[str] = []
+        for node in tree.body:  # module body only: `if TYPE_CHECKING:` arms excluded
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module]
+            else:
+                continue
+            for name in names:
+                if (
+                    name.startswith(("nhsd.services", "nhsd.shell", "nhsd.apps", "nhsd.wm"))
+                    or name.split(".")[0] in {"os", "subprocess", "asyncio", "socket", "shutil", "time", "pathlib"}
+                ):
+                    offenders.append(f"runtime import {name}")
+        self.assertEqual(offenders, [], "the metric widget grew a data source (§11 P19)")
+
+    def test_the_dashboard_and_the_widget_add_no_intervals_or_polling(self):
+        """§8 / §11 P19 gate 2, static half (P13's tray guard applied to the dashboard):
+        `apps/dashboard/*` and `widgets/metric.py` own zero timers, workers, threads,
+        subprocesses or task creations — every tile update rides an existing signal."""
+        files = [self.METRIC_MODULE, *sorted(self.DASHBOARD_PACKAGE.rglob("*.py"))]
+        offenders: list[str] = []
+        for path in files:
+            offenders.extend(self._acquisition_offences(path))
+        self.assertEqual(offenders, [], "the dashboard path grew an interval or a poll loop (§8)")
+
+    def test_the_guards_actually_detect(self):
+        """A guard that cannot fail is not a guard — each detector probed on a fake tree."""
+        with tempfile.TemporaryDirectory(prefix="nhsd-p19-probe-") as tmp:
+            root = Path(tmp) / "nhsd"
+            apps = root / "apps" / "system"
+            apps.mkdir(parents=True)
+            consumer = apps / "view.py"
+            consumer.write_text(
+                "from nhsd.widgets.metric import MetricTile\n", encoding="utf-8"
+            )
+            found = {
+                str(consumer.relative_to(Path(tmp)))
+                for path in [consumer]
+                if any(t == "nhsd.widgets.metric" or t.startswith("nhsd.widgets.metric.")
+                       for t in absolute_import_targets(path, Path(tmp)))
+            }
+            self.assertEqual(found, {"nhsd/apps/system/view.py"}, "the consumer probe misses the import")
+            # The relative spelling resolves to the same dotted name — the one that hides.
+            consumer.write_text("from ...widgets.metric import MetricTile\n", encoding="utf-8")
+            self.assertIn(
+                "nhsd.widgets.metric.MetricTile",
+                absolute_import_targets(consumer, Path(tmp)),
+                "the resolver misses the relative consumer spelling",
+            )
+            bad = root / "apps" / "dashboard" / "view.py"
+            bad.parent.mkdir(parents=True)
+            bad.write_text(
+                "import asyncio, subprocess\n"
+                "class V:\n"
+                "    def mount(self):\n"
+                "        self.set_interval(1, self.tick)\n"
+                "        self.set_timer(2, self.once)\n"
+                "        self.run_worker(self.work)\n"
+                "        asyncio.create_task(self.other())\n"
+                "        subprocess.run(['cat'])\n",
+                encoding="utf-8",
+            )
+            offences = self._acquisition_offences(bad)
+            self.assertTrue(offences, "the interval detector passes a file full of intervals")
+            for call in ("set_interval", "set_timer", "run_worker", "create_task"):
+                self.assertTrue(any(call in line for line in offences), f"{call} undetected")
+            self.assertTrue(any("imports subprocess" in line for line in offences))
+            self.assertTrue(any("imports asyncio" in line for line in offences))
+            good = root / "apps" / "dashboard" / "clean.py"
+            good.write_text(
+                "from textual.containers import Vertical\n\n"
+                "class V(Vertical):\n"
+                "    def on_mount(self):\n"
+                "        self.service.signal.subscribe(self, self.refresh)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(self._acquisition_offences(good), [], "a clean file offended")
+
+    def test_dashboard_is_a_bounded_app_that_uses_the_existing_service_only(self):
+        """§2's three-file cap applies to the newcomer; and its imports name no
+        service that does not already exist — the dashboard is presentation over
+        P2's `SystemService`, nothing else (§11 P19: no new services)."""
+        files = [p for p in self.DASHBOARD_PACKAGE.rglob("*.py") if "__pycache__" not in p.parts]
+        self.assertGreaterEqual(len(files), 1, "P19 shipped apps/dashboard")
+        self.assertLessEqual(len(files), 3, "apps/dashboard exceeded §2's three-file cap")
+        services_used: set[str] = set()
+        for path in files:
+            for target in absolute_import_targets(path):
+                if target.startswith("nhsd.services."):
+                    services_used.add(target.split(".")[2])
+        # The gate's words are "fed **only** by SystemService's existing cached
+        # snapshots and signals" — one service, and it is P2's, not a newcomer.
+        self.assertEqual(
+            services_used, {"system"},
+            "the dashboard touches a service beyond the snapshot that feeds it",
+        )
+        self.assertTrue((PACKAGE_ROOT / "services" / "system.py").is_file())
+
+
+class I18nMarkingTest(unittest.TestCase):
+    """§11 P21: the i18n plumbing is markers and mechanism only.
+
+    Three guards, each with the shape that proves it fires (the repo's rule: a guard that
+    cannot fail is not a guard):
+
+    1. no catalogue ships (§13: "do the extraction plumbing, not the 12 languages");
+    2. every translation lookup takes only string *literals* as its lookup keys — dynamic data
+       (paths, names, argv, counts) must be inserted after translation, never searched through
+       `_()`/`ngettext()` (P21 gate 2's grep-style negative check, AST-based);
+    3. the helper stays the tiny stdlib module the phase promised (§8's import budget).
+
+    Known limits of check 2, recorded in `architecture/21`: it is per-file and syntactic — it
+    cannot see an alias (`mark = _`) hiding a call, an indirect value (`text = path; _(text)`)
+    whose name binding lives elsewhere, or a `_()` shadowed by a local; keyword splats are
+    flagged rather than guessed. The e2e catalogue tests in `tests/test_i18n.py` cover the
+    representative runtime shapes the static check cannot see.
+    """
+
+    #: lookup functions → how many leading positional args must be literals
+    TRANSLATORS = {"_": 1, "ngettext": 2}
+
+    def _offences(self, tree: ast.AST) -> list[str]:
+        """Every translation call in a parsed file whose lookup key is not a plain string literal."""
+        found: list[str] = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+                continue
+            limit = self.TRANSLATORS.get(node.func.id)
+            if limit is None:
+                continue
+            if node.keywords:
+                found.append(f"line {node.lineno}: {node.func.id}() called with keyword arguments")
+                continue
+            if len(node.args) < limit:
+                found.append(f"line {node.lineno}: {node.func.id}() missing a literal msgid")
+                continue
+            for index, argument in enumerate(node.args[:limit]):
+                if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                    continue  # adjacent literals fold into one Constant — pygettext sees the same
+                shape = type(argument).__name__
+                found.append(
+                    f"line {node.lineno}: {node.func.id}() argument {index + 1} is {shape}, not a literal"
+                )
+            if node.func.id == "ngettext" and len(node.args) != 3:
+                found.append(f"line {node.lineno}: ngettext() takes (msgid, plural, count)")
+        return found
+
+    def test_no_catalogues_ship_in_the_package(self):
+        """P21 extracts the plumbing; a translator's `.po`/`.mo` is never part of the repo."""
+        shipped = [
+            path
+            for path in PROJECT_ROOT.rglob("*")
+            if path.is_file()
+            and path.suffix in {".mo", ".po"}
+            and ".venv" not in path.parts
+            and "__pycache__" not in path.parts
+        ]
+        self.assertEqual(shipped, [], "P21 ships no translations (§13)")
+
+    def test_every_translation_lookup_takes_only_literals(self):
+        offenders: list[str] = []
+        for path in modules():
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for offence in self._offences(tree):
+                offenders.append(f"{path.relative_to(PROJECT_ROOT)}: {offence}")
+        self.assertEqual(offenders, [], "dynamic data must never reach a translation key (§13/P21)")
+
+    def test_the_lookup_detector_actually_detects(self):
+        """Every breach shape a careless marker could write, probed on synthetic source."""
+        breaches = {
+            "variable key": "_(name)\n",
+            "f-string key": '_(f"quit {what}")\n',
+            "concatenated key": "_(prefix + ' now')\n",
+            "attribute key": "_(config.title)\n",
+            "subscript key": "_(labels[index])\n",
+            "plural name arg": 'ngettext(singular, "many", n)\n',
+            "plural f-string arg": 'ngettext("one", f"many {n}", n)\n',
+            "plural wrong arity": 'ngettext("one", "many")\n',
+            "keyword arguments": "_('x', msgid='y')\n",
+        }
+        for label, source in breaches.items():
+            tree = ast.parse(source)
+            self.assertTrue(self._offences(tree), f"the detector missed the {label} shape")
+
+    def test_the_detector_accepts_the_real_marked_shapes(self):
+        """The clean idioms — literal keys with data inserted *after* the lookup — must not offend."""
+        clean = [
+            '_("quit nhsd")\n',
+            '_("saved " "now")\n',  # adjacent literals fold to one Constant (pygettext sees it too)
+            '_("{path}: could not write").format(path=p)\n',
+            '_("Copied {size} bytes").format(size=f"{n:,}")\n',
+            'ngettext("{count} file", "{count} files", count)\n',
+            'escape(_("Rename"))\n',
+            '_("cfg:{path}").format(path=escape(source))\n',
+            'title=_("Settings")\n',
+        ]
+        for source in clean:
+            self.assertEqual(self._offences(ast.parse(source)), [], f"clean shape offended: {source!r}")
+
+    def test_the_helper_is_the_promised_tiny_stdlib_module(self):
+        """§8/§10: stdlib `gettext`, lazy — the import must not grow an arm."""
+        path = PACKAGE_ROOT / "util" / "i18n.py"
+        self.assertTrue(path.is_file(), "P21 shipped util/i18n.py")
+        # `nhsd` appears only as the *function-local* §6 resolver import below — nothing at module scope.
+        self.assertEqual(imported_names(path), {"__future__", "gettext", "os", "struct", "nhsd"})
+        # …and the only `nhsd` import it may ever carry is the lazy §6 resolver inside a function:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("nhsd"):
+                self.assertEqual(node.module, "nhsd.util.paths", "the helper grew a package import")
 
 
 if __name__ == "__main__":

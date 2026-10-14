@@ -1,0 +1,8 @@
+# P22: a native (Debian-only) source package built straight from the working tree —
+# §2's rules apply: the development environment never enters the source tarball.
+tar-ignore = .venv
+tar-ignore = .qwen
+tar-ignore = __pycache__
+tar-ignore = "*.egg-info"
+tar-ignore = build
+tar-ignore = dist

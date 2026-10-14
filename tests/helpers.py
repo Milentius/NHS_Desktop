@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import gc
 import os
 import shutil
 import sys
@@ -212,3 +214,31 @@ async def wait_until(predicate, pilot, timeout: float = 5.0) -> bool:
             return True
         await pilot.pause(0.05)
     return bool(predicate())
+
+
+@contextlib.contextmanager
+def quiesced_gc():
+    """§11 P15 bug-8's method discipline, shared by §11 P23 for the aggregate-load gates.
+
+    A full-suite process carries hundreds of megabytes of *other modules'* objects; one gen-2
+    collection of that shared heap costs 400–600 ms on this box (P15 measured 397–400 ms and
+    fixed it this way; P23 measured 475–530 ms landing inside the 5 MB editor gates, and a
+    250 MB resident heap alone swings the gate from p95 271 ms to 608 ms with the product
+    unchanged). That pause is the harness's heap, not the product's loop: the shipped desktop
+    never carries other features' unreachable objects, and §8 budgets what it may hold.
+
+    The method: settle the heap, move everything inherited out of the scan (`gc.freeze`),
+    measure, and restore in `finally` (`gc.unfreeze` + `gc.collect`, so the next test
+    inherits a tidy heap — P15's own accounting). Objects the *product* allocates inside the
+    window stay generational: its own collection cost is still measured. Thresholds,
+    instruments, and paired controls are exactly as their phases wrote them; only the
+    environment's contribution is removed.
+    """
+    gc.collect()
+    gc.collect()
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
+        gc.collect()

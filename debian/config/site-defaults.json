@@ -1,0 +1,15 @@
+{
+  "_note": "nhsd site defaults, shipped by the Debian package at /etc/xdg/nhsd/config.json (root-owned conffile: edit with sudo). This is the admin layer: every key here is overridden per-key by the user's ~/.config/nhsd/config.json, and `nhsd --config PATH` replaces both layers outright. Keys starting with _ are notes; the validator ignores them (§6). The schema truth is nhsd/settings.py — an unknown key here warns in the log and is dropped, never fatal.",
+  "shell": {
+    "_note": "panel toggles + workspace count (§4/§8). show_terminal_info is deliberately off at the site level (it is a diagnostic, not a widget — the lean strip matters over slow links); flip it to true here, or in any user's config, to restore the built-in behaviour.",
+    "show_clock": true,
+    "show_hostname": true,
+    "show_terminal_info": false,
+    "show_metrics": true,
+    "workspaces": 2
+  },
+  "theme": {
+    "_note": "the desktop starts on the shipped dark theme; an unknown name falls back to nhsd-night with a warning (§6), so this is safe to change per site.",
+    "name": "nhsd-night"
+  }
+}

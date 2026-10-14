@@ -1,0 +1,119 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: nhsd
+Upstream-Contact: Qwen 3.8 <qwen@nullhumanservices.com>
+Source: local development repository (~/projects/nhs_desktop); see CHANGELOG.md
+
+Files: *
+Copyright: 2026 Qwen 3.8 <qwen@nullhumanservices.com>
+License: all-rights-reserved
+ The nhsd source tree declares no upstream license file and `pyproject.toml`
+ carries no license field; this package is built for the project owner's own
+ Debian SBC and grants no further rights. Should upstream declare a license,
+ this file changes in the same phase record (architecture/22), not silently.
+ .
+ The remaining files listed here are the vendored, architecture-independent
+ wheels unpacked under /opt/nhsd/lib/python3.13/site-packages/ (the closure
+ pinned by §14's textual==8.2.8 / rich==15.0.0). Every copyright line and
+ license name below was read from the wheel's own METADATA/LICENSE files on
+ 2026-10-13; each wheel also carries its full license text inside this
+ package, under its dist-info/licenses/ (or module) directory — that shipped
+ copy is the authoritative one.
+
+Files: opt/nhsd/lib/python3.13/site-packages/textual/*
+ opt/nhsd/lib/python3.13/site-packages/textual-8.2.8.dist-info/*
+Copyright: 2021 Will McGugan
+License: MIT
+
+Files: opt/nhsd/lib/python3.13/site-packages/rich/*
+ opt/nhsd/lib/python3.13/site-packages/rich-15.0.0.dist-info/*
+Copyright: 2020 Will McGugan
+License: MIT
+
+Files: opt/nhsd/lib/python3.13/site-packages/platformdirs/*
+ opt/nhsd/lib/python3.13/site-packages/platformdirs-4.12.2.dist-info/*
+Copyright: 2010-202x The platformdirs developers
+License: MIT
+
+Files: opt/nhsd/lib/python3.13/site-packages/pygments/*
+ opt/nhsd/lib/python3.13/site-packages/pygments-2.21.0.dist-info/*
+Copyright: 2006-2022 by the respective authors (see the AUTHORS file
+ shipped in pygments-2.21.0.dist-info/licenses/)
+License: BSD-2-clause
+
+Files: opt/nhsd/lib/python3.13/site-packages/markdown_it/*
+ opt/nhsd/lib/python3.13/site-packages/markdown_it_py-4.2.0.dist-info/*
+Copyright: 2020 ExecutableBookProject
+ 2014 Vitaly Puzrin, Alex Kocharin (the markdown-it.js this is a port of;
+ see LICENSE.markdown-it shipped in the wheel)
+License: MIT
+
+Files: opt/nhsd/lib/python3.13/site-packages/mdit_py_plugins/*
+Copyright: 2015 Vitaly Puzrin, Alex Kocharin (per-plugin LICENSE files ship
+ inside the package under mdit_py_plugins/<plugin>/LICENSE)
+License: MIT
+
+Files: opt/nhsd/lib/python3.13/site-packages/linkify_it/*
+ opt/nhsd/lib/python3.13/site-packages/linkify_it_py-2.2.0.dist-info/*
+Copyright: 2020 tsutsu3
+License: MIT
+
+Files: opt/nhsd/lib/python3.13/site-packages/mdurl/*
+ opt/nhsd/lib/python3.13/site-packages/mdurl-0.1.2.dist-info/*
+Copyright: 2015 Vitaly Puzrin, Alex Kocharin
+License: MIT
+
+Files: opt/nhsd/lib/python3.13/site-packages/typing_extensions.py
+ opt/nhsd/lib/python3.13/site-packages/typing_extensions-4.16.0.dist-info/*
+Copyright: 1991 - 1995, Stichting Mathematisch Centrum Amsterdam (and the
+ Python Software Foundation; see LICENSE shipped in the wheel)
+License: PSF-2.0
+
+License: MIT
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+
+License: BSD-2-clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are
+ met:
+ .
+ * Redistributions of source code must retain the above copyright
+ notice, this list of conditions and the following disclaimer.
+ .
+ * Redistributions in binary form must reproduce the above
+ copyright notice, this list of conditions and the following disclaimer
+ in the documentation and/or other materials provided with the
+ distribution.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+License: PSF-2.0
+ This material is provided "as is", without warranty of any kind, express or
+ implied. The full Python Software Foundation License Version 2.0 text ships
+ inside this package with the vendored wheel, at
+ /opt/nhsd/lib/python3.13/site-packages/typing_extensions-4.16.0.dist-info/licenses/LICENSE

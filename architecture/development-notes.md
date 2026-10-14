@@ -144,7 +144,72 @@ delivered 2026-10-11** — `16-desktop-app-discovery.md` carries the delivered n
 the "App-manifest discovery from `.desktop` files" mapping row above is closed, and the §13
 plugin-system / entry-point line stays **parked** exactly as written — P16 ships read-only
 discovery of *external* programs as runtime data (`app_id = None`), which is the honest form of
-"let the desktop see the machine" and does not open the plugin door. P17+ remain plans.
+"let the desktop see the machine" and does not open the plugin door. **P17 (package-management app)
+delivered 2026-10-12** — `17-package-management-app.md` carries the delivered note and addendum. It
+is the apt-CLI app the mapping row promised: `services/apt.py` asks `dpkg-query`/`apt-cache`/
+`apt-get` through P2's capture path and parses by documented format *and documented exit code*, and
+`apps/packages` (two files, one registry line) shows installed/upgradable/search/details with
+install/upgrade/remove **composed and confirmed, attempted only at this desktop's own privilege** —
+so the "print the command, never elevate" shape P8 built for power actions is now the shape for
+packages too. `python-apt` remains unused (§10 D honoured in the negative); the upgrade-automation,
+repository/pinning, dependency-graph and app-store forms of "package management" stay **parked**
+exactly as §13 postponed them. **P18 (editor search/replace & go-to-line) delivered 2026-10-12** —
+`18-editor-search-replace.md` carries the delivered note and addendum. It ships the two §13 single-
+buffer items P6 deferred — go-to-line/column and literal find/replace (next, previous, wrap, replace
+one/all with the count on the one notify channel) — and honours the §0 P6 hot-path law: search reads
+the adapter's cached line store and replace-all runs in bounded `batch()`-coalesced hops, with a
+regression guard that *fails if the scan bypasses the adapter* and P6's cache-equality test extended
+to a scripted replace. **No regex ships, and that is a recorded decision, not a silent one** (a user
+pattern is unbounded backtracking a worker cannot time-box — §8/§9). The five new chords are classic
+control bytes nothing else binds (the conventional Ctrl+F/G/R are desktop app keys; Ctrl+A/E/… are
+the `TextArea`'s), each proven on the real pty at both required `TERM`s. Editor tabs/split views
+(multi-buffer) stay **parked** behind their own design decision, exactly as the mapping row says.
+**P19 (widget/dashboard framework) delivered 2026-10-12** — `19-widget-dashboard.md` carries the
+delivered note and addendum. §2's condition finally executed: `widgets/metric.py` exists because
+*two real consumers* use it (the System app, whose P2 tests pass unmodified through the extraction,
+and the new `apps/dashboard` — a standalone app, not a System mode, decided and documented in-phase),
+fed **only** by `SystemService`'s cached snapshot and existing signal — no new interval, poll loop,
+subprocess or service, guarded statically and behaviourally P13-style; tiles are compiled-in
+declarative data (no scripting surface, no widget plugins); unchanged samples write nothing; a
+150-cycle soak proves the ring buffer, widget counts, subscriptions, threads and fds stay fixed. The
+WidgetMetricRuleTest in `tests/test_architecture.py` now enforces the two-consumer rule in place of
+the P2-era "not built" expectation — the old note stays in `02-services-and-first-apps.md` as the
+history that produced this one, superseded by its own condition, not rewritten. Plugins/third-party
+widgets, panel-resident widgets, notification-count tiles and compositor cosmetics stay **parked**
+exactly as written (P13's notification count remains the recorded later addition). **P20 (tiling layout mode) delivered 2026-10-12** — `20-tiling-layout.md` carries the delivered note and addendum. Each workspace now has a second arrangement, `layout: floating | tiled`, owned by the window manager, and the picked shape is a **uniform grid** (row-major, last row stretched to the full width) chosen over master/stack by a measured capacity argument: one stack column holds `⌊rows/8⌋` windows, so five tiled windows would need a 34-row terminal, where the grid holds 4 at the 80×24 floor, 9 at 100×30 and 42 at 200×60. The placement is a pure function in `wm/geometry.py` with four invariants asserted at eleven layer sizes — in bounds, no overlap, the union *exactly* the layer, every cell at §14's floor — and beyond `grid_capacity` it answers `None`: the toggle is *refused*, both numbers named, nothing drawn illegally. Six classic `Ctrl+Shift`+navigation chords, all priority, all proven as raw bytes on a real pty at both required `TERM`s; tile order is its own list so raise-on-focus cannot reshuffle a grid; `WindowRecord.floating_geometry` (§4's maximise cache pattern, one field, one owner) makes tiled→floating an exact replay, including across a restart, because the session file now records the floating rectangle and a `layouts` entry per deviating workspace (`version` 1 → 2, written only where it deviates, so a floating desktop still writes P7's exact shape and a pre-P20 file boots warning-free). Re-tile measured at 0.08–0.36 ms/event against the 0.67–0.85 ms/event floating clamp it replaces, on §7's untouched threshold-gated `Resize` path; `tests/test_wm.py`'s 73 tests pass unmodified. §20's non-goals held verbatim: no gaps, borders, animations, autotiling rules, per-app pinning, cross-workspace groups, per-monitor areas, mouse tiling, `WindowRecord` restructuring or new dependency — and the two things the real terminal taught (the taskbar marker squeezing the window-button row, removed again; the `shift+tab` ping-pong from raise-on-focus) are recorded below for this sweep rather than quietly fixed here. **P21 (i18n extraction plumbing) delivered 2026-10-13** — `21-i18n-plumbing.md` carries the delivered note and addendum. The mechanism, not the languages: `util/i18n.py` (stdlib `gettext`, the `nhsd` domain, `NullTranslations` as the default, lazy init), `_()`/`ngettext()` marks at the phase's defined surfaces across shell/widgets/apps with dynamic data confined to template slots, catalogue resolution from §6's XDG rules (user `locale/` before `$XDG_DATA_DIRS`) on Python's own `LANGUAGE`/`LC_ALL`/`LC_MESSAGES`/`LANG` chain, the AST guard proving no dynamic value is ever a translation key, and a stdlib-built `.mo` proven end-to-end in a fresh interpreter. The existing **1561 tests passed unmodified**; no catalogue ships, no picker ships, no dependency ships. `architecture/21` records the surface list, the deliberate unmarks, and the startup/memory numbers against §8's import-budget procedure. **P22 (Debian packaging & system
+configuration) delivered 2026-10-13** — `22-debian-packaging-system-config.md` carries the delivered
+note and addendum. The `.deb` builds on the SBC (`dpkg-buildpackage -us -uc -b`, debhelper 13, native
+3.0 source) and installs the desktop as a self-contained `/opt/nhsd` venv-layout prefix carrying §14's
+verified pins — `textual==8.2.8` + `rich==15.0.0` plus the seven pure-Python wheels they resolve to,
+unpacked from a re-fetchable `pip download` prerequisite and MANIFEST-guarded at build; the route was
+decided by *crashing* the alternative (trixie's `python3-textual` 2.1.2 boots the current app into
+`AttributeError: query_one_optional`, measured, recorded) rather than by Recommends-shaped hope.
+`/usr/bin/nhsd` + `nhsd-tmux` run the canonical `python -m nhsd` doors on that interpreter; the pane
+inside tmux needs no PYTHONPATH (proved via `/proc/<pid>/environ`) because the venv prefix is
+self-contained. The site drop-in ships as root-owned conffile `/etc/xdg/nhsd/config.json` — §14's
+still-open `/etc` item, **recorded closed at the XDG-spec path** with resolver evidence, and proven
+live: fresh-user boot reflects the site file, user config wins per key, `--config` replaces both,
+admin edits survive reinstall and removal (kept on `-r`, dropped on `-P`), and real user files stayed
+byte-identical through the whole install/remove cycle. §10's two declared dependencies, §14's pins,
+the `.venv` dev loop, the Makefile and `pyproject.toml` are all untouched; `tests/test_packaging.py`
+(new) + two added `test_paths.py` cases guard the shipped file's schema-cleanliness and the metadata's
+internal consistency. No roles/RBAC, no systemd unit, no apt repo, no CI, no shipped `.pot` — the
+plan's own non-goals, held. **P23 (integration hardening & whole-desktop sweep) delivered
+2026-10-13** — `23-integration-hardening-sweep.md` carries the delivered note, the stage-by-stage
+results and the implementation addendum. The whole-desktop scripted scenario passed at
+`TERM=xterm` and `TERM=xterm-256color` (boot → workspace → byte-verified copy/move → open-with →
+search → replace-all → vim resized 80×24→large→80×24 → apt refresh → dashboard repaint → tray
+read/clear → clipboard → tiling → session → kill -9 → restore → quit 0); the bounded 30-minute
+soak held every §8/§12 budget with each ring proven bounded at its own cap; the interval table,
+import budget and every architecture guard (six new planted-violation probes) were re-verified;
+and all ten carried-forward findings closed or were given recorded dispositions — the file-
+browser and terminal-crash reports proved already-fixed (now pinned by named tests), the
+sessions-dialog wording was rewritten, the taskbar got its two-button floor, backwards
+`shift+tab` walks the stable opening order, `rsetup`'s wrapper-shaped `.desktop` entry reaches
+NHSD's own terminal, the i18n fragment slots became whole msgids, and the P6/P12/P18 5 MB gates' aggregate-load sensitivity was measured to its root (the suite process's own gen-2 heap —
+the P15 bug-8 method, thresholds untouched) and passes under the full-suite load. No feature,
+no dependency, no loosened gate; the §13 parked list and every parked mapping row above stand
+exactly as written.
 
 | # | File | Objective (one line) |
 |---|---|---|
@@ -157,15 +222,15 @@ discovery of *external* programs as runtime data (`app_id = None`), which is the
 | P14 | `14-file-operations-completion.md` | Copy / move / rename-collision / open-with — **delivered** |
 | P15 | `15-global-search-index.md` | Bounded background file-name index + search app — **delivered** |
 | P16 | `16-desktop-app-discovery.md` | `.desktop` manifest discovery (stdlib parse) — **delivered** |
-| P17 | `17-package-management-app.md` | apt/dpkg read view + print-the-command actions |
-| P18 | `18-editor-search-replace.md` | Editor find/replace + go-to-line (single buffer) |
-| P19 | `19-widget-dashboard.md` | `widgets/metric.py` earned + dashboard composition |
-| P20 | `20-tiling-layout.md` | Per-workspace tiling mode beside free-floating |
-| P21 | `21-i18n-plumbing.md` | gettext extraction plumbing, zero behaviour change |
-| P22 | `22-debian-packaging-system-config.md` | `.deb` + system drop-in + close the `/etc` decision |
-| P23 | `23-integration-hardening-sweep.md` | Whole-desktop scenario, soak, budget + docs audit |
+| P17 | `17-package-management-app.md` | apt/dpkg read view + print-the-command actions — **delivered** |
+| P18 | `18-editor-search-replace.md` | Editor find/replace + go-to-line (single buffer) — **delivered** |
+| P19 | `19-widget-dashboard.md` | `widgets/metric.py` earned + dashboard composition — **delivered** |
+| P20 | `20-tiling-layout.md` | Per-workspace tiling mode beside free-floating — **delivered** |
+| P21 | `21-i18n-plumbing.md` | gettext extraction plumbing, zero behaviour change — **delivered** |
+| P22 | `22-debian-packaging-system-config.md` | `.deb` + system drop-in + close the `/etc` decision — **delivered** |
+| P23 | `23-integration-hardening-sweep.md` | Whole-desktop scenario, soak, budget + docs audit — **delivered** |
 
-**Total: 16 future phases (P8–P23).** Every phase file states its own prerequisites, non-goals, and a
+**Total: 16 future phases (P8–P23), all delivered (P23 closed the roadmap 2026-10-13).** Every phase file states its own prerequisites, non-goals, and a
 bounded, testable gate. Cross-phase rules (`performance.md`, `security.md`, `dependencies.md`,
 `decisions.md`, `architecture-and-layout.md`) remain authoritative in place and are *read*, never
 copied, by the future phases.

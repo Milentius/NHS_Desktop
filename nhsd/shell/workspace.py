@@ -47,17 +47,19 @@ from nhsd.services.launcher import (
     power_argv,
 )
 from nhsd.services.notify import NotifyService, Notification, Severity
-from nhsd.services.session import SessionService
+from nhsd.services.session import SCHEMA_VERSION, SessionService
 from nhsd.services.system import SystemService
 from nhsd.services.theme import ThemeService
 from nhsd.settings import Config
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.panel import DesktopPanel
 from nhsd.shell.taskbar import SessionButton, Taskbar, TrayButton, WindowButton
+from nhsd.util.i18n import _
 from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
 from nhsd.widgets.keyhelp import KeyHelpScreen
 from nhsd.widgets.notifications import NotificationHistoryScreen
 from nhsd.widgets.process import ProcessOutput
+from nhsd.wm.geometry import FLOATING, TILED
 from nhsd.wm.manager import WindowManager
 from nhsd.wm.record import WindowRecord, WindowState
 from nhsd.wm.window import WindowLayer
@@ -80,10 +82,10 @@ SESSION_SAVE_SECONDS = 2.0
 #: host's own actions, argv built by `launcher.POWER_ACTIONS` alone, each confirmed *naming the
 #: machine* before anything is sent (§7's explicit requirement; §9's elevation ban).
 SESSION_CHOICES: tuple[tuple[str, str, str], ...] = (
-    ("restart", "r", "Restart the desktop"),
-    ("suspend", "s", "Suspend the machine"),
-    ("reboot", "b", "Reboot the machine"),
-    ("poweroff", "p", "Power off the machine"),
+    ("restart", "r", _("Restart the desktop")),
+    ("suspend", "s", _("Suspend the machine")),
+    ("reboot", "b", _("Reboot the machine")),
+    ("poweroff", "p", _("Power off the machine")),
 )
 
 #: How long to hold a power launch's outcome for the notification (§8: bounded wait, the
@@ -104,20 +106,30 @@ def power_confirmation_text(action: str, hostname: str) -> tuple[str, str]:
     argv runs; the hostname arrives already stripped by `SystemService` and `ConfirmScreen`
     escapes for display (§9), so this text is data all the way down.
     """
-    host = hostname or "this host"
+    host = hostname or _("this host")
     if action == "suspend":
         return (
-            f"Suspend {host}?",
-            f"{host} sleeps, and this desktop pauses right along with it — nothing is "
-            "lost. nhsd sends the request and answers for nothing: polkit decides, and a "
-            "refusal prints the exact command for you to run yourself.",
+            _("Suspend {host}?").format(host=host),
+            _(
+                "{host} sleeps, and this desktop pauses right along with it — nothing is "
+                "lost. nhsd sends the request and answers for nothing: polkit decides, and a "
+                "refusal prints the exact command for you to run yourself."
+            ).format(host=host),
         )
-    verb = "Reboot" if action == "reboot" else "Power off"
-    what = "restarts" if action == "reboot" else "powers off"
+    if action == "reboot":
+        return (
+            _("Reboot {host}?").format(host=host),
+            _(
+                "{host} restarts: this SSH session and every window on it end with it. "
+                "nhsd never elevates — if polkit refuses, the exact command is printed for you."
+            ).format(host=host),
+        )
     return (
-        f"{verb} {host}?",
-        f"{host} {what}: this SSH session and every window on it end with it. "
-        "nhsd never elevates — if polkit refuses, the exact command is printed for you.",
+        _("Power off {host}?").format(host=host),
+        _(
+            "{host} powers off: this SSH session and every window on it end with it. "
+            "nhsd never elevates — if polkit refuses, the exact command is printed for you."
+        ).format(host=host),
     )
 
 
@@ -139,10 +151,10 @@ class WorkspaceScreen(Screen):
     COMMANDS = {ApplicationsCommandProvider}
 
     BINDINGS = [
-        Binding("tab", "cycle_windows(1)", "Next window"),
-        Binding("shift+tab", "cycle_windows(-1)", "Previous window"),
-        Binding("ctrl+w", "close_active", "Close window"),
-        Binding("ctrl+n", "minimise_active", "Minimise window"),
+        Binding("tab", "cycle_windows(1)", _("Next window")),
+        Binding("shift+tab", "cycle_windows(-1)", _("Previous window")),
+        Binding("ctrl+w", "close_active", _("Close window")),
+        Binding("ctrl+n", "minimise_active", _("Minimise window")),
         # P7 workspaces (§4). `alt+1..4` is what §4 documented, and it works over the kitty
         # keyboard protocol; a classic xterm sends ESC + digit as *two separate keys* (no
         # `\x1b<digit>` entry exists in 8.2.8's ANSI table — measured, §0 P6's key-wire lesson
@@ -153,13 +165,13 @@ class WorkspaceScreen(Screen):
         # binds ctrl+pageup/pagedown as page-left/page-right, so a focused Files table silently
         # ate the workspace chord; a key §4 promises "works whatever is focused" cannot live
         # below a child's binding. Nothing in nhsd uses horizontal paging (Files pages on `,`/`.`).
-        Binding("ctrl+pageup", "prev_workspace", "Previous workspace", priority=True),
-        Binding("ctrl+pagedown", "next_workspace", "Next workspace", priority=True),
+        Binding("ctrl+pageup", "prev_workspace", _("Previous workspace"), priority=True),
+        Binding("ctrl+pagedown", "next_workspace", _("Next workspace"), priority=True),
         *(
             Binding(
                 f"alt+{digit}",
                 f"switch_workspace({digit - 1})",
-                f"Workspace {digit}",
+                _("Workspace {number}").format(number=digit),
                 priority=True,
             )
             for digit in range(1, 10)
@@ -167,9 +179,9 @@ class WorkspaceScreen(Screen):
         # P2 apps, P3 registry. The keys and the palette are two doors on the same `APPS` list (§3), and
         # every one of them is documented in `widgets/keyhelp.py` so nothing is undiscoverable over
         # SSH (§7). The ids here are strings on purpose: the registry is what turns them into views.
-        Binding("ctrl+a", "open_app('about')", "About window"),
-        Binding("ctrl+s", "open_app('system')", "System window"),
-        Binding("ctrl+f", "open_app('files')", "Files window"),
+        Binding("ctrl+a", "open_app('about')", _("About window")),
+        Binding("ctrl+s", "open_app('system')", _("System window")),
+        Binding("ctrl+f", "open_app('files')", _("Files window")),
         # §11 P15: the search window. The first candidate was `ctrl+o` — and an existing
         # acceptance test caught it: `test_wm.KeyboardTest.test_ctrl_o_is_gone_with_the_p1_scaffolding`
         # pins that `ctrl+o` opens *no window* (P1's demo slot stays dead), and the editor
@@ -178,24 +190,42 @@ class WorkspaceScreen(Screen):
         # nothing — measured against `Input`/`TextArea`/`DataTable` binding lists — and
         # proven on the real pty, the standard P8 set for `ctrl+delete`. The gate never
         # bends: the test stayed, the key moved.
-        Binding("ctrl+backslash", "open_app('search')", "Search window"),
-        Binding("ctrl+t", "open_app('terminal')", "Terminal window"),
-        Binding("ctrl+l", "open_app('editor')", "Editor window"),
-        Binding("ctrl+g", "open_app('settings')", "Settings window"),
-        Binding("ctrl+r", "run_command", "Run a command"),
+        Binding("ctrl+backslash", "open_app('search')", _("Search window")),
+        Binding("ctrl+t", "open_app('terminal')", _("Terminal window")),
+        Binding("ctrl+l", "open_app('editor')", _("Editor window")),
+        Binding("ctrl+g", "open_app('settings')", _("Settings window")),
+        Binding("ctrl+r", "run_command", _("Run a command")),
         # §11 P8: the session menu (restart / suspend / reboot / power off). Not `priority`:
         # no focusable widget in 8.2.8 binds ctrl+delete (measured — TextArea has `delete,
         # ctrl+d`, Input has neither), so the screen's own binding is reached whatever has
         # focus, without shadowing a child's future chord. It is deliberately *not* a palette
         # entry either (§14 P3: the palette is the app launcher; a restart is not an app),
         # and the taskbar's `⏻ session` button is the mouse door to the same action.
-        Binding("ctrl+delete", "session_menu", "Session menu"),
+        Binding("ctrl+delete", "session_menu", _("Session menu")),
         # §11 P13: the notification tray. `ctrl+b` is free (measured against 8.2.8's `Input`,
         # `TextArea` and `ListView` binding tables — none takes it), the palette stays the
         # registry's app list (§14 P3: the tray is not an application), and the taskbar's
         # `▲ n` chip is the optional mouse door to the same action. Documented in keyhelp.
-        Binding("ctrl+b", "show_notifications", "Notification history"),
-        Binding("question_mark", "show_key_help", "Help"),
+        Binding("ctrl+b", "show_notifications", _("Notification history")),
+        # §11 P20: the tiling key map. Six chords, all of them the classic xterm *Ctrl+Shift*
+        # encoding of a navigation key (`CSI 1;6A/B/H/F`, `CSI 5;6~`, `CSI 6;6~`) — the same family
+        # the workspace pair (`5;5~`/`6;5~`) and P18's editor chords (`1;5H`/`1;5F`) ship on, and
+        # proven the same way: raw bytes on a real pty (`.qwen/tmp/pty_p20.py`), because
+        # `pilot.press` is not evidence that a key works on the wire (§0 P6/P7's rule).
+        # Nothing in 8.2.8 binds Ctrl+Shift with up/down/home/end/pageup/pagedown — measured against
+        # the `Input`, `TextArea`, `DataTable`, `Tree`, `ListView`, `DirectoryTree`, `Select` and
+        # `ScrollableContainer` binding tables, which stop at `ctrl+shift+left/right/a/k` — and no
+        # nhsd app binds them either, so the family is free without moving anything that exists.
+        # PRIORITY for §0's rule: a tiled desktop is driven from the keyboard whatever has focus, so
+        # a key the desktop promises cannot live below a child's binding. The cost is named in the
+        # delivered note: while nhsd runs, a terminal *child* does not receive these six chords.
+        Binding("ctrl+shift+home", "toggle_layout", _("Tile / float this workspace"), priority=True),
+        Binding("ctrl+shift+pageup", "tile_columns(1)", _("Grid: one more column"), priority=True),
+        Binding("ctrl+shift+pagedown", "tile_columns(-1)", _("Grid: one fewer column"), priority=True),
+        Binding("ctrl+shift+up", "tile_swap(-1)", _("Grid: swap window back"), priority=True),
+        Binding("ctrl+shift+down", "tile_swap(1)", _("Grid: swap window forward"), priority=True),
+        Binding("ctrl+shift+end", "tile_cycle(1)", _("Grid: cycle every window's tile"), priority=True),
+        Binding("question_mark", "show_key_help", _("Help")),
     ]
 
     def __init__(
@@ -238,6 +268,8 @@ class WorkspaceScreen(Screen):
         self._manager: Optional[WindowManager] = None
         self._session_save_timer: Optional[Timer] = None
         self._resize_active = False
+        # §11 P20: the edge the "tiling is over capacity" notice fires on (see `_watch_tiling`).
+        self._tiling_blocked = False
         self._restoring = False
         self._samples = 0
         # Counted, not read off the wall clock: the clock tests must be able to assert that ticking
@@ -273,7 +305,9 @@ class WorkspaceScreen(Screen):
         """
         driver = getattr(self.app, "_driver", None)  # textual 8.2.8 exposes no public accessor
         if driver is None or not driver.can_suspend:
-            raise HandoffUnavailable("this terminal cannot be suspended (run nhsd on a real tty)")
+            raise HandoffUnavailable(
+                _("this terminal cannot be suspended (run nhsd on a real tty)")
+            )
         return self.app.suspend()
 
     # -- surface -------------------------------------------------------------------
@@ -313,7 +347,9 @@ class WorkspaceScreen(Screen):
 
     def on_mount(self) -> None:
         self._manager = WindowManager(
-            self.query_one(WindowLayer), workspaces=self._config.shell.workspaces
+            self.query_one(WindowLayer),
+            workspaces=self._config.shell.workspaces,
+            layout=self._config.shell.layout,  # §11 P20: `shell.layout`, the mode a workspace boots in
         )
         # §5/§6: the config service owns the change Signal but needs a mounted DOMNode to own it —
         # the screen hands itself in, once, and every later consumer subscribes to `config.changed`.
@@ -377,8 +413,48 @@ class WorkspaceScreen(Screen):
     def _windows_changed(self, manager: WindowManager) -> None:
         """Signal callback: one refresh for every model change, never per widget (§8)."""
         self._sync_taskbar()
+        self._watch_tiling(manager)
         if not self._restoring:
             self._mark_session_dirty()
+
+    def _tiling_notice(self, sentence: str) -> None:
+        """Name the arithmetic behind a tiling refusal — both numbers, never a silent no-op (§6).
+
+        §11 P23 closes the word-order limit `architecture/21` recorded here: the notice is one
+        whole msgid per case (the callers pass the translated sentence), not a template with a
+        translated reason fragment composed into its slot. The numbers stay data slots.
+        """
+        if self._manager is None:
+            return
+        wanted, fits = self._manager.tiling_fit()
+        min_cols, min_rows = self._manager.tile_floor()
+        self.notify_service.push(
+            _("Tiling"),
+            sentence.format(fits=fits, cols=min_cols, rows=min_rows, wanted=wanted),
+            Severity.WARNING,
+            source="tiling",
+        )
+
+    def _watch_tiling(self, manager: WindowManager) -> None:
+        """§11 P20: say once, not per event, when a tiled workspace no longer fits its layer.
+
+        Edge-triggered on purpose. Opening the window that tips a workspace over `grid_capacity` is
+        the refusal's one case the user did *not* ask for, and the model has already done the only
+        legal thing (moved nothing). A repeat over the same state would be a toast per keystroke.
+        """
+        blocked = manager.is_tiled() and not manager.tiling_possible()
+        if blocked == self._tiling_blocked:
+            return
+        self._tiling_blocked = blocked
+        if blocked:
+            self._tiling_notice(
+                _(
+                    "tiling is over capacity: this desktop tiles {fits} windows at the "
+                    "{cols}×{rows} minimum and {wanted} are visible. Close or minimise one, "
+                    "or grow the terminal — the grid applies itself on the next change. "
+                    "Nothing was moved"
+                )
+            )
 
     def _sync_taskbar(self) -> None:
         if self._manager is None:
@@ -432,14 +508,17 @@ class WorkspaceScreen(Screen):
 
         Settings the settings app tags "restart" or "new window" deliberately do *not* get chased
         here — a half-trusted hot-apply is worse than an honest label. Re-applying the theme,
-        re-arming the two desktop timers and resizing the workspace set covers everything §6 names
-        as live.
+        re-arming the two desktop timers, resizing the workspace set and re-seeding the boot layout
+        cover everything §6 names as live.
         """
         self._rearm_clock()
         self._rearm_sweep()
         self._apply_theme()
         if self._manager is not None:
             self._manager.set_workspace_count(self._config.shell.workspaces)
+            # §11 P20: `shell.layout` is the mode a workspace *boots* in, so a change follows the
+            # workspaces nobody toggled and leaves a hand-tiled one exactly as the user left it.
+            self._manager.set_default_layout(self._config.shell.layout)
 
     def _apply_theme(self) -> None:
         """Register discovered themes and switch to the selected one — live (§11 P6)."""
@@ -452,7 +531,8 @@ class WorkspaceScreen(Screen):
         for problem in service.drain_warnings() + resolve_warnings:
             # Report through the notification service (§5): a bad user theme must be *said*, not
             # merely worked around silently (§6: never fail on a bad file — but never hide it).
-            self.notify_service.push("Theme", problem, Severity.WARNING, source="theme")
+            # `problem` is service-composed text (paths/notes), inserted as data, never marked.
+            self.notify_service.push(_("Theme"), problem, Severity.WARNING, source="theme")
         if definition is not None and definition.name in app.available_themes:
             app.theme = definition.name
 
@@ -465,7 +545,9 @@ class WorkspaceScreen(Screen):
         loaded = self.session_service.load()
         for problem in loaded.warnings:
             # §6's rule for state files too: a broken session says so and the desktop starts.
-            self.notify_service.push("Session", problem, Severity.WARNING, source="session")
+            # `problem` is service-composed diagnostic text (paths, reprs of file data), never
+            # a fixed UI string, so it is inserted as data and not marked.
+            self.notify_service.push(_("Session"), problem, Severity.WARNING, source="session")
         if not loaded.windows:
             return
         # Not a worker: this is called from `on_mount` itself, and a worker scheduled *during*
@@ -491,6 +573,17 @@ class WorkspaceScreen(Screen):
         try:
             manager = self._manager
             count = max(1, manager.workspace_count)
+            # §11 P20 first, before a single window opens: an entry that arrives on a workspace
+            # already in tiled mode is laid out by the same `open` path any window uses, so applying
+            # the modes here means the restored desktop is tiled from the first window rather than
+            # re-arranged under one window at a time. Out-of-range indexes are clamped like the
+            # workspace field already is, and an unknown mode never reached this code at all —
+            # `services/session.py` answered it with a warning and `floating` (§6).
+            for saved in loaded.layouts:
+                index = min(max(0, saved.workspace), count - 1)
+                manager.set_layout(saved.mode, index)
+                if saved.columns is not None:
+                    manager.set_layout_columns(saved.columns, index)
             for entry in loaded.windows:
                 if self.context is None:
                     return  # desktop torn down mid-restore; nothing left to open into
@@ -499,9 +592,11 @@ class WorkspaceScreen(Screen):
                     # not fit the session file. Restoring it from disk would present old bytes as
                     # the user's work — the honest answer is to skip it and say so loudly.
                     self.notify_service.push(
-                        "Session",
-                        f"{entry.app_id}: unsaved changes from the previous session were too "
-                        "large to keep; the window was not restored",
+                        _("Session"),
+                        _(
+                            "{app}: unsaved changes from the previous session were too "
+                            "large to keep; the window was not restored"
+                        ).format(app=entry.app_id),
                         Severity.WARNING,
                         source="session",
                     )
@@ -518,6 +613,11 @@ class WorkspaceScreen(Screen):
                     manager.maximise(record)
                 if entry.active:
                     manager.remember_active(workspace, record)
+            # One reflow to finish: each window's saved *floating* rectangle was applied through
+            # `apply_desired`, which is where a tiled workspace's last word would otherwise come from
+            # — and the last window opened has not been re-tiled by a later `open` yet. The grid is
+            # the arrangement's answer, so it gets the last word (§11 P20).
+            manager.retile()
             target = min(max(0, loaded.workspace), count - 1)
             if target != manager.workspace:
                 manager.switch_workspace(target)
@@ -547,6 +647,10 @@ class WorkspaceScreen(Screen):
                 # Clamped like every other geometry (§4): a window remembered from a bigger
                 # terminal comes back *inside* this one, not off it.
                 self.window_manager.apply_desired(record, *geometry)
+                # §11 P20: on a tiled workspace the reflow inside `open` already cached the cascade
+                # slot as this window's floating rectangle. The file knows better — hand the answer
+                # over, so leaving tiling after a restart returns the window where it actually was.
+                self.window_manager.remember_floating_geometry(record, *geometry)
             loader = getattr(record.content, "load_state", None)
             if callable(loader) and entry.app_state:
                 try:
@@ -557,8 +661,10 @@ class WorkspaceScreen(Screen):
         except Exception as error:  # noqa: BLE001 - a failed window must not fail the session
             LOG.warning("session: cannot restore %s: %s", entry.app_id, type(error).__name__)
             self.notify_service.push(
-                "Session",
-                f"{entry.app_id} could not be restored ({type(error).__name__}); skipped",
+                _("Session"),
+                _("{app} could not be restored ({error}); skipped").format(
+                    app=entry.app_id, error=type(error).__name__
+                ),
                 Severity.WARNING,
                 source="session",
             )
@@ -585,8 +691,8 @@ class WorkspaceScreen(Screen):
         if not self.session_service.save(state):
             # A session that will not write is a warning, not a crash: the desktop stays up (§6).
             self.notify_service.push(
-                "Session",
-                f"{self.session_service.path}: could not write the session file",
+                _("Session"),
+                _("{path}: could not write the session file").format(path=self.session_service.path),
                 Severity.WARNING,
                 source="session",
             )
@@ -605,13 +711,20 @@ class WorkspaceScreen(Screen):
         for record in manager.z_order:
             if record.app_id is None:
                 continue
+            # §11 P20: on a tiled workspace the record's live geometry *is* the cell the grid gave it,
+            # and a cell is derivable from the arrangement plus the layer — the floating rectangle is
+            # not. So the file carries `floating_geometry` when the tiler has cached one, which is what
+            # lets a tiled session restart tiled, come back with the same grid, and still hand every
+            # window its original rectangle when the user leaves tiling. A floating workspace has no
+            # cache and writes exactly what P7 wrote.
+            x, y, cols, rows = record.floating_geometry or record.geometry
             entry: dict = {
                 "app": record.app_id,
                 "workspace": record.workspace,
-                "x": record.x,
-                "y": record.y,
-                "cols": record.cols,
-                "rows": record.rows,
+                "x": x,
+                "y": y,
+                "cols": cols,
+                "rows": rows,
                 "state": record.state.value,
                 "active": manager.active_for(record.workspace) is record,
             }
@@ -619,7 +732,32 @@ class WorkspaceScreen(Screen):
             if app_state:
                 entry["app_state"] = app_state
             windows.append(entry)
-        return {"version": 1, "workspace": manager.workspace, "windows": windows}
+        state: dict = {
+            "version": SCHEMA_VERSION,
+            "workspace": manager.workspace,
+            "windows": windows,
+        }
+        # §11 P20's field, written only where it deviates (§6's `overrides_of` rule for the config
+        # file, applied to state): a desktop with nothing but floating workspaces writes the same
+        # three keys P7 wrote, and an older nhsd reads it as if this phase never happened.
+        layouts = self._layout_snapshot(manager)
+        if layouts:
+            state["layouts"] = layouts
+        return state
+
+    def _layout_snapshot(self, manager: WindowManager) -> list[dict]:
+        """Every workspace whose arrangement or grid shape differs from the shipped default."""
+        entries: list[dict] = []
+        for index in range(manager.workspace_count):
+            mode = manager.layout(index)
+            columns = manager.layout_columns(index)
+            if mode == self._config.shell.layout and columns is None:
+                continue
+            entry: dict = {"workspace": index, "mode": mode}
+            if columns is not None:
+                entry["columns"] = columns
+            entries.append(entry)
+        return entries
 
     def _app_state_for(self, record: WindowRecord) -> dict:
         """Ask the body, generically (§3's `save_state` hook); a refusal or a bad shape is data (§6)."""
@@ -675,9 +813,11 @@ class WorkspaceScreen(Screen):
         names = ", ".join(lost[:3]) + (" …" if len(lost) > 3 else "")
         self.app.push_screen(
             ConfirmScreen(
-                "Quit nhsd?",
-                f"These windows hold changes the session cannot bring back: {names}.",
-                hint="y quit anyway · n/esc stay",
+                _("Quit nhsd?"),
+                _("These windows hold changes the session cannot bring back: {names}.").format(
+                    names=names
+                ),
+                hint=_("y quit anyway · n/esc stay"),
             ),
             self._quit_answer,
         )
@@ -750,8 +890,10 @@ class WorkspaceScreen(Screen):
         except Exception as error:  # noqa: BLE001 - discovery must never brick the desktop (§6)
             LOG.warning("applications: scan failed (%s)", type(error).__name__)
             self.notify_service.push(
-                "Applications",
-                f"application discovery failed ({type(error).__name__}); first-party apps unaffected",
+                _("Applications"),
+                _(
+                    "application discovery failed ({error}); first-party apps unaffected"
+                ).format(error=type(error).__name__),
                 "warning",
                 source="applications",
             )
@@ -759,14 +901,14 @@ class WorkspaceScreen(Screen):
         warnings = self.applications.drain_warnings()
         for problem in warnings[:3]:
             # A bounded set of the entries the service skipped — report, don't hide (§6). Paths
-            # and names are untrusted text, so markup is off (§9).
+            # and names are untrusted text, so markup is off (§9). `problem` is service data.
             self.notify_service.push(
-                "Applications", problem, "warning", source="applications"
+                _("Applications"), problem, "warning", source="applications"
             )
         if len(warnings) > 3:
             self.notify_service.push(
-                "Applications",
-                f"{len(warnings) - 3} more desktop entries were skipped",
+                _("Applications"),
+                _("{count} more desktop entries were skipped").format(count=len(warnings) - 3),
                 "info",
                 source="applications",
             )
@@ -863,6 +1005,55 @@ class WorkspaceScreen(Screen):
         if self._manager is not None and self._manager.active is not None:
             self.window_manager.minimise(self._manager.active)
 
+    # -- tiling (§11 P20) -------------------------------------------------------------
+
+    def action_toggle_layout(self) -> None:
+        """Flip the workspace on screen between free-floating and the grid (§4's geometry, §20's mode).
+
+        The screen's job is the door and the words; `WindowManager` decides where windows go, and this
+        method never places a rectangle itself. Saying the limitation out loud is also the door's job:
+        a set too large for the layer is refused by the manager (§11 P20's gate 1), and the honest
+        answer is the two numbers, not silence (§6: a bad state says so and the desktop carries on).
+        """
+        if self._manager is None:
+            return
+        manager = self.window_manager
+        asked = FLOATING if manager.is_tiled() else TILED
+        mode = manager.toggle_layout()
+        if mode == asked:
+            return  # the mode took effect (or the workspace was already where the key asks)
+        self._tiling_notice(
+            _(
+                "tiling refused: this desktop tiles {fits} windows at the {cols}×{rows} "
+                "minimum and {wanted} are visible. Close or minimise one, or grow the "
+                "terminal — the grid applies itself on the next change. Nothing was moved"
+            )
+        )
+
+    def action_tile_columns(self, delta: int = 1) -> None:
+        """The grid's one size axis: pin this workspace's column count one wider or narrower.
+
+        §20 names three operations on that axis — ratio ±, shrink, expand — and a layout of identical
+        cells has only the one: shrinking a window *is* adding a column to the grid, so the pair of
+        keys below carries all three names and no second size knob was invented to make the list look
+        complete. Deliberately silent in floating mode: there is no grid to reshape.
+        """
+        if self._manager is None:
+            return
+        self.window_manager.adjust_layout_columns(int(delta))
+
+    def action_tile_swap(self, delta: int = 1) -> None:
+        """Exchange the active window's tile with its neighbour in the grid (§20's "cycle swap")."""
+        if self._manager is None:
+            return
+        self.window_manager.tile_swap(int(delta))
+
+    def action_tile_cycle(self, delta: int = 1) -> None:
+        """Rotate every window's tile by `delta` cells, focus staying on the same window."""
+        if self._manager is None:
+            return
+        self.window_manager.tile_cycle(int(delta))
+
     def action_switch_workspace(self, index: int) -> None:
         """`alt+N` (§4). Out-of-range indexes do nothing — the WM's own range check answers."""
         if self._manager is not None:
@@ -895,10 +1086,10 @@ class WorkspaceScreen(Screen):
             return
         self.app.push_screen(
             PromptScreen(
-                "Run a command",
-                "Runs as you, with no shell: pipes, redirects and wildcards are arguments, not syntax.",
+                _("Run a command"),
+                _("Runs as you, with no shell: pipes, redirects and wildcards are arguments, not syntax."),
                 placeholder="df -h",
-                hint="enter to run · esc to cancel",
+                hint=_("enter to run · esc to cancel"),
             ),
             self._command_prompt_closed,
         )
@@ -968,10 +1159,18 @@ class WorkspaceScreen(Screen):
             return
         self.app.push_screen(
             ChoiceScreen(
-                "Session",
-                "Restart this desktop, or ask the machine itself. Power actions are "
-                "confirmed one by one, naming the machine, and nothing is ever elevated.",
+                _("Session"),
+                _(
+                    "Restart the desktop or request a machine power action. Power actions "
+                    "require individual confirmation and never use privilege escalation."
+                ),
                 SESSION_CHOICES,
+                # §11 P23: a footer of its own. The `ChoiceScreen` default repeats every option
+                # label a second time (lower-cased) under the row that just showed the same
+                # keys and labels — the redundancy `architecture/23`'s sweep found on this
+                # dialog. The row above is the list; the footer says only what the row cannot:
+                # digits work, and `enter` takes the affirmative first option.
+                hint=_("1-4 or letter picks · enter restarts · esc cancels"),
             ),
             self._session_menu_closed,
         )
@@ -990,7 +1189,7 @@ class WorkspaceScreen(Screen):
             return
         title, question = power_confirmation_text(choice, self.system.hostname)
         self.app.push_screen(
-            ConfirmScreen(title, question, hint="y send · n/esc stay"),
+            ConfirmScreen(title, question, hint=_("y send · n/esc stay")),
             lambda agreed: self._power_request(choice, argv) if agreed else None,
         )
 
@@ -1024,22 +1223,32 @@ class WorkspaceScreen(Screen):
         settled = await self.launcher.await_exit(launch, timeout=POWER_SETTLE_SECONDS)
         if launch.state is ProcessState.FAILED:
             # Not on PATH, not executable: the user's own next command is the honest advice (§9).
+            # `launch.command` is argv (a command the user runs) — external-interface data, inserted
+            # after translation, never marked.
             self.notify_service.push(
                 label,
-                f"{launch.error or 'failed to start'} — run this yourself: {launch.command}",
+                _("{detail} — run this yourself: {command}").format(
+                    detail=launch.error or _("failed to start"), command=launch.command
+                ),
                 Severity.ERROR,
                 source="power",
             )
         elif launch.exit_code:
             self.notify_service.push(
                 label,
-                f"refused ({launch.exit_text}) — run this yourself: {launch.command}",
+                _("{detail} — run this yourself: {command}").format(
+                    detail=_("refused ({exit_text})").format(exit_text=launch.exit_text),
+                    command=launch.command,
+                ),
                 Severity.WARNING,
                 source="power",
             )
         elif launch.exit_code == 0:
             self.notify_service.push(
-                label, f"{launch.command} sent to the machine.", Severity.INFO, source="power"
+                label,
+                _("{command} sent to the machine.").format(command=launch.command),
+                Severity.INFO,
+                source="power",
             )
         elif not settled:  # pragma: no cover - logind answers immediately; a hanging client is its
             # own story: the launcher's report will surface it whenever it settles (§8: bounded wait).

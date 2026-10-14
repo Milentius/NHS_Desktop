@@ -44,6 +44,7 @@ from nhsd.services.launcher import LauncherService, Launch, ProcessState
 from nhsd.services.theme import Capability, detect_capability
 from nhsd.settings import LauncherSettings, TERMINAL_MODES
 from nhsd.term import TERM as MODEL_TERM
+from nhsd.util.i18n import _
 
 #: The line window's chrome rows around the log: note + input + status. The pty's size is
 #: the log's, and this number is the only place that knows the layout's cost.
@@ -58,8 +59,8 @@ SCREEN_CHROME_ROWS = 2
 #: `geometry.DEFAULT_SIZE` (48 minus borders and the Input's own padding), and neither a
 #: one-row `Static` nor an `Input` renders a second wrapped line (§0 P7: the placeholder
 #: that "never appeared on the real terminal" was this, not a routing bug).
-INTRO = "[dim]real pty · one line per enter[/dim]"
-INTRO_SCREEN = "[dim]real pty · screen model[/dim]"
+INTRO = "[dim]" + _("real pty · one line per enter") + "[/dim]"
+INTRO_SCREEN = "[dim]" + _("real pty · screen model") + "[/dim]"
 
 
 def shell_argv() -> tuple[str, ...]:
@@ -90,7 +91,7 @@ def child_terminal(capability: Capability) -> tuple[str, dict[str, str]]:
 class TerminalView(Vertical):
     """A live shell session inside a desktop window — as a screen, or as lines."""
 
-    window_title = "Terminal"
+    window_title = _("Terminal")
 
     DEFAULT_CSS = """
     TerminalView {
@@ -124,13 +125,14 @@ class TerminalView(Vertical):
     # reclaims it for the window close and posts the window's own message, so the
     # taskbar/x/ctrl+w/dialog all still pass through the single path (§1).
     BINDINGS = [
-        Binding("ctrl+w", "close_window_request", "Close", priority=True),
+        Binding("ctrl+w", "close_window_request", _("Close"), priority=True),
     ]
 
     #: The note line: what this window is, at 1 row, at the 30-column minimum (§0 P4 lesson:
     #: every child of this view is height 1 or 1fr, or it silently pushes the row below off-frame).
-    NOTE = "[b]Terminal[/b] [dim]· pty · line mode[/dim]"
-    NOTE_SCREEN = "[b]Terminal[/b] [dim]· pty · screen model[/dim]"
+    #: §11 P21: the app name stays as spelled; the descriptive tail is the marked label.
+    NOTE = "[b]" + _("Terminal") + "[/b] [dim]" + _("· pty · line mode") + "[/dim]"
+    NOTE_SCREEN = "[b]" + _("Terminal") + "[/b] [dim]" + _("· pty · screen model") + "[/dim]"
 
     def __init__(
         self,
@@ -215,7 +217,7 @@ class TerminalView(Vertical):
             # 27 chars: it must fit the default window's input row, and the class matters more
             # than the length — Textual's `Input` is a height-3 box whose two-row `tall` border
             # swallows a `height: 1` override whole, leaving *zero* content rows (§0 P7).
-            entry = Input(placeholder="enter sends · ctrl+w closes", id="terminal-input")
+            entry = Input(placeholder=_("enter sends · ctrl+w closes"), id="terminal-input")
             entry.add_class("-textual-compact")
             yield entry
         yield Static(INTRO_SCREEN if self._mode == "screen" else INTRO, id="terminal-status")
@@ -409,13 +411,13 @@ class TerminalView(Vertical):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if self._launch is None or not self._launch.alive:
-            self._paint_status(note="session ended — ctrl+w closes the window")
+            self._paint_status(note=_("session ended — ctrl+w closes the window"))
             event.input.value = ""
             return
         text = event.value
         event.input.value = ""  # the line goes to the child; the widget keeps nothing
         if not self._launcher.write_pty(self._launch, text + "\n"):
-            self._paint_status(note="the session is gone — ctrl+w closes the window")
+            self._paint_status(note=_("the session is gone — ctrl+w closes the window"))
 
     # -- surface messages ----------------------------------------------------------------
 
@@ -435,14 +437,14 @@ class TerminalView(Vertical):
     def on_screen_surface_model_stopped(self, message: ScreenSurface.ModelStopped) -> None:
         """The §6 degrade path: the model latched, the window says so, the notification
         service has said it too (§5), and every lifecycle door still works."""
-        self._model_note = f"model stopped ({message.reason})"
+        self._model_note = _("model stopped ({reason})").format(reason=message.reason)
         self._disable_input()
         self._paint_status()
         notify = getattr(self.screen, "notify_service", None)
         if notify is not None:
             notify.push(
                 self.window_title,
-                f"the screen model stopped: {message.reason}",
+                _("the screen model stopped: {reason}").format(reason=message.reason),
                 "error",
                 source="terminal",
             )
@@ -503,7 +505,7 @@ class TerminalView(Vertical):
         if status is None:
             return
         marker = "[cyan]●[/cyan]"
-        detail = "starting"
+        detail = _("starting")
         run = self._launch
         if run is not None:
             marker = {
@@ -512,7 +514,7 @@ class TerminalView(Vertical):
                 ProcessState.FAILED: "[red]✗[/red]",
                 ProcessState.STOPPED: "[yellow]■[/yellow]",
             }[run.state]
-            detail = run.exit_text if run.state is not ProcessState.RUNNING else "running"
+            detail = run.exit_text if run.state is not ProcessState.RUNNING else _("running")
             if run.state is ProcessState.RUNNING and self._mode == "screen":
                 # The shape *is* the running state — size, claim, tier. Keeping the word
                 # "running" alongside it pushed `xterm-256color→256` past the status row's
@@ -522,13 +524,13 @@ class TerminalView(Vertical):
         if self._model_note and run is not None and run.alive:
             detail = f"{detail} · [red]{escape(self._model_note)}[/red]"
         text = (
-            f"{marker} [b]{escape(run.title if run is not None else 'Terminal')}[/b] "
+            f"{marker} [b]{escape(run.title if run is not None else _('Terminal'))}[/b] "
             f"[dim]{detail}[/dim]"
         )
         if note:
             text += f" [yellow]{escape(note)}[/yellow]"
         if run is not None and run.dropped and self._mode == "line":
-            text += f" [dim]{run.dropped} lines dropped[/dim]"
+            text += " [dim]" + _("{count} lines dropped").format(count=run.dropped) + "[/dim]"
         if text != self._last_status:  # §8: unchanged text emits no bytes
             self._last_status = text
             status.update(text)
@@ -539,10 +541,10 @@ class TerminalView(Vertical):
         surface = self._surface
         capability = self._capability
         tier = {
-            Capability.TRUECOLOR: "truecolour",
+            Capability.TRUECOLOR: _("truecolour"),
             Capability.EIGHT_BIT: "256",
-            Capability.STANDARD: "8-colour",
-            Capability.NONE: "mono",
+            Capability.STANDARD: _("8-colour"),
+            Capability.NONE: _("mono"),
         }[capability]
         if surface is None:
             return tier

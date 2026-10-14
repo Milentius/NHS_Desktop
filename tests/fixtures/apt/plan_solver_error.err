@@ -1,0 +1,7 @@
+E: Unable to correct problems, you have held broken packages.
+E: The following information from --solver 3.0 may provide additional context:
+   Unable to satisfy dependencies. Reached two conflicting decisions:
+   1. curl:arm64=8.21.0-2~bpo13+1 is selected as an upgrade
+   2. curl:arm64=8.21.0-2~bpo13+1 Depends libcurl4t64 (= 8.21.0-2~bpo13+1)
+      but none of the choices are installable:
+      - libcurl4t64:arm64=8.21.0-2~bpo13+1 is not selected for install

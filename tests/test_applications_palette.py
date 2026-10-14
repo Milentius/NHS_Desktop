@@ -223,6 +223,51 @@ class LaunchRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(title, "Htop")
         self.assertEqual(desktop.launcher.exec_calls, [])  # NOT the batch/capture path
 
+    # -- §11 P23 item E: the external-terminal wrapper, routed to its intended terminal --------
+
+    async def test_wrapper_entry_runs_the_wrapped_program_in_nhsds_terminal(self):
+        """`x-terminal-emulator -e rsetup` (the real rsetup.desktop on this box) is an
+        interactive command wearing a GUI label: the wrapped program reaches NHSD's own
+        terminal door with NO terminal window open first — the wrapper itself never spawns."""
+        entry = build_entry("x-terminal-emulator -e rsetup", name="rsetup")
+        desktop = await self._route(entry)
+        content, title = desktop.wm.opened[0]
+        self.assertIsInstance(content, TerminalView)
+        self.assertEqual(content._argv, ("rsetup",))
+        self.assertEqual(title, "rsetup")
+        self.assertEqual(desktop.launcher.exec_calls, [])  # never the batch/capture path
+
+    async def test_wrapper_options_before_e_are_dropped_with_the_wrapper(self):
+        """The wrapper's own configuration arguments configured an emulator that never runs."""
+        entry = build_entry("x-terminal-emulator -geometry 80x24 -e rsetup --flag two", name="rsetup2")
+        desktop = await self._route(entry)
+        content, _ = desktop.wm.opened[0]
+        self.assertEqual(content._argv, ("rsetup", "--flag", "two"))
+
+    async def test_wrapper_without_payload_stays_on_the_batch_path(self):
+        """`-e` with nothing after it asked for nothing; the bare wrapper name alone is not a
+        rewritable request either — the ordinary (visible, honest) launch path stands."""
+        for exec_line in ("x-terminal-emulator", "x-terminal-emulator -e",
+                          "x-terminal-emulator --name t"):
+            with self.subTest(exec_line):
+                entry = build_entry(exec_line, name="Bare")
+                desktop = await self._route(entry)
+                content, _ = desktop.wm.opened[0]
+                self.assertNotIsInstance(content, TerminalView)
+                self.assertTrue(desktop.launcher.exec_calls, "the batch path ran as before")
+
+    async def test_gui_entries_never_touch_the_wrapper_rule(self):
+        """Ordinary applications keep the P16 behaviour exactly: argv[0] must *be* the wrapper
+        name — a lookalike prefix, or any other program with an `-e` argument, is untouched."""
+        entry = build_entry("x-terminal-emulatorx -e nope", name="Fakeout")
+        desktop = await self._route(entry)
+        self.assertEqual(desktop.launcher.exec_calls,
+                         [("x-terminal-emulatorx", "-e", "nope")])
+        entry = build_entry("mytool -e config", name="Mytool")
+        desktop = await self._route(entry)
+        self.assertEqual(desktop.launcher.exec_calls, [("mytool", "-e", "config")])
+        self.assertNotIsInstance(desktop.wm.opened[0][0], TerminalView)
+
     async def test_non_terminal_opens_the_capture_window(self):
         entry = build_entry(f"{sys.executable} --version", name="Py")
         desktop = await self._route(entry)

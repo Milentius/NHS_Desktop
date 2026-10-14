@@ -1,0 +1,23 @@
+nhsd — source/build notes (P22)
+
+Build prerequisites on a Debian 13 host (this is the build target; the recipe is
+for in-place builds on the SBC, per architecture/22):
+
+  sudo apt install debhelper python3-venv          # debhelper pulls dpkg-dev etc.
+  .venv/bin/python -m pip download -r debian/vendor-requirements.txt -d debian/vendor
+
+Then, from the repository root:
+
+  dpkg-buildpackage -us -uc -b
+
+Products land one directory up: nhsd_0.0.0_all.deb (plus .changes/.buildinfo).
+A native source tarball — which embeds debian/vendor/, so a rebuild of the produced
+source needs no network — is made explicitly by `dpkg-buildpackage -us -uc -S`.
+Clean the staging tree with `dpkg-buildpackage -uc -T clean` or
+`debian/rules clean`.
+
+The tree deliberately has no dh-python/pybuild step: debian/rules stages the app
+plus its pinned, verified dependency closure into a private /opt/nhsd interpreter
+prefix (measured reason: trixie's python3-textual 2.1.2 crash-boots this desktop).
+See architecture/22-debian-packaging-system-config.md for the decision, the
+version-drift consequences, and the lintian triage.

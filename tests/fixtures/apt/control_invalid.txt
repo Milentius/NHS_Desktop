@@ -1,0 +1,14 @@
+ orphan continuation before any field
+Package: broken
+Not A Field: a key with spaces cannot be a control field
+Version: 1.0
+Description: A broken record
+ still the description, because a leading space continues the last field
+Package:
+Version:
+Size: not-a-number
+Description: empty field names and values must not raise
+ .
+Package: unterminated
+Version: 3.0
+Description: the file ends with no blank line after this stanza

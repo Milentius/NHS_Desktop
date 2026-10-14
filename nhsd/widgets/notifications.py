@@ -28,6 +28,8 @@ from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import ListItem, ListView, Static
 
+from nhsd.util.i18n import _
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from nhsd.services.notify import Notification, NotifyService
 
@@ -39,12 +41,19 @@ READ_MARKER = "○"
 
 #: The hint line. It is also the documentation of the read/clear semantics in the place the user
 #: is standing when the semantics apply (§7: self-describing over SSH).
-TRAY_HINTS = "up/down row · enter read · a all read · c clear · esc close"
+TRAY_HINTS = _("up/down row · enter read · a all read · c clear · esc close")
 
 #: Severity is shown as its full word, coloured for the terminals that have colour and *worded*
 #: for the ones that do not (§6). `str` values double as the style names on purpose: a severity
 #: that ever gains a fourth level paints dim-default rather than raising in a view.
 _SEVERITY_STYLES = {"error": "bold red", "warning": "yellow", "info": "dim"}
+
+#: §11 P21: what the severity word *looks like* on screen. The enum value stays the wire/API
+#: word (it is the style key above and the stored value in the service); only the rendered name
+#: is a marked UI string — "notification titles and severity names" is a defined surface. The
+#: marks resolve per render, so a catalogue installed before the process started answers here.
+def severity_word(value: str) -> str:
+    return {"error": _("error"), "warning": _("warning"), "info": _("info")}.get(value, value)
 
 
 def notification_row(notification: "Notification", unread: bool) -> str:
@@ -52,11 +61,12 @@ def notification_row(notification: "Notification", unread: bool) -> str:
     stamp = time.strftime("%H:%M:%S", time.localtime(notification.at))
     severity = notification.severity.value
     style = _SEVERITY_STYLES.get(severity, "dim")
+    shown = severity_word(severity)
     marker = UNREAD_MARKER if unread else READ_MARKER
     source = f" [dim]({escape(notification.source)})[/dim]" if notification.source else ""
     body = f" [dim]{escape(notification.body)}[/dim]" if notification.body else ""
     return (
-        f"{marker} [dim]{stamp}[/dim] [{style}]{severity:<7}[/] "
+        f"{marker} [dim]{stamp}[/dim] [{style}]{shown:<7}[/] "
         f"[b]{escape(notification.title)}[/b]{body}{source}"
     )
 
@@ -97,9 +107,9 @@ class NotificationHistoryScreen(ModalScreen[None]):
     # and `c` are safe because 8.2.8's `ListView`/`ListItem` bind no letters (measured against
     # its BINDINGS: enter/up/down only).
     BINDINGS = [
-        Binding("escape", "dismiss_tray", "Close"),
-        Binding("a", "mark_all_read", "Read all"),
-        Binding("c", "clear_history", "Clear"),
+        Binding("escape", "dismiss_tray", _("Close")),
+        Binding("a", "mark_all_read", _("Read all")),
+        Binding("c", "clear_history", _("Clear")),
     ]
 
     def __init__(self, service: "NotifyService") -> None:
@@ -114,7 +124,7 @@ class NotificationHistoryScreen(ModalScreen[None]):
         yield Vertical(
             Static("", id="tray-header"),
             ListView(id="tray-list"),
-            Static("History is empty — nothing has been posted, or you cleared it. (0 unread)",
+            Static(_("History is empty — nothing has been posted, or you cleared it. (0 unread)"),
                    id="tray-empty"),
             Static(f"[dim]{TRAY_HINTS}[/dim]", id="tray-help"),
             id="tray-box",
@@ -142,8 +152,11 @@ class NotificationHistoryScreen(ModalScreen[None]):
         unread = self._service.unread_count
         header = self.query_one("#tray-header", Static)
         header.update(
-            f"[b]Notifications[/b]  [dim]{len(self._notes)} in history "
-            f"(limit {self._service.limit}) · {unread} unread[/dim]"
+            f"[b]{_('Notifications')}[/b]  [dim]"
+            + _("{} in history (limit {}) · {} unread").format(
+                len(self._notes), self._service.limit, unread
+            )
+            + "[/dim]"
         )
         listing = self.query_one(ListView)
         placeholder = self.query_one("#tray-empty", Static)

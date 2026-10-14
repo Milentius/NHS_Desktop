@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Optional
 from rich.markup import escape
 from textual.widgets import Static
 
+from nhsd.util.i18n import _
 from nhsd.util.text import fit, human_bytes, strip_control
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -58,7 +59,7 @@ class DesktopPanel(Static):
         self._show_hostname = show_hostname
         self._show_terminal_info = show_terminal_info
         self._show_metrics = show_metrics
-        self._hostname = strip_control(socket.gethostname()).split(".")[0] or "host"
+        self._hostname = strip_control(socket.gethostname()).split(".")[0] or _("host")
         self._metrics: "Optional[SystemSnapshot]" = None
         self._last_text = ""
         self.updates = 0
@@ -85,12 +86,14 @@ class DesktopPanel(Static):
             return []
         snapshot = self._metrics
         out = []
+        # Each entry is a fixed label template with one measured number inserted after
+        # translation — the number is data, the words are the marked surface (§13).
         if snapshot.load is not None:
-            out.append(f"load {snapshot.load[0]:.2f}")
+            out.append(_("load {value}").format(value=f"{snapshot.load[0]:.2f}"))
         if snapshot.memory_available is not None:
-            out.append(f"mem {human_bytes(snapshot.memory_available)}")
+            out.append(_("mem {value}").format(value=human_bytes(snapshot.memory_available)))
         if snapshot.cpu_percent is not None:
-            out.append(f"cpu {snapshot.cpu_percent:.0f}%")
+            out.append(_("cpu {value}").format(value=f"{snapshot.cpu_percent:.0f}%"))
         return out
 
     @staticmethod

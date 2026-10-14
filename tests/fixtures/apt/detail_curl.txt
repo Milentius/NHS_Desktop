@@ -1,0 +1,58 @@
+Package: curl
+Version: 8.21.0-2~bpo13+1
+Installed-Size: 510
+Maintainer: Debian Curl Maintainers <team+curl@tracker.debian.org>
+Architecture: arm64
+Depends: libcurl4t64 (= 8.21.0-2~bpo13+1), libc6 (>= 2.34), zlib1g (>= 1:1.1.4)
+Recommends: bash-completion
+Description-en: command line tool for transferring data with URL syntax
+ curl is a command line tool for transferring data with URL syntax, supporting
+ DICT, FILE, FTP, FTPS, GOPHER, HTTP, HTTPS, IMAP, IMAPS, LDAP, LDAPS, POP3,
+ POP3S, RTMP, RTSP, SCP, SFTP, SMTP, SMTPS, TELNET and TFTP.
+ .
+ curl supports SSL certificates, HTTP POST, HTTP PUT, FTP uploading, HTTP form
+ based upload, proxies, cookies, user+password authentication (Basic, Digest,
+ NTLM, Negotiate, kerberos...), file transfer resume, proxy tunneling and a
+ busload of other useful tricks.
+Description-md5: f83293d10df083ae6f7bb7d01642913c
+Multi-Arch: foreign
+Homepage: https://curl.se/
+Section: web
+Priority: optional
+Filename: pool/main/c/curl/curl_8.21.0-2~bpo13+1_arm64.deb
+Size: 281620
+SHA256: 3ad4037b690d11b8ab630c0b1dff9b152a760144f00e9a4265c71ca5ea52ca22
+
+Package: curl
+Version: 8.14.1-2+deb13u5
+Installed-Size: 503
+Maintainer: Debian Curl Maintainers <team+curl@tracker.debian.org>
+Architecture: arm64
+Depends: libc6 (>= 2.34), libcurl4t64 (= 8.14.1-2+deb13u5), zlib1g (>= 1:1.1.4)
+Recommends: bash-completion
+Description-en: command line tool for transferring data with URL syntax
+ curl is a command line tool for transferring data with URL syntax, supporting
+ DICT, FILE, FTP, FTPS, GOPHER, HTTP, HTTPS, IMAP, IMAPS, LDAP, LDAPS, POP3,
+ POP3S, RTMP, RTSP, SCP, SFTP, SMTP, SMTPS, TELNET and TFTP.
+ .
+ curl supports SSL certificates, HTTP POST, HTTP PUT, FTP uploading, HTTP form
+ based upload, proxies, cookies, user+password authentication (Basic, Digest,
+ NTLM, Negotiate, kerberos...), file transfer resume, proxy tunneling and a
+ busload of other useful tricks.
+Description-md5: f83293d10df083ae6f7bb7d01642913c
+Multi-Arch: foreign
+Homepage: https://curl.se/
+Tag: implemented-in::c, interface::commandline, network::client,
+ protocol::ftp, protocol::gopher, protocol::http, protocol::imap,
+ protocol::ipv6, protocol::kerberos, protocol::ldap, protocol::pop3,
+ protocol::sftp, protocol::smtp, protocol::ssh, protocol::ssl,
+ protocol::telnet, protocol::tftp, role::program, scope::utility,
+ use::downloading, use::synchronizing, use::transmission,
+ works-with::file, works-with::mail
+Section: web
+Priority: optional
+Filename: pool/main/c/curl/curl_8.14.1-2+deb13u5_arm64.deb
+Size: 262460
+MD5sum: 2aff1a2136338c8aa8d1b51d2c59437d
+SHA256: 3ea9ea868ffaddb2aba840b52dcd1e59b74dbe625f0c4c4e2458c9d01bc03e6f
+

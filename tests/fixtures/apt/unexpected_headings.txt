@@ -1,0 +1,12 @@
+WARNING: apt does not have a stable CLI interface. Use with caution in scripts.
+
+Listing...
+Énumération...
+Progress: [  0% ] [ working ]
+Reading package lists... Done
+Building dependency tree... Done
+aalib1%%%%un %%%%
+adbd%%34.0.5-12%%ii %%arm64%%utils
+  unexpected leading whitespace row
+	
+dpkg-query: no packages found matching

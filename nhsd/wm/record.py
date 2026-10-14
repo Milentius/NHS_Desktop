@@ -49,6 +49,12 @@ class WindowRecord:
     # Geometry to return to when leaving MAXIMISED. Only maximise uses it, which is why it is
     # ``None`` in every other state rather than a general undo stack.
     restore_geometry: Optional[tuple[int, int, int, int]] = field(default=None, repr=False)
+    # §11 P20: geometry to return to when the window's workspace leaves TILED — the field the tiler
+    # writes the moment it first moves the window, and nothing else. The same single-purpose cache as
+    # `restore_geometry` above (that one belongs to maximise, this one to the layout mode), which is
+    # what makes tiled→floating an exact restoration rather than a fresh cascade. ``None`` in floating
+    # mode, where there is nothing to come back from.
+    floating_geometry: Optional[tuple[int, int, int, int]] = field(default=None, repr=False)
 
     @property
     def geometry(self) -> tuple[int, int, int, int]:

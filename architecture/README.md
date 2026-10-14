@@ -63,8 +63,31 @@ surface — copy, move with a recorded cross-device refusal, confirmed rename-co
 registry-driven open-with (the paste-into-directory clipboard model stays parked, recorded in
 `14-file-operations-completion.md`); P15 shipped the global file-*path* index and the Search app
 — bounded background walk, disposable SQLite cache, event-driven deltas, `textual.fuzzy` ranking
-(content search/FTS is the recorded split, recorded in `15-global-search-index.md`). P16+ remain
-plans.)*
+(content search/FTS is the recorded split, recorded in `15-global-search-index.md`). **P16 through P22 are
+delivered too** (their records carry the delivered notes above), and **P23 — the terminal
+phase of the roadmap — is delivered** (2026-10-13): the whole-desktop scenario passed at both required
+`TERM`s, the bounded soak held every budget, the guard probes and interval audit are in its
+record, and the reorganised P8+ roadmap is closed.
+P19 shipped `widgets/metric.py` with its two real consumers (System + the new Dashboard app)
+and no new data source, interval or dependency — see `19-widget-dashboard.md` for what was
+measured, including the `Digits` non-use and the tile-width limits. **P20 added the second layout
+mode**: `layout: floating | tiled` per workspace on the window manager, a uniform grid placed by a
+pure function in `wm/geometry.py` (in bounds, no overlap, the layer covered exactly, every cell at
+§14's floor — and *refused, both numbers named, past `grid_capacity`*), six classic-wire
+`Ctrl+Shift`+navigation chords proven on a real pty at both required `TERM`s, exact tiled→floating
+restoration through a §4-style `WindowRecord.floating_geometry` cache, and a session `layouts` field
+(`version` 2) a pre-P20 file still loads without a word — see `20-tiling-layout.md` for the capacity
+argument that picked the grid over master/stack, the measured 0.08–0.36 ms/event re-tile against the
+0.67–0.85 ms/event clamp it replaces, and the taskbar marker that was built, measured and removed.
+**P22 made nhsd a Debian citizen**: `dpkg-buildpackage -us -uc -b` on the SBC produces
+`nhsd_0.0.0_all.deb`, which ships the desktop as a self-contained `/opt/nhsd` interpreter prefix
+carrying the §14-verified textual/rich pins (measured reason: trixie's `python3-textual` 2.1.2
+crash-boots this desktop — the route comparison and the crash are recorded in
+`22-debian-packaging-system-config.md`), plus `/usr/bin/nhsd`/`nhsd-tmux`, man pages, and the
+root-owned site drop-in `/etc/xdg/nhsd/config.json` — §14's still-open `/etc` question, recorded
+closed at the XDG-spec path. Multi-user stayed the documented layering (admin conffile + per-user
+XDG roots + `--config`); no roles, RBAC, systemd unit or apt repo were invented, and the dev
+`.venv` workflow is untouched.)*
 
 | # | File | Objective | Prerequisites |
 |---|---|---|---|
@@ -75,14 +98,14 @@ plans.)*
 | P13 | `13-notifications-tray-audit.md` | Notification history tray + capabilities/audit-panel closeout — **delivered** | P2–P7 |
 | P14 | `14-file-operations-completion.md` | Copy / move / rename-collision / open-with (completes P4's non-scope) — **delivered** | P4, P6, P9 |
 | P15 | `15-global-search-index.md` | Bounded background file-name index + search app (sqlite3, stdlib) — **delivered** | P3, P4, P14 |
-| P16 | `16-desktop-app-discovery.md` | `.desktop` application-manifest discovery, stdlib parse | P2, P3 |
-| P17 | `17-package-management-app.md` | Read-mostly apt/dpkg view; mutate = print-the-command, never elevate | P2, P3, P8, P9 |
-| P18 | `18-editor-search-replace.md` | Editor find/replace + go-to-line without regressing P6 perf work | P6 |
-| P19 | `19-widget-dashboard.md` | `widgets/metric.py` earned by its second consumer + dashboard | P1, P2 |
-| P20 | `20-tiling-layout.md` | Per-workspace tiling mode beside free-floating (geometry model untouched) | P1, P7 |
-| P21 | `21-i18n-plumbing.md` | gettext extraction plumbing only — zero behaviour change | P13–P20 |
-| P22 | `22-debian-packaging-system-config.md` | `.deb` + system drop-in exercised; closes §14's `/etc` open item | P0, P8–P21 |
-| P23 | `23-integration-hardening-sweep.md` | Whole-desktop scripted scenario, soak, budget/guard/doc audit | all green |
+| P16 | `16-desktop-app-discovery.md` | `.desktop` application-manifest discovery, stdlib parse — **delivered** | P2, P3 |
+| P17 | `17-package-management-app.md` | Read-mostly apt/dpkg view; compose-only actions, never elevate — **delivered** | P2, P3, P8, P9 |
+| P18 | `18-editor-search-replace.md` | Editor find/replace + go-to-line (single buffer; no regex — recorded) — **delivered** | P6 |
+| P19 | `19-widget-dashboard.md` | `widgets/metric.py` earned by its second consumer + dashboard — **delivered** | P1, P2 |
+| P20 | `20-tiling-layout.md` | Per-workspace tiling mode beside free-floating (geometry model untouched) — **delivered** | P1, P7 |
+| P21 | `21-i18n-plumbing.md` | gettext extraction plumbing only — zero behaviour change — **delivered** | P13–P20 |
+| P22 | `22-debian-packaging-system-config.md` | `.deb` + system drop-in exercised; closes §14's `/etc` open item — **delivered** | P0, P8–P21 |
+| P23 | `23-integration-hardening-sweep.md` | Whole-desktop scripted scenario, soak, budget/guard/doc audit — **delivered** | all green |
 
 Terminal project note: **P10→P11→P12 must run in order** (they are the original §11-P5 "5b",
 §13's "own multi-session project", split for natural stopping points). All other numbering is
@@ -97,7 +120,7 @@ recommended order; phases may be reordered when their prerequisites are met.
 | `security.md` | §9 | Subprocess, untrusted input, confinement, trash, config, logging rules |
 | `dependencies.md` | §10 | Two-package policy, stdlib list, refused deps, future trigger list |
 | `future-expansion.md` | §13 | Postponed-work list and anti-goals (the new phases reorganise *from* it; the original text stays) |
-| `decisions.md` | §14 | Authoritative decision table, confirmed follow-ups, still-open item (P22 closes the open one) |
+| `decisions.md` | §14 | Authoritative decision table, confirmed follow-ups, still-open item (the `/etc` open item is **recorded closed by `22-debian-packaging-system-config.md`** — the verbatim mirror in `decisions.md` stays as the original wrote it, per the split-file rule) |
 | `development-notes.md` | §11 intro/P8/cross-phase, trailer | Roadmap gates, cross-phase dev rules, document status — **plus** the 2026-10-08 P8+ reorganisation record and full original→new mapping |
 
 ## `§n` reference map

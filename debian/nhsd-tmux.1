@@ -1,0 +1,32 @@
+.\" nhsd-tmux(1) — the survival-wrapper door (P22 Debian packaging)
+.TH NHSD-TMUX 1 "2026-10-13" "nhsd 0.0.0" "User Commands"
+.SH NAME
+nhsd-tmux \- run the NHS Desktop inside a tmux survival session
+.SH SYNOPSIS
+.B nhsd-tmux
+.RI [ nhsd\ options... ]
+.SH DESCRIPTION
+Wraps
+.B nhsd
+in the tmux session named
+.IR nhsd
+.RB ( "tmux new-session -A -s nhsd" )
+so a dropped SSH link costs the client, not the desktop: re-running the
+command re-attaches to the live desktop. When tmux is not installed, or this
+process is already inside a tmux pane, it simply runs
+.B nhsd
+in place — the wrapper is insurance, never a point of failure.
+.PP
+All
+.B nhsd
+options (see
+.BR nhsd (1))
+are accepted. On re-attach the flags describe a desktop that already
+exists, which is the documented tmux semantic.
+.SH "DROP LINK"
+The desktop survives inside the tmux server; re-attach with
+.B nhsd-tmux
+again, or with
+.BR "tmux attach -t nhsd" .
+.SH SEE ALSO
+.BR nhsd (1), " " tmux (1)

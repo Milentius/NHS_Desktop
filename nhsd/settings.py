@@ -26,6 +26,12 @@ class TerminalSettings:
 #: Accepted values of `terminal.mode` (§11 P11; the validator's enumeration, §6 style).
 TERMINAL_MODES: tuple[str, ...] = ("screen", "line")
 
+#: Accepted values of `shell.layout` (§11 P20). Declared here for the same reason `TERMINAL_MODES`
+#: is: the validator's enumeration belongs to the schema, not to the subsystem that reads it — and
+#: `wm/geometry.py` must not become a settings.py dependency. `tests/test_tiling.py` pins the two
+#: spellings against each other, so the duplication cannot drift.
+LAYOUT_MODES: tuple[str, ...] = ("floating", "tiled")
+
 
 @dataclass
 class ShellSettings:
@@ -39,6 +45,10 @@ class ShellSettings:
     # §4: N workspaces, default 2, configurable 1–4. The consumer is the window manager's mount
     # set (`WindowManager.workspaces`), live through `WorkspaceScreen._on_config_changed` (§11 P7).
     workspaces: int = 2
+    # §11 P20: the arrangement a workspace *boots in*. `floating` is P1's contract and the shipped
+    # default; `tiled` starts every untouched workspace on the grid. The consumer is the window
+    # manager (`WindowManager.set_default_layout`), live for the workspaces nobody has toggled.
+    layout: str = "floating"
 
 
 @dataclass
@@ -296,6 +306,10 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     # cannot show or refuse a configured single-workspace box, so out-of-range is clamped with a
     # warning, never honoured (§6: a bad value degrades, it does not brick the only UI).
     _bounded(config.shell, "workspaces", 1, 4, 2, warnings)
+    # §11 P20: the arrangement a workspace boots in. An unknown word is a typo, and the desktop has
+    # to start somewhere honest — P1's free-floating contract — the same way `terminal.mode` resets
+    # to the shipped face (§6: degrade, never brick).
+    _one_of(config.shell, "layout", LAYOUT_MODES, "shell.layout", warnings)
     # §6: a theme name is only validated to be a non-empty string here — whether it *exists* is the
     # theme service's question, because themes are discovered from files at run time, and an unknown
     # name falls back with a warning rather than rewriting the user's file (§11 P6).

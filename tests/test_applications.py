@@ -346,6 +346,58 @@ class DesktopFileParseTest(unittest.TestCase):
         self.assertTrue(reasons)
 
 
+class TerminalWrapperPayloadTest(unittest.TestCase):
+    """§11 P23 item E: the pure argv shaping behind the wrapper routing (no PATH lookups,
+    no execution, no shell — the same §9 boundary every `Exec` rule in this file guards)."""
+
+    def test_rsetup_shape_unwraps_to_the_program(self):
+        from nhsd.services.applications import terminal_wrapper_payload
+
+        # The real /usr/share/applications/rsetup.desktop on this box, verbatim in shape.
+        self.assertEqual(
+            terminal_wrapper_payload(("x-terminal-emulator", "-e", "rsetup")), ("rsetup",)
+        )
+
+    def test_options_before_e_and_arguments_after_are_respected(self):
+        from nhsd.services.applications import terminal_wrapper_payload
+
+        self.assertEqual(
+            terminal_wrapper_payload(("/usr/bin/x-terminal-emulator", "-title", "t",
+                                      "-e", "vim", "notes.txt")),
+            ("vim", "notes.txt"),
+        )
+
+    def test_non_wrapper_argv_answers_none(self):
+        from nhsd.services.applications import terminal_wrapper_payload
+
+        for argv in ((), ("htop",), ("x-terminal-emulatorx", "-e", "rsetup"),
+                     ("mytool", "-e", "config"), ("/usr/bin/env", "sh", "-c", "ls")):
+            self.assertIsNone(terminal_wrapper_payload(argv), argv)
+
+    def test_wrapper_without_a_payload_answers_none(self):
+        from nhsd.services.applications import terminal_wrapper_payload
+
+        for argv in (("x-terminal-emulator",), ("x-terminal-emulator", "-e"),
+                     ("x-terminal-emulator", "--name", "t")):
+            self.assertIsNone(terminal_wrapper_payload(argv), argv)
+
+    def test_the_rsetup_entry_on_this_box_parses_to_the_wrapper_shape(self):
+        """The contract is data-driven: read the real file (if present) through the real parser
+        and assert the wrapper rule covers it — the test documents the actual defect shape."""
+        path = Path("/usr/share/applications/rsetup.desktop")
+        if not path.exists():  # pragma: no cover - not every box ships it
+            self.skipTest("rsetup.desktop is this box's fixture, not a universal one")
+        from nhsd.services.applications import parse_desktop_file, terminal_wrapper_payload
+
+        app, _warnings = parse_desktop_file(path)
+        self.assertIsNotNone(app)
+        assert app is not None
+        self.assertFalse(app.terminal, "the recorded defect: the entry omits Terminal=true")
+        argv = app.argv()
+        assert argv is not None
+        self.assertEqual(terminal_wrapper_payload(argv), ("rsetup",))
+
+
 class TryExecTest(unittest.TestCase):
     """TryExec is resolved by PATH/path semantics and never executed (§11 P16)."""
 

@@ -18,13 +18,14 @@ from textual.containers import Horizontal
 from textual.message import Message
 from textual.widgets import Static
 
+from nhsd.util.i18n import _
 from nhsd.util.text import fit
 from nhsd.wm.record import WindowRecord, WindowState
 
 # P3 turned the palette into the launcher (§11), so this names `ctrl+p` rather than the three app keys:
 # one hint that reaches every app, and the direct keys stay documented in the `?` overlay. At the 80x24
 # floor the row also carries the config path, so the hint line has to stay short (§7).
-HINTS = "[b]q[/] quit · [b]?[/] help · [b]ctrl+p[/] apps · [b]ctrl+r[/] run"
+HINTS = _("[b]q[/] quit · [b]?[/] help · [b]ctrl+p[/] apps · [b]ctrl+r[/] run")
 BUTTON_WIDTH = 14
 
 
@@ -99,22 +100,33 @@ class TaskbarHints(Static):
 
     def set_context(self, *, source: str | None, debug: bool) -> None:
         """Show which config file is in force — the first thing to check when settings look ignored."""
-        self._source = str(source) if source else "defaults only"
+        # The path in `source` is machine data (§9) and is escaped for display below; only the
+        # fallback *word* is a fixed UI label.
+        self._source = str(source) if source else _("defaults only")
         self._debug = debug
         self.refresh_text()
 
     def set_workspace(self, index: int, count: int) -> None:
-        """Name the workspace the buttons belong to (§4: taskbar state follows the active one)."""
+        """Name the workspace the buttons belong to (§4: taskbar state follows the active one).
+
+        §11 P20 tried adding a `· tiled` marker here and took it out again, measured: `#window-buttons`
+        is the row's only `1fr` child, so every word appended to the auto-sized hint line is a cell
+        taken from the window buttons — at 100 columns the strip already shows one truncated button,
+        and the marker erased it. The arrangement is therefore said by the keys (`?`), by the
+        notification when tiling is refused, and by the session file, not by this row; the squeeze the
+        marker exposed was recorded for §11 P23's taskbar pass — P23 gave the button strip its
+        two-button floor (`WindowButtons` CSS), which is what lets the hint keep yielding its tail.
+        """
         self._workspace = (index, count) if count > 1 else None
         self.refresh_text()
 
     def build_text(self) -> str:
-        marker = " [yellow]debug[/]" if self._debug else ""
+        marker = f" [yellow]{_('debug')}[/]" if self._debug else ""
         head = ""
         if self._workspace is not None:
             index, count = self._workspace
-            head = f"[b]ws {index + 1}/{count}[/b] · "
-        return f"{head}{HINTS} · cfg:[dim]{escape(self._source)}[/dim]{marker}"
+            head = _("[b]ws {current}/{total}[/b] · ").format(current=index + 1, total=count)
+        return f"{head}{HINTS} · " + _("cfg:") + f"[dim]{escape(self._source)}[/dim]{marker}"
 
     def refresh_text(self) -> None:
         self.update(self.build_text())
@@ -139,7 +151,7 @@ class SessionButton(Static):
     }
     """
 
-    LABEL = "⏻ session"
+    LABEL = "⏻ " + _("session")
 
     class Clicked(Message):
         """Post up, never act sideways (§1): the screen owns menus, the strip owns clicks."""
@@ -203,6 +215,16 @@ class WindowButtons(Horizontal):
     DEFAULT_CSS = """
     WindowButtons {
         width: 1fr;
+        /* §11 P23: the floor the squeeze at 100 columns taught. `#window-buttons` is the strip's
+           only `1fr` child while the tray chip, `⏻ session` and the hint line are `width: auto`,
+           so with several windows open the hint's intrinsic width took the row down to one
+           truncated button (measured: 1 cell at 80 columns, 11 at 100, five windows). A floor of
+           two full buttons (2 × BUTTON_WIDTH) is the smallest claim that keeps restore-by-click
+           reachable; slack still flows to this child, and anything past the floor clips here in
+           order of opening — the keyboard cycle (`tab`) reaches every window whatever the strip
+           can show. The hint line yields its tail first, exactly as at the 80×24 floor before
+           this change, where the config path was already clipped by the screen edge. */
+        min-width: 28;
         height: 1;
         overflow-x: hidden;
     }

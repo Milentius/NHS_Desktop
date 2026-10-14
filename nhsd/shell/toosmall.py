@@ -14,6 +14,8 @@ from textual.geometry import Size
 from textual.screen import Screen
 from textual.widgets import Static
 
+from nhsd.util.i18n import _
+
 
 class TooSmallScreen(Screen):
     """Shows required vs actual size and the keys that still work.
@@ -48,15 +50,18 @@ class TooSmallScreen(Screen):
         height = self._actual.height if self._actual else 0
         cols = width or "?"
         rows = height or "?"
+        # P9's key audit: on 8.2.8 `ctrl+c` is the *copy* chord (App routes it to a quit hint,
+        # never an exit), so the honest exit keys are the ones actually bound: `q` and `ctrl+q`.
+        # The `{cols}`/`{rows}` slots are measured sizes (data); only the wording is marked.
         return (
-            "[b red]Terminal too small[/]\n\n"
-            f"  nhsd needs at least [b]{self._min_cols} x {self._min_rows}[/] columns x rows.\n"
-            f"  This terminal is [b]{cols} x {rows}[/].\n\n"
-            "  Enlarge the window, or use a wider SSH client.\n"
-            # P9's key audit: on 8.2.8 `ctrl+c` is the *copy* chord (App routes it to a quit hint,
-            # never an exit), so the honest exit keys are the ones actually bound: `q` and `ctrl+q`.
-            "  [b]q[/] quit    [b]ctrl+q[/] quit\n\n"
-            "[dim]The desktop returns automatically once the terminal is large enough.[/]"
+            _("[b red]Terminal too small[/]\n\n")
+            + _("  nhsd needs at least [b]{cols} x {rows}[/] columns x rows.\n").format(
+                cols=self._min_cols, rows=self._min_rows
+            )
+            + _("  This terminal is [b]{cols} x {rows}[/].\n\n").format(cols=cols, rows=rows)
+            + _("  Enlarge the window, or use a wider SSH client.\n")
+            + _("  [b]q[/] quit    [b]ctrl+q[/] quit\n\n")
+            + _("[dim]The desktop returns automatically once the terminal is large enough.[/]")
         )
 
     def on_resize(self, event) -> None:

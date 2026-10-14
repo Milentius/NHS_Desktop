@@ -1,0 +1,8 @@
+esc-pkg%%1.0%%ii %%arm64%%libs
+red[31malert[0m%%2.0%%ii %%arm64%%[red]
+belbel%%3.0%%un %%all%%
+[b]markup-package[/b]%%1.0%%ii %%all%%[xterm-256color]
+tabseparator%%1.0%%ii %%all%%misc
+cr
+terminal%%1.0%%ii %%all%%misc
+csi%%1.0]0;title-hijack%%ii %%arm64%%libs

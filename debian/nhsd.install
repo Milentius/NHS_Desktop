@@ -1,0 +1,6 @@
+# P22: what debhelper's dh_install copies into the package. The /opt/nhsd prefix
+# and the /etc conffile are staged by debian/rules itself (dh_auto_install) —
+# dh_install's destinations are directories, and a conffile must land under its
+# own exact name, so those two pieces are installed with explicit commands there.
+debian/bin/nhsd usr/bin/
+debian/bin/nhsd-tmux usr/bin/

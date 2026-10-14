@@ -17,12 +17,13 @@ from nhsd.shell.context import DesktopContext
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
 from nhsd.util import osc52
+from nhsd.util.i18n import _
 
 
 class NhsdApp(App[None]):
     """nhsd's one and only Textual application."""
 
-    TITLE = "nhsd"
+    TITLE = "nhsd"  # the product name: never marked, never translated
     SUB_TITLE = "P8 desktop"
 
     ENABLE_COMMAND_PALETTE = True  # P3: the palette is the launcher (§11)
@@ -40,7 +41,7 @@ class NhsdApp(App[None]):
     """
 
     BINDINGS = [
-        Binding("q", "quit_desktop", "Quit nhsd", priority=True),
+        Binding("q", "quit_desktop", _("Quit nhsd"), priority=True),
     ]
 
     def __init__(
@@ -82,8 +83,8 @@ class NhsdApp(App[None]):
         self._evaluate_size(self.size)
         self._install_signal_handlers()
         for warning in self.config_warnings:
-            # markup=False: a path may contain "[", and warning text is data, not markup (§9).
-            self.notify(warning, title="Configuration", severity="warning", markup=False)
+            # markup=False: a path may contain "[", and the service-composed `warning` is data.
+            self.notify(warning, title=_("Configuration"), severity="warning", markup=False)
 
     def _install_signal_handlers(self) -> None:
         """§7: without these the pty came back raw (measured P1); removed on unmount."""
@@ -166,11 +167,11 @@ class NhsdApp(App[None]):
         if outcome.status is osc52.Status.COPIED:
             self._clipboard = text
             self._report_clipboard(
-                f"Copied {outcome.payload_bytes:,} bytes to the terminal clipboard", "info")
+                _("Copied {size} bytes to the terminal clipboard").format(size=f"{outcome.payload_bytes:,}"), "info")
         elif outcome.status is osc52.Status.TOO_LARGE:
             self._report_clipboard(
-                f"Selection is {outcome.payload_bytes:,} bytes; the clipboard carries at most "
-                f"{osc52.MAX_CLIPBOARD_BYTES:,} — copy less text", "warning")
+                _("Selection is {size} bytes; the clipboard carries at most {limit} — copy less text").format(
+                    size=f"{outcome.payload_bytes:,}", limit=f"{osc52.MAX_CLIPBOARD_BYTES:,}"), "warning")
         # EMPTY (no real selection) is a silent no-op: copying nothing is not a clipboard write.
 
     def _report_clipboard(self, message: str, severity: str) -> None:
@@ -178,9 +179,9 @@ class NhsdApp(App[None]):
         is size and decision only — copied text is never echoed into a toast or the history."""
         context = DesktopContext.for_app(self)
         if context is not None:
-            context.notify.push("Clipboard", message, severity, source="clipboard")
+            context.notify.push(_("Clipboard"), message, severity, source="clipboard")
         else:  # standalone (headless tests with no mounted desktop): the app's own surface
-            self.notify(message, title="Clipboard",
+            self.notify(message, title=_("Clipboard"),
                         severity="information" if severity == "info" else severity, markup=False)
 
     @property

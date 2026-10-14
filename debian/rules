@@ -1,0 +1,85 @@
+#!/usr/bin/make -f
+# P22 — the Debian packaging recipe for nhsd (see architecture/22-debian-packaging-system-config.md).
+#
+# Shape of the result (the dependency decision, measured, is recorded in architecture/22):
+#
+#   /opt/nhsd/                     a private, self-contained interpreter prefix (venv layout):
+#     bin/python3 -> /usr/bin/python3
+#     lib/python3.13/site-packages/   nhsd itself + the *pinned* dependency closure
+#                                    (textual==8.2.8, rich==15.0.0 + 7 transitive wheels),
+#                                    unpacked from debian/vendor/*.whl
+#   /usr/bin/nhsd, nhsd-tmux       launchers running `python -m nhsd` / `-m nhsd.tmux_wrapper`
+#                                    on that interpreter — the canonical §0 invocation
+#   /etc/xdg/nhsd/config.json      the site-defaults drop-in (dpkg conffile, admin-owned)
+#
+# Why not Debian's python3-textual: trixie ships 2.1.2 and the desktop crash-boots against it
+# (measured 2026-10-13: `WorkspaceScreen` has no `query_one_optional` there — the API §0 pinned
+# against 8.2.8). The two declared runtime dependencies (§10) and the §14 pins stay exactly as
+# they are; the package simply *carries* the verified closure instead of trusting apt for it.
+#
+# There is deliberately no dh-python / pybuild here: installing nhsd (or its deps) into the
+# system `dist-packages` would put version-pinned PyPI code where Debian's own Python policy
+# says it does not belong, and would make the interpreter's default import order load it for
+# *every* system program. The venv prefix keeps the pin private; `include-system-site-packages`
+# is false, so the packaged run also never sees Debian's 2.1.2 or the developer's ~/.local.
+
+export DH_VERBOSE = 1
+
+PYVERS := $(shell python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+VENV := debian/nhsd/opt/nhsd
+SITE := $(VENV)/lib/python$(PYVERS)/site-packages
+
+# The exact wheels debian/vendor/ must contain: the closure the §14 pins resolve to on the
+# verified machine (frozen in debian/vendor-requirements.txt). A missing or extra wheel is a
+# build error, never an accident — §10's documentary discipline applied to the control file.
+MANIFEST := textual-8.2.8-py3-none-any.whl \
+	rich-15.0.0-py3-none-any.whl \
+	platformdirs-4.12.2-py3-none-any.whl \
+	pygments-2.21.0-py3-none-any.whl \
+	markdown_it_py-4.2.0-py3-none-any.whl \
+	mdit_py_plugins-0.6.1-py3-none-any.whl \
+	linkify_it_py-2.2.0-py3-none-any.whl \
+	mdurl-0.1.2-py3-none-any.whl \
+	typing_extensions-4.16.0-py3-none-any.whl
+
+%:
+	dh $@
+
+# Every dh_auto_* step is overridden because the repo's top-level Makefile is the *development*
+# loop (`make test` runs the 1600-test suite through .venv — it is not a build system, and a
+# package build must not invoke it, let alone silently do nothing because a target is missing).
+override_dh_auto_configure:
+	@echo "dh_auto_configure: none (pure-Python app; see debian/rules header)"
+
+override_dh_auto_build:
+	@test "$(PYVERS)" = "3.13" || { echo "python3 is $(PYVERS); debian/control pins python3 (<< 3.14~)"; exit 1; }
+	@missing=""; for w in $(MANIFEST); do test -f debian/vendor/$$w || missing="$$missing $$w"; done; \
+	test -z "$$missing" || { echo "MISSING vendored wheels:$$missing"; \
+	  echo "Build prerequisite (from the repo root, uses the verified .venv's pip):"; \
+	  echo "  .venv/bin/python -m pip download -r debian/vendor-requirements.txt -d debian/vendor"; exit 1; }
+	@extra=""; for w in debian/vendor/*.whl; do b=$$(basename $$w); \
+	  case " $(MANIFEST) " in *" $$b "*) ;; *) extra="$$extra $$b";; esac; done; \
+	test -z "$$extra" || { echo "UNEXPECTED wheels in debian/vendor:$$extra (not in MANIFEST)"; exit 1; }
+	@echo "dh_auto_build: prerequisite guards passed; the tree is staged at install time"
+
+override_dh_auto_test:
+	@echo "dh_auto_test: the unittest suite runs against the dev .venv (§0 'make test'); the"
+	@echo "packaged tree is verified against the *installed* package (architecture/22 gate)."
+
+override_dh_auto_install:
+	# Staged here, not in dh_auto_build: `dh_prep` wipes debian/nhsd at the start of the
+	# binary phase (measured the first build away that way), and this runs after it.
+	python3 -m venv --without-pip $(VENV)
+	rm -f $(VENV)/bin/activate $(VENV)/bin/activate.* $(VENV)/bin/Activate.ps1 $(VENV)/.gitignore
+	rm -rf $(VENV)/include
+	for w in $(MANIFEST); do python3 -m zipfile -e debian/vendor/$$w $(SITE)/; done
+	tar --exclude=__pycache__ -cf - nhsd | tar -xf - -C $(SITE)/
+	# Byte-compile once, recording install-time paths so tracebacks read /opt/..., never a
+	# build-directory ghost (compileall -s strips the staging prefix, -p restores the root).
+	python3 -m compileall -q -s debian/nhsd -p / $(SITE)
+	# The site drop-in under its *packaged* name (dh_install treats destinations as
+	# directories only; a conffile earns its own rename + mode, root:root 0644).
+	install -D -m 0644 debian/config/site-defaults.json debian/nhsd/etc/xdg/nhsd/config.json
+
+override_dh_auto_clean:
+	rm -rf debian/nhsd

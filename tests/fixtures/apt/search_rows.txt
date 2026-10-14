@@ -1,0 +1,15 @@
+kea - DHCP server [meta]
+kea-admin - Administration utilities for Kea DHCP server
+kea-common - Common libraries for the Kea DHCP server
+kea-ctrl-agent - REST API service for Kea DHCP server
+kea-dev - Development headers for Kea DHCP server
+kea-dhcp-ddns-server - DHCP Dynamic DNS service
+kea-dhcp4-server - IPv4 DHCP server
+kea-dhcp6-server - IPv6 DHCP server
+kea-doc - Documentation for Kea DHCP server
+python3-kea-connector - Python3 management connector for Kea DHCP server
+budgie-takeabreak-applet - Applet to prompt when to take-a-break for a set period of time
+golang-github-bgentry-speakeasy-dev - Golang helpers for reading password input without cgo
+isc-dhcp-keama - KEA Migration Assistant
+laniakea-spark - Laniakea build and QA job runner daemon
+php-jakeasmith-http-build-url - Provides functionality for http_build_url() to environments without pecl_http

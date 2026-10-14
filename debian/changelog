@@ -1,0 +1,20 @@
+nhsd (0.0.0) unstable; urgency=medium
+
+  * P22: first Debian package. Ships the desktop as a self-contained
+    interpreter prefix under /opt/nhsd — the app plus the pinned,
+    architecture-verified dependency closure (textual==8.2.8, rich==15.0.0
+    and their transitive wheels), because Debian trixie's python3-textual
+    is 2.1.2 and the desktop measured-crashes against it (the startup
+    AttributeError is recorded in architecture/22's delivered note).
+  * /usr/bin/nhsd and /usr/bin/nhsd-tmux are thin launchers running
+    `python -m nhsd` / `python -m nhsd.tmux_wrapper` on that interpreter;
+    the canonical invocation (§0) and the four-flag CLI (§14) are unchanged.
+  * Ships the site-default configuration drop-in as a dpkg conffile at
+    /etc/xdg/nhsd/config.json — the XDG-spec path §6's resolver already
+    reads and §14 left "open, decide at packaging". That open item is
+    recorded closed in architecture/22 + CHANGELOG.
+  * Development remains the project-local .venv (§14); the package never
+    touches system site or user site (venv semantics, ENABLE_USER_SITE
+    False), so packaged runs always use the verified versions.
+
+ -- Qwen 3.8 <qwen@nullhumanservices.com>  Tue, 13 Oct 2026 11:52:00 +0000

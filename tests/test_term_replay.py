@@ -17,6 +17,7 @@ demands the sampler see it; §11-P10's words: a gate that cannot fail is not a g
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import shutil
 import tempfile
@@ -29,7 +30,7 @@ from textual.constants import SLOW_THRESHOLD
 
 from nhsd.app import NhsdApp
 from nhsd.apps.terminal.view import TerminalView
-from tests.helpers import close_nhsd_handlers, python_command, wait_until
+from tests.helpers import close_nhsd_handlers, python_command, quiesced_gc, wait_until
 from tests.test_term_bench import build_corpus
 
 #: The §11 P11 gate's size: 5 MB of escape-heavy stream, the same volume class as P6's
@@ -150,6 +151,13 @@ class TerminalReplayP95Test(unittest.IsolatedAsyncioTestCase):
 
     async def test_replaying_five_megabytes_keeps_p95_under_the_slow_threshold(self):
         self._plain_loop()
+        # §11 P23 (aggregate-load fix, P15 bug-8's method): quiet the inherited suite heap for
+        # the measured window — the product's own allocations (the app, the flood through the
+        # parser) stay generational and cost what they really cost. Threshold, instrument,
+        # structural bounds and the paired control below are unchanged from P11/P12.
+        heap_window = contextlib.ExitStack()
+        heap_window.enter_context(quiesced_gc())
+        self.addCleanup(heap_window.close)
         app = NhsdApp()
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()

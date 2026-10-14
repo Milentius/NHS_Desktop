@@ -1,0 +1,29 @@
+Source: nhsd
+Section: utils
+Priority: optional
+Maintainer: Qwen 3.8 <qwen@nullhumanservices.com>
+Build-Depends: debhelper-compat (= 13), python3, python3-venv
+Rules-Requires-Root: no
+Standards-Version: 4.7.0
+
+Package: nhsd
+Architecture: all
+Depends: python3 (>= 3.13~), python3 (<< 3.14~), ${misc:Depends}
+Recommends: tmux
+Description: terminal-native desktop environment for a small Linux SBC
+ nhsd (NHS Desktop) turns an ordinary SSH session into a windowed desktop:
+ a free-floating window manager with workspaces, a real embedded terminal,
+ a file manager with trash, a text editor, background path search, settings,
+ JSON themes, a Debian package-information viewer, a notification tray and
+ a session file that restores the desktop after a quit — all rendered to
+ the text terminal through Textual.
+ .
+ This package runs the desktop from a private, version-pinned interpreter
+ prefix under /opt/nhsd carrying the exact Textual/Rich closure the project
+ was verified against (Debian's python3-textual is far older; the delivered
+ note in architecture/22 records the measured drift and why vendoring was
+ the honest route). Site-wide defaults live in the shipped drop-in
+ /etc/xdg/nhsd/config.json; each user's ~/.config/nhsd/config.json wins
+ per key, and `nhsd --config PATH` replaces both layers. Run it under
+ tmux (Recommends) and a dropped link costs you the client, not the
+ desktop.

@@ -1,0 +1,31 @@
+NOTE: This is only a simulation!
+      apt-get needs root privileges for real execution.
+      Keep also in mind that locking is deactivated,
+      so don't depend on the relevance to the real current situation!
+Remv alsa-ucm-conf [1.2.14-1]
+Remv alsa-utils [1.2.14-1]
+Remv bluetooth [5.82-1.1]
+Remv bluez [5.82-1.1]
+Remv task-a733 [0.2.11]
+Remv task-allwinner [0.2.11]
+Remv radxa-system-config-allwinner [0.7.4]
+Remv parole [4.18.2-1]
+Remv gstreamer1.0-alsa [1.26.2-deb13u1]
+Remv gstreamer1.0-libav [1.26.2-1+deb13u1]
+Remv pipewire-audio [1.4.2-1]
+Remv wireplumber [0.5.8-2]
+Remv pipewire-pulse [1.4.2-1]
+Remv pipewire [1.4.2-1] [pipewire-alsa:arm64 ]
+Remv pipewire-bin [1.4.2-1] [pipewire-alsa:arm64 ]
+Remv pipewire-alsa [1.4.2-1]
+Remv libasound2t64 [1.2.14-1+deb13u1] [libatopology2t64:arm64 libflite1:arm64 libspa-0.2-modules:arm64 ]
+Remv libatopology2t64 [1.2.14-1+deb13u1] [libflite1:arm64 libspa-0.2-modules:arm64 ]
+Remv libavfilter10 [7:7.1.5-0+deb13u1] [libflite1:arm64 libspa-0.2-modules:arm64 ]
+Remv libflite1 [2.2-7] [libspa-0.2-modules:arm64 ]
+Remv libwireplumber-0.5-0 [0.5.8-2] [libspa-0.2-modules:arm64 ]
+Remv libpipewire-0.3-modules [1.4.2-1] [libspa-0.2-modules:arm64 ]
+Remv libpipewire-0.3-0t64 [1.4.2-1] [libspa-0.2-modules:arm64 ]
+Remv libspa-0.2-bluetooth [1.4.2-1] [libspa-0.2-modules:arm64 ]
+Remv libspa-0.2-modules [1.4.2-1]
+Inst libasound2-data [1.2.14-1+deb13u1] (1.2.16.1-1~bpo13+1 Debian Backports:stable-backports [all])
+Conf libasound2-data (1.2.16.1-1~bpo13+1 Debian Backports:stable-backports [all])

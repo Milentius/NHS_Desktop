@@ -19,6 +19,7 @@ from textual.widgets import RichLog, Static
 
 from nhsd.services.launcher import Launch, LauncherService, ProcessState
 from nhsd.settings import LauncherSettings
+from nhsd.util.i18n import _
 from nhsd.util.text import fit
 
 
@@ -31,11 +32,19 @@ def process_status(launch: Launch) -> str:
         ProcessState.STOPPED: "[yellow]■[/yellow]",
     }[launch.state]
     captured = launch.produced_out + launch.produced_err
-    dropped = f" [dim]{launch.dropped} more lines not shown[/dim]" if launch.dropped else ""
-    tail = " [dim](stdin is closed: no interactive input)[/dim]" if launch.alive else ""
+    # §11 P21: counts and titles are data; the words around them are marked templates.
+    dropped = (
+        _(" [dim]{count} more lines not shown[/dim]").format(count=launch.dropped)
+        if launch.dropped
+        else ""
+    )
+    tail = _(" [dim](stdin is closed: no interactive input)[/dim]") if launch.alive else ""
     return (
         f"{marker} [b]{escape(fit(launch.title, 24))}[/b] "
-        f"[dim]{escape(launch.exit_text)}[/dim] · {captured} lines{dropped}{tail}"
+        f"[dim]{escape(launch.exit_text)}[/dim]"
+        + _(" · {count} lines").format(count=captured)
+        + dropped
+        + tail
     )
 
 
@@ -128,4 +137,5 @@ class ProcessOutput(Vertical):
     @property
     def window_title(self) -> str:
         # Named after the program, not the flags: the title bar is 12 cells wide at the minimum size.
-        return f"{self._launch.title} output"
+        # The launch title is data (a command name or the menu's own label); the word is the template.
+        return _("{title} output").format(title=self._launch.title)

@@ -16,15 +16,30 @@ from typing import TYPE_CHECKING, Optional
 
 from textual.command import DiscoveryHit, Hit, Hits, Provider
 
-from nhsd.apps import AppSpec, about, editor, files, search, settings, system, terminal
-from nhsd.services.applications import DesktopApp
+from nhsd.apps import (
+    AppSpec,
+    about,
+    dashboard,
+    editor,
+    files,
+    packages,
+    search,
+    settings,
+    system,
+    terminal,
+)
+from nhsd.services.applications import DesktopApp, terminal_wrapper_payload
+from nhsd.util.i18n import _
 from nhsd.widgets.process import ProcessOutput
 
 if TYPE_CHECKING:  # pragma: no cover - typing only; see `AppCommandProvider._open` for the cycle note
     from nhsd.shell.context import DesktopContext
     from nhsd.wm.record import WindowRecord
 
-#: The registered apps, in the order the keyboard introduces them (§3).
+#: The registered apps, in the order the keyboard introduces them (§3). `packages` and
+#: `dashboard` have no chord: the palette is their door, and §3's two-place rule says that
+#: is enough — inventing a global key for a read-mostly viewer is not (§14's confirmed
+#: decisions own the keyboard; §11 P19 deliberately added none for the dashboard).
 APPS: tuple[AppSpec, ...] = (
     about.SPEC,
     system.SPEC,
@@ -33,6 +48,8 @@ APPS: tuple[AppSpec, ...] = (
     terminal.SPEC,
     editor.SPEC,
     settings.SPEC,
+    packages.SPEC,
+    dashboard.SPEC,
 )
 
 
@@ -141,14 +158,22 @@ async def launch_application(desktop: "DesktopContext", entry: DesktopApp) -> "O
     argv = entry.argv()
     if not argv:
         desktop.notify.push(
-            "Applications",
-            f"{entry.name}: cannot be launched safely (no usable Exec argv)",
+            _("Applications"),
+            _("{name}: cannot be launched safely (no usable Exec argv)").format(name=entry.name),
             "warning",
             source="applications",
         )
         return None
     title = entry.name
-    if entry.terminal:
+    # §11 P23 (item E): an entry whose Exec is the `x-terminal-emulator -e <program>` idiom is
+    # an interactive command wearing a GUI label — Debian's wrapper convention. On a headless
+    # box the wrapper is absent or X-bound, so the honest routing is the wrapped program into
+    # NHSD's own terminal window — the same `Terminal=true` door, the same `launch_pty`
+    # lifecycle, no new mechanism. An ordinary GUI entry answers `None` here and is untouched.
+    wrapped = terminal_wrapper_payload(argv)
+    if wrapped is not None:
+        argv = wrapped
+    if entry.terminal or wrapped is not None:
         content = terminal.create_with_argv(desktop, argv, title=title)
         return await desktop.wm.open(content, title=title)
     launch = await desktop.launcher.launch(argv, title=title)

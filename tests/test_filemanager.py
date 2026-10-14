@@ -393,6 +393,73 @@ class TableBoundsTest(ViewFixture):
 class KeyboardActionTest(ViewFixture):
     """§7: sorting, refresh and filtering are keyboard operations; the mouse is optional."""
 
+    async def test_a_mixed_directory_lists_files_dirs_and_locked_entries_selectably(self):
+        """§11 P23 item A: the browser shows ordinary files, not only directories.
+
+        The sweep's carried-forward complaint was "directories displayed, files not exposed
+        for opening" — no earlier phase had written the defect down, so this test pins the
+        whole surface in one named gate: files paint beside directories in the table, the
+        live cursor resolves a FILE entry (what the actions read), hidden files wait for `t`,
+        and a file the user cannot read still lists and still selects — its unreadability is
+        the reader's honest error, never a row that vanishes.
+        """
+        from nhsd.services.files import EntryKind
+
+        (self.root / "locked.txt").write_text("secret", encoding="utf-8")
+        (self.root / "locked.txt").chmod(0)
+        self.addCleanup((self.root / "locked.txt").chmod, 0o644)
+        await self.open_view()
+        names = self.plain_rows()
+        for wanted in ("adir", "bdir", "small.txt", "big.txt", "locked.txt"):
+            self.assertIn(wanted, names, f"{wanted} must paint in the mixed listing")
+        self.assertNotIn(".hidden", names, "hidden files wait for `t`")
+        await self.pilot.press("t")
+        self.assertIn(".hidden", self.plain_rows(), "`t` reveals them")
+
+        entry = await self.select("small.txt")
+        self.assertIs(entry.kind, EntryKind.FILE, "the cursor resolves an ordinary file row")
+        entry = await self.select("locked.txt")
+        self.assertIs(entry.kind, EntryKind.FILE, "an unreadable file still lists and selects")
+        self.assertIsNotNone(entry.size)
+
+    async def test_a_mixed_directory_shows_and_selects_files_not_only_directories(self):
+        """§11 P23 item A: the table is the whole directory — files ride beside folders.
+
+        The carried-forward complaint said the browser "displayed directories but did not
+        correctly expose files for opening". This test pins the full surface in one named
+        gate: an ordinary file paints, the hidden entry waits for `t` and then paints, the
+        unreadable entry paints with its error note (never silently absent), the live cursor
+        resolves file rows (every row action reads `current()`, so this is the whole
+        selectability claim), and the status counts agree with what the table shows.
+        """
+        locked = self.root / "locked.txt"
+        locked.write_text("secret\n", encoding="utf-8")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o644)
+        await self.open_view()
+
+        names = self.plain_rows()
+        for wanted in ("adir", "bdir", "small.txt", "big.txt", "locked.txt"):
+            self.assertIn(wanted, names, f"{wanted} must paint in the mixed listing")
+        self.assertNotIn(".hidden", names, "hidden entries stay out until `t` (§11 P4)")
+        await self.pilot.press("t")
+        self.assertIn(".hidden", self.plain_rows(), "`t` reveals the hidden file")
+        await self.pilot.press("t")
+        self.assertNotIn(".hidden", self.plain_rows(), "and `t` hides it again")
+
+        entry = await self.select("small.txt")
+        self.assertIs(entry.kind, EntryKind.FILE, "the cursor resolves an ordinary file row")
+        entry = await self.select("locked.txt")
+        self.assertIs(entry.kind, EntryKind.FILE, "an unreadable file still lists and selects")
+        self.assertIsNone(entry.error,
+                          "stat needs the directory's permission, not the file's — the row is real; "
+                          "the unreadability is the reader's honest error (test_files), never a row "
+                          "that vanishes")
+
+        status = self.status()
+        self.assertIn("2 dir, 3 file", status,
+                      f"the status counts ordinary files beside directories: {status!r}")
+
     async def test_s_cycles_the_sort_field_and_direction(self):
         await self.open_view()
         self.assertEqual(self.plain_rows(), FIXTURE_ORDER)
@@ -1570,6 +1637,27 @@ class FileOperationsDesktopTest(unittest.IsolatedAsyncioTestCase):
             self.pilot, timeout=15,
         )
         self.assertTrue((self.root / "bdir" / "small.txt").is_file())
+
+    async def test_job_results_are_whole_sentences_per_verb(self):
+        """§11 P23 item H: the Copy/Move settled-job notices are whole per-verb msgids.
+
+        P14 composed `_("{verb} done — …")` around a translated verb — the word-order limit
+        `architecture/21` recorded. The English lands byte-identical to the old composition;
+        a translator now receives the complete sentence. Asserted on the real notification
+        history a finished copy writes.
+        """
+        view = await self._open_files()
+        self._select(view, "small.txt")
+        await self.pilot.press("y")
+        await wait_until(lambda: isinstance(self.app.screen, PromptScreen), self.pilot)
+        await wait_until(lambda: isinstance(self.app.focused, Input), self.pilot)
+        await self.pilot.press(*(str(self.root / "bdir")))
+        await self.pilot.press("enter")
+        notes = self.workspace.context.notify
+        await wait_until(
+            lambda: any(n.body == "Copy done — 1 file, 1 bytes" for n in notes.history),
+            self.pilot, timeout=15,
+        )
 
     async def test_open_app_carries_a_path_through_the_documented_channel(self):
         """The literal contract: `DesktopContext.open_app(spec_id, **kwargs)` with `path=`.

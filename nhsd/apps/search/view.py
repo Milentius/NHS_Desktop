@@ -44,6 +44,7 @@ from nhsd.services.search import (
 )
 from nhsd.util import osc52
 from nhsd.util import paths
+from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit
 from nhsd.widgets.dialog import ChoiceScreen
 
@@ -52,11 +53,15 @@ from nhsd.widgets.dialog import ChoiceScreen
 #: tree. Deliberately a local copy: apps may not import each other (§2).
 PROGRESS_MIN_SECONDS = 0.1
 
-STATUS_PENDING = "[dim]index…[/dim]"
+STATUS_PENDING = "[dim]" + _("index…") + "[/dim]"
 
 KEY_HINT = (
-    "[dim]type to search · down/up results · enter open (dir: list it) · backspace leave dir · "
-    "r rebuild · f query box · , . page · c copy path · O open with · esc clear · ? keys[/dim]"
+    "[dim]"
+    + _(
+        "type to search · down/up results · enter open (dir: list it) · backspace leave dir · "
+        "r rebuild · f query box · , . page · c copy path · O open with · esc clear · ? keys"
+    )
+    + "[/dim]"
 )
 
 _MARKUP_TAGS = re.compile(r"\[/?[a-z#/=0-9 ]*\]")
@@ -83,18 +88,19 @@ def build_service(desktop) -> SearchService:
 def freshness_word(status: Optional[IndexStatus]) -> str:
     """One phrase for how live the index is — the visible freshness indication P15 asks for."""
     if status is None:
-        return "index unknown"
+        return _("index unknown")
     if status.state == BUILDING:
-        return f"indexing {status.entries:,} paths…"
+        return _("indexing {count} paths…").format(count=f"{status.entries:,}")
     if status.state == "error":
-        return f"index unavailable: {status.last_error or 'error'}"
+        # `last_error` is service/DB error text (data), inserted into the marked sentence.
+        return _("index unavailable: {error}").format(error=status.last_error or _("error"))
     if status.state == "no-roots":
-        return "no usable search roots (search.roots)"
+        return _("no usable search roots (search.roots)")
     stamp = ""
     if status.updated_at:
         stamp = f" · {time.strftime('%H:%M', time.localtime(status.updated_at))}"
-    capped = " (capped)" if status.capped else ""
-    return f"{status.entries:,} paths indexed{capped}{stamp}"
+    capped = _(" (capped)") if status.capped else ""
+    return _("{count} paths indexed{capped}").format(count=f"{status.entries:,}", capped=capped) + stamp
 
 
 def status_segments(
@@ -115,16 +121,17 @@ def status_segments(
     if browsing is not None:
         segments.append(f"[b]{escape(fit(paths.shorten(browsing), 24))}[/b]")
     if query:
-        shown = f"{rows:,} match" + ("es" if rows != 1 else "")
+        # Genuine singular/plural: `ngettext` chooses by row count; the count itself is a data slot.
+        shown = ngettext("{count} match", "{count} matches", rows).format(count=f"{rows:,}")
         if capped:
-            shown += " (capped)"
+            shown += _(" (capped)")
         if query_ms:
-            shown += f" · {query_ms:.0f}ms"
+            shown += _(" · {ms}ms").format(ms=f"{query_ms:.0f}")
         segments.append(f"[cyan]{escape(shown)}[/cyan]")
     elif rows:
-        segments.append(f"[cyan]{rows:,} in folder[/cyan]")
+        segments.append(f"[cyan]{escape(_('{count} in folder').format(count=f'{rows:,}'))}[/cyan]")
     if rows and pages > 1:
-        segments.append(f"[dim]page {page + 1}/{pages}[/dim]")
+        segments.append("[dim]" + _("page {page}/{pages}").format(page=page + 1, pages=pages) + "[/dim]")
     if status is not None and status.state == BUILDING:
         segments.append(f"[dim]{escape(freshness_word(status))}[/dim]")
     elif not query:
@@ -151,7 +158,7 @@ def join_segments(segments: Sequence[str], width: int) -> str:
 
 
 class SearchView(Vertical):
-    window_title = "Search"
+    window_title = _("Search")
 
     DEFAULT_CSS = """
     SearchView {
@@ -212,18 +219,18 @@ class SearchView(Vertical):
     # Letters are unreachable while typing, which is correct: in a query box, letters are
     # the query; `r`,`c`,`,`,`.`,`O` work in the results table exactly like in Files.
     BINDINGS = [
-        Binding("enter", "open_result", "Open"),
-        Binding("backspace", "leave_directory", "Up"),
-        Binding("down", "focus_results", "Results"),
-        Binding("up", "focus_results_last", "Results"),
-        Binding("escape", "clear_query", "Clear"),
-        Binding("r", "refresh_index", "Rebuild"),
-        Binding("f", "focus_query", "Query"),
-        Binding("comma", "page_prev", "Prev page"),
-        Binding("full_stop", "page_next", "Next page"),
-        Binding("O", "open_with", "Open with"),
-        Binding("c", "copy_path", "Copy path"),
-        Binding("question_mark", "toggle_keys", "Keys"),
+        Binding("enter", "open_result", _("Open")),
+        Binding("backspace", "leave_directory", _("Up")),
+        Binding("down", "focus_results", _("Results")),
+        Binding("up", "focus_results_last", _("Results")),
+        Binding("escape", "clear_query", _("Clear")),
+        Binding("r", "refresh_index", _("Rebuild")),
+        Binding("f", "focus_query", _("Query")),
+        Binding("comma", "page_prev", _("Prev page")),
+        Binding("full_stop", "page_next", _("Next page")),
+        Binding("O", "open_with", _("Open with")),
+        Binding("c", "copy_path", _("Copy path")),
+        Binding("question_mark", "toggle_keys", _("Keys")),
     ]
 
     def __init__(self, service: SearchService, *, desktop: object = None) -> None:
@@ -264,7 +271,7 @@ class SearchView(Vertical):
         # Indeterminate: a cold build cannot know its total before walking it, and a bar that
         # invents a percentage would be a lie — the *numbers* in the status line carry it (§11 P4).
         yield ProgressBar(total=None, show_percentage=False, show_eta=False, id="search-progress")
-        yield Input(placeholder="search file names and paths…", id="search-query")
+        yield Input(placeholder=_("search file names and paths…"), id="search-query")
         yield Horizontal(
             # `cursor_color` aside, 8.2.8 renders str cells as markup: every name/path below
             # goes through `escape()` before it reaches a row (§9).
@@ -330,12 +337,12 @@ class SearchView(Vertical):
             if self._superseded(index_id):
                 return
             for warning in plan.warnings:
-                self._report(warning, severity="warning", title="Search roots")
+                self._report(warning, severity="warning", title=_("Search roots"))
             self.status = plan.status
             if plan.status is not None and plan.status.last_error:
                 # §6: recovery is silent by outcome and loud by report — the user learns the
                 # index was unusable and rebuilt, and no dialog stands between them and it.
-                self._report(plan.status.last_error, severity="warning", title="Search index")
+                self._report(plan.status.last_error, severity="warning", title=_("Search index"))
             self._paint_status()
             for root in plan.builds:
                 # An abandoned root keeps its `building` row; the next plan re-queues it (§8).
@@ -346,9 +353,10 @@ class SearchView(Vertical):
                     return
                 if build is None:
                     self._report(
-                        f"{paths.shorten(root.written)}: the index store could not open — "
-                        "check the cache directory",
-                        severity="error", title="Search index",
+                        _("{root}: the index store could not open — check the cache directory").format(
+                            root=paths.shorten(root.written)
+                        ),
+                        severity="error", title=_("Search index"),
                     )
                     continue
                 try:
@@ -497,12 +505,14 @@ class SearchView(Vertical):
                                 self.delta_results.append(batch.result)
                             if batch.truncated:
                                 self._report(
-                                    f"{paths.shorten(directory)} changed more than the index "
-                                    "can hold — press r after shrinking, or raise search.max_entries",
-                                    severity="warning", title="Search index",
+                                    _("{dir} changed more than the index can hold — press r after "
+                                      "shrinking, or raise search.max_entries").format(
+                                        dir=paths.shorten(directory)
+                                    ),
+                                    severity="warning", title=_("Search index"),
                                 )
                             else:
-                                self._report(batch.error, severity="warning", title="Search index")
+                                self._report(batch.error, severity="warning", title=_("Search index"))
                             break
                         if batch.done:
                             if batch.result is not None:
@@ -563,7 +573,7 @@ class SearchView(Vertical):
                 self.last_batch_capped = batch.capped
                 if batch.error:
                     self.rows = []
-                    self._report(batch.error, severity="error", title="Search index")
+                    self._report(batch.error, severity="error", title=_("Search index"))
                     self._paint()
                     return
                 if batch.done:
@@ -645,32 +655,45 @@ class SearchView(Vertical):
         """The empty state and the no-results state, in one honest place (§6: never blank)."""
         if not self._current_query() and self.browsing is None:
             if self.status is None:
-                return "[dim]opening the file index…[/dim]"
+                return "[dim]" + _("opening the file index…") + "[/dim]"
             if self.status.state == BUILDING:
                 return (
-                    "[dim]indexing files in the background — keep typing; results appear "
-                    "as the index grows[/dim]"
+                    "[dim]"
+                    + _(
+                        "indexing files in the background — keep typing; results appear "
+                        "as the index grows"
+                    )
+                    + "[/dim]"
                 )
             if self.status.state == "no-roots":
                 return (
-                    "[yellow]no usable search roots[/yellow]\n"
-                    "[dim]search.roots names the directories the index may walk; the "
-                    "default is $HOME[/dim]"
+                    "[yellow]" + _("no usable search roots") + "[/yellow]\n"
+                    + "[dim]"
+                    + _(
+                        "search.roots names the directories the index may walk; the "
+                        "default is $HOME"
+                    )
+                    + "[/dim]"
                 )
-            return f"[dim]{escape(freshness_word(self.status))} — type above to search[/dim]"
+            return "[dim]" + escape(freshness_word(self.status)) + _(" — type above to search") + "[/dim]"
         if not self.rows:
             shown = escape(fit(self._current_query(), 24))
             if self.browsing is not None:
-                return f"[dim]nothing in this directory matches {shown}[/dim]"
+                return "[dim]" + _("nothing in this directory matches {query}").format(query=shown) + "[/dim]"
             if self.status is not None and self.status.state == BUILDING:
                 return (
-                    f"[dim]nothing indexed matches {shown} yet — the index is still "
-                    "building[/dim]"
+                    "[dim]"
+                    + _("nothing indexed matches {query} yet — the index is still building").format(query=shown)
+                    + "[/dim]"
                 )
             return (
-                f"[dim]no indexed path matches {shown}[/dim]\n"
-                "[dim]try fewer letters: the index covers names and paths under the "
-                "configured roots only, by design[/dim]"
+                "[dim]" + _("no indexed path matches {query}").format(query=shown) + "[/dim]\n"
+                + "[dim]"
+                + _(
+                    "try fewer letters: the index covers names and paths under the "
+                    "configured roots only, by design"
+                )
+                + "[/dim]"
             )
         return None
 
@@ -767,21 +790,22 @@ class SearchView(Vertical):
         periodic full rewalks, and this key is not a timer in disguise either); roots whose
         watched directories moved were already updated by the deltas."""
         self.start_index()
-        self._report("index rebuild started", severity="info")
+        self._report(_("index rebuild started"), severity="info")
 
     def action_copy_path(self) -> None:
         row = self.current()
         if row is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         outcome = osc52.emit(self.app, row.path)
         if outcome.status is osc52.Status.COPIED:
-            self._report(f"Copied path of {row.display}", title="Clipboard")
+            self._report(_("Copied path of {name}").format(name=row.display), title=_("Clipboard"))
         elif outcome.status is osc52.Status.TOO_LARGE:
             self._report(
-                f"{outcome.payload_bytes:,} bytes is over the clipboard limit of "
-                f"{osc52.MAX_CLIPBOARD_BYTES:,}; nothing was copied",
-                severity="warning", title="Clipboard",
+                _("{size} bytes is over the clipboard limit of {limit}; nothing was copied").format(
+                    size=f"{outcome.payload_bytes:,}", limit=f"{osc52.MAX_CLIPBOARD_BYTES:,}"
+                ),
+                severity="warning", title=_("Clipboard"),
             )
 
     # -- opening (§11 P14: the registry's own door, the only one this app may knock on) ---------
@@ -789,7 +813,7 @@ class SearchView(Vertical):
     def action_open_result(self) -> None:
         row = self.current()
         if row is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         self.run_worker(self._open_worker(row), exclusive=False)
 
@@ -805,9 +829,9 @@ class SearchView(Vertical):
             self.rows = [candidate for candidate in self.rows if candidate.path != row.path]
             if self._can_paint():
                 self._report(
-                    f"{row.display} no longer exists — removed from the index",
+                    _("{name} no longer exists — removed from the index").format(name=row.display),
                     severity="warning",
-                    title="Gone",
+                    title=_("Gone"),
                 )
                 self._paint()
             return
@@ -816,10 +840,10 @@ class SearchView(Vertical):
                 # A link to a directory: stored, never walked (the §9/§11 P15 rule), so the
                 # index genuinely has no children of it to list. Say the true thing.
                 self._report(
-                    f"{row.display} is a link to a directory — the index stores links but "
-                    "never walks them, so it has no contents to list",
+                    _("{name} is a link to a directory — the index stores links but "
+                      "never walks them, so it has no contents to list").format(name=row.display),
                     severity="info",
-                    title="Search",
+                    title=_("Search"),
                 )
                 return
             if self._can_paint():
@@ -838,7 +862,7 @@ class SearchView(Vertical):
             return
         targets = self._desktop.open_path_targets()
         if not targets:
-            self._report("no registered app opens files yet", severity="warning", title="Open")
+            self._report(_("no registered app opens files yet"), severity="warning", title=_("Open"))
             return
         self._open_with(targets[0][0], path)
 
@@ -853,22 +877,22 @@ class SearchView(Vertical):
         list, two doors). The ids are registry data; this window names no application."""
         row = self.current()
         if row is None:
-            self._report("Nothing selected", severity="warning")
+            self._report(_("Nothing selected"), severity="warning")
             return
         if self._desktop is None:
-            self._report("Open with needs the desktop", severity="warning", title="Open with")
+            self._report(_("Open with needs the desktop"), severity="warning", title=_("Open with"))
             return
         targets = self._desktop.open_path_targets()
         if not targets:
-            self._report("no registered app opens files", severity="warning", title="Open with")
+            self._report(_("no registered app opens files"), severity="warning", title=_("Open with"))
             return
         options = tuple(
             (app_id, str(index + 1), title) for index, (app_id, title) in enumerate(targets)
         )
         self.app.push_screen(
             ChoiceScreen(
-                f"Open {escape(fit(row.display, 24))} with",
-                "Opens in a desktop application window — never a shell command (§9).",
+                _("Open {name} with").format(name=escape(fit(row.display, 24))),
+                _("Opens in a desktop application window — never a shell command (§9)."),
                 options,
             ),
             lambda value: self._open_with_choice(value, row.path),
@@ -898,7 +922,7 @@ class SearchView(Vertical):
 
     def action_leave_directory(self) -> None:
         if self.browsing is None:
-            self._report("Already at the top of the index", severity="warning")
+            self._report(_("Already at the top of the index"), severity="warning")
             return
         parent = self.browsing.parent
         # Leave back to the containing directory while it still sits inside a configured
@@ -964,7 +988,7 @@ class SearchView(Vertical):
 
     # -- reporting (§9: the user finds out, and it lands in the notification history) ------------
 
-    def _report(self, message: str, *, severity: str = "info", title: str = "Search") -> None:
+    def _report(self, message: str, *, severity: str = "info", title: str = _("Search")) -> None:
         if self._desktop is not None:
             self._desktop.post_exit(message, title=title, severity=severity, source="search")
             return

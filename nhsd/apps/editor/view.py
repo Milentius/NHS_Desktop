@@ -23,6 +23,20 @@ Keys (also on the hint line): `ctrl+o` open, `ctrl+s` save, `ctrl+j` save as
 Ctrl+Shift+letter — §0 P6 addendum). `ctrl+s` is the
 editor's while the editor has focus and still the desktop's System-app key everywhere else (§14's
 confirmed bindings are untouched; the palette opens System either way).
+
+§11 P18 adds single-buffer search on the same rules. Go to line (`ctrl+home`), find / find-next
+(`ctrl+/`, `ctrl+^`), find-previous (`ctrl+]`) and replace (`ctrl+end`) — every one a classic
+control byte or an xterm `1;5` sequence the terminal really sends (verified on the real pty at
+both required `TERM`s), and none owned by the focused `TextArea`, so each *bubbles* to this view the
+way `ctrl+s` does — no priority, and ordinary typing is untouched. Search is **literal and
+case-sensitive**; there is **no regex** (§9: a user pattern is unbounded backtracking on one core —
+the decision is recorded in the phase note). Find and go-to only move the cursor/selection, so they
+never `Changed` and never dirty; a *replacement* runs through `TextArea.replace`, so it dirties
+exactly like a keystroke, and a replacement that changes nothing (empty query, or replacement equal
+to the query) is skipped and leaves the buffer clean. Replace-all runs in bounded, resumable hops
+inside `EditorTextArea.batch()` so the loop stays alive on a 5 MB buffer. The query and replacement
+are data end to end — never markup (every report is `markup=False`, the status escapes), never an
+expression to evaluate (§9). Search reads the adapter's line store, never the whole-document join.
 """
 
 from __future__ import annotations
@@ -35,12 +49,16 @@ from typing import TYPE_CHECKING, Optional, Union
 from rich.markup import escape
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.selection import Selection
 from textual.widgets import Static
+from textual.worker import NoActiveWorker, get_current_worker
 
-from nhsd.apps.editor.text_area import EditorTextArea
+from nhsd.apps.editor.text_area import EditorTextArea, find_backward, find_forward, plan_replacements
 from nhsd.services.files import DocumentSave, FileService
 from nhsd.services.notify import Severity
 from nhsd.util import osc52
+from nhsd.util.i18n import _, ngettext
+from nhsd.util.text import fit, strip_control
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -51,6 +69,24 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 #: inside Textual's own 500 ms "slow" boundary while ~40 hops keep the load visibly alive rather
 #: than one multi-second freeze. 256 KB hops measured worse on both counts.
 FEED_CHUNK_BYTES = 128 * 1024
+
+#: §11 P18: how many document lines a replace-all hop rewrites at once. Measured on the same gate
+#: file: replacing *every* occurrence of a token present on ~1 in 3 of 314k lines (the pathological
+#: shape — 104,858 replacements) completes in ~1.6 s with the event loop's p95 overshoot at ~26 ms
+#: (max hop ~370 ms) inside `EditorTextArea.batch`, because a whole-line run replaces with the same
+#: line count and so never shifts the rows below. 2048 keeps every hop well inside the boundary;
+#: bigger windows trade hop count for a taller worst-case stall (4096 measured ~53 ms p95 / ~53 ms
+#: max but only a handful of samples to prove it), smaller ones just spend more time.
+FIND_WINDOW_LINES = 2048
+
+#: The three answer shapes a replace dialog offers. `ChoiceScreen` data, not a new framework.
+#: §11 P21: the third element is the displayed label (marked); `all`/`one`/`cancel` and the
+#: answer letters are dialog values/keys and stay machine-spelling.
+REPLACE_CHOICES: tuple[tuple[str, str, str], ...] = (
+    ("all", "a", _("Replace all")),
+    ("one", "r", _("Replace next")),
+    ("cancel", "c", _("Cancel")),
+)
 
 #: §11 P7: the most buffer text the session file may carry. The session file has its own size cap
 #: in `services/session.py`; this is the per-window one — big enough for the config file, the
@@ -63,32 +99,69 @@ SESSION_TEXT_CAP = 64 * 1024
 
 #: One dirty marker, one colour, in every window of every size (§14: colour is never the *only* cue,
 #: so the word "modified" is written out, not just a dot).
-DIRTY_MARK = "[red]● modified[/red]"
-CLEAN_MARK = "[green]○ saved[/green]"
+DIRTY_MARK = "[red]● " + _("modified") + "[/red]"
+CLEAN_MARK = "[green]○ " + _("saved") + "[/green]"
+
+def parse_position(text: str) -> Optional[tuple[int, Optional[int]]]:
+    """Parse a user-typed `line` or `line:col` into 1-based (line, column|None), else None.
+
+    §11 P18: this is the *only* place the goto input is interpreted, and it accepts nothing that
+    is not digits with one separator. Empty, whitespace-only, `0`, a negative, a non-digit, or a
+    second separator all return None — the caller reports "not a line number" and does not move,
+    so no malformed input can reach the (clamping) cursor or spin a loop. The values are
+    user-facing 1-based; `EditorView` converts to Textual's 0-based (row, column) at its edge.
+    """
+    raw = text.strip()
+    if not raw:
+        return None
+    line_part, sep, col_part = raw.partition(":")
+    if not sep:
+        line_part, sep, col_part = raw.partition(",")
+    line_part = line_part.strip()
+    if not line_part.isdigit() or not line_part.isascii():
+        return None
+    line = int(line_part)
+    if line < 1:
+        return None
+    if not sep:
+        return (line, None)
+    col_part = col_part.strip()
+    if not col_part.isdigit() or not col_part.isascii():
+        return None
+    column = int(col_part)
+    return (line, column if column >= 1 else None)
+
 
 #: The unsaved-changes dialog's three answers, affirmative first (§11 P6: "Save / Don't Save / Cancel").
 CLOSE_CHOICES: tuple[tuple[str, str, str], ...] = (
-    ("save", "s", "Save"),
-    ("discard", "d", "Don't Save"),
-    ("cancel", "c", "Cancel"),
+    ("save", "s", _("Save")),
+    ("discard", "d", _("Don't Save")),
+    ("cancel", "c", _("Cancel")),
 )
 
 #: §11 P14: the same three-way decision, worded for an **open** that arrives from outside the
 #: window. "Don't Save" is the close question's phrasing; here the alternative to saving is
 #: discarding *this* buffer to take *that* file, and it must read that way.
 OPEN_CHOICES: tuple[tuple[str, str, str], ...] = (
-    ("save", "s", "Save first"),
-    ("discard", "d", "Discard"),
-    ("cancel", "c", "Cancel"),
+    ("save", "s", _("Save first")),
+    ("discard", "d", _("Discard")),
+    ("cancel", "c", _("Cancel")),
 )
 
-HINT = "[dim]ctrl+o open · ctrl+s save · ctrl+j save as · ctrl+c copy · ctrl+x cut[/dim]"
+HINT = (
+    "[dim]"
+    + _(
+        "ctrl+o open · ctrl+s save · ctrl+j save as · ctrl+c copy · ctrl+x cut · "
+        "ctrl+/ find · ctrl+] prev · ctrl+6 next · ctrl+end replace · ctrl+home goto"
+    )
+    + "[/dim]"
+)
 
 
 class EditorView(Vertical):
     """One file buffer in a desktop window, with the decision path for closing it."""
 
-    window_title = "Editor"
+    window_title = _("Editor")
 
     DEFAULT_CSS = """
     EditorView {
@@ -123,22 +196,37 @@ class EditorView(Vertical):
         # never fired from the editor). A *priority* binding on the view beats the focused child's
         # (the same mechanism dialog.py's esc-cancel relies on) and posts the window's own close
         # message — the single path §1 mandates, not a second one.
-        Binding("ctrl+w", "close_window_request", "Close", priority=True),
-        Binding("ctrl+s", "save", "Save"),
+        Binding("ctrl+w", "close_window_request", _("Close"), priority=True),
+        Binding("ctrl+s", "save", _("Save")),
         # Save As is `ctrl+j` (0x0A — a distinct classic control byte), *not* ctrl+shift+s: an
         # ordinary Ctrl+letter+Shift is unrepresentable when the terminal only sends control bytes
         # (§0 P6 addendum: the pty run caught the key that pilot.press had blessed). ctrl+shift+s
         # still works on kitty-protocol clients, so both are bound.
-        Binding("ctrl+shift+s", "save_as", "Save As"),
-        Binding("ctrl+j", "save_as", "Save As"),
-        Binding("ctrl+o", "open_prompt", "Open"),
+        Binding("ctrl+shift+s", "save_as", _("Save As")),
+        Binding("ctrl+j", "save_as", _("Save As")),
+        Binding("ctrl+o", "open_prompt", _("Open")),
         # §11 P9: `ctrl+x` belongs to the TextArea (cut), but cut copies *after* deleting — an
         # oversized selection would leave the buffer for a clipboard that refused it. The view
         # reclaims the chord (priority, the delivered `ctrl+w` mechanism) to ask the size question
         # first; every other part of the cut stays the text widget's own.
-        Binding("ctrl+x", "cut_guarded", "Cut", priority=True),
+        Binding("ctrl+x", "cut_guarded", _("Cut"), priority=True),
+        # §11 P18 — find / replace / go-to-line. Chosen the P6/P15 way (check the wire, then bind
+        # the parsed name), not muscle memory: every conventional Ctrl+letter is already claimed —
+        # `ctrl+f` opens the Files *window* and `ctrl+g` Settings (global app keys, untouched here),
+        # `ctrl+r` runs a command, and `ctrl+a/e/d/k/u/v/w/y/z` belong to the focused `TextArea`.
+        # So the search chords are the classic control bytes nothing else owns: Ctrl+/ (0x1F),
+        # Ctrl+] (0x1D), Ctrl+6/^ (0x1E), plus Ctrl+Home/Ctrl+End for navigation (the xterm `1;5`
+        # family — the same class as the proven `ctrl+pageup`/`ctrl+delete`). None is a `TextArea`
+        # chord, so each *bubbles* from the focused text area up to this view (like `ctrl+s`) with
+        # no priority, and ordinary typing is untouched — every one verified on the real pty at both
+        # required `TERM`s.
+        Binding("ctrl+underscore", "find_prompt", _("Find")),
+        Binding("ctrl+right_square_bracket", "find_next", _("Find next")),
+        Binding("ctrl+circumflex_accent", "find_previous", _("Find previous")),
+        Binding("ctrl+end", "replace_prompt", _("Replace")),
+        Binding("ctrl+home", "goto_prompt", _("Go to line")),
         # Escape parks the one-off status note (busy/errors); keys stay with the TextArea otherwise.
-        Binding("escape", "clear_note", "Clear"),
+        Binding("escape", "clear_note", _("Clear")),
     ]
 
     def __init__(self, service: FileService, *, desktop: object = None) -> None:
@@ -180,6 +268,28 @@ class EditorView(Vertical):
         # that outlives its dialog is a trap.
         self._external_open: Optional[Path] = None
         self._open_after_save = False
+        # §11 P18 search state: the last literal query and the pending replace, kept on the view so
+        # "find next / previous" can repeat without re-asking, and so a Replace can be re-driven on
+        # the answer to its dialog. The query is data, never markup or a pattern (see §9 note above).
+        self._find_query = ""
+        self._replace_term = ""
+        self._pending_forward = True       # which way the next find-prompt answer should step
+        self._replacing = False          # a replace-all worker is mutating the buffer
+        # The status note carries the last find result (match/wrapped/not-found) and, on the
+        # goto line, the position the cursor actually landed on after clamping.
+        self.last_find: Optional[str] = None
+
+    def _worker(self):
+        """The running worker, or None — the same seam the P4/P5 list views use to spot a cancel.
+
+        A replace-all runs on a worker; between hops it asks this whether it has been cancelled (a
+        newer command, or the window closing) so a long replace never keeps writing into a buffer
+        its owner has abandoned.
+        """
+        try:
+            return get_current_worker()
+        except NoActiveWorker:
+            return None
 
     # -- structure --------------------------------------------------------------------
 
@@ -232,12 +342,12 @@ class EditorView(Vertical):
     def _mark_saved(self) -> None:
         self.dirty = False
         self.set_class(False, "dirty")
-        self._note = f"saved {time.strftime('%H:%M:%S')}"
+        self._note = _("saved {time}").format(time=time.strftime('%H:%M:%S'))
 
     def buffer_name(self) -> str:
         # NOT `_name`: textual's `Widget._name` is an internal attribute, and a method shadowing it
         # breaks compose (§0 P1 addendum's ban on shadowed internals, learned again the hard way).
-        return self._service.display_path(self.path) if self.path is not None else "New file"
+        return self._service.display_path(self.path) if self.path is not None else _("New file")
 
     # -- status line --------------------------------------------------------------------
 
@@ -268,10 +378,10 @@ class EditorView(Vertical):
             return  # ctrl+o twice in a row re-answers the dialog that is already up
         self.app.push_screen(
             PromptScreen(
-                "Open file",
-                "An absolute path, or one relative to the desktop's home. A name that does not "
-                "exist yet opens empty for creation.",
-                hint="enter opens · esc cancels",
+                _("Open file"),
+                _("An absolute path, or one relative to the desktop's home. A name that does not "
+                  "exist yet opens empty for creation."),
+                hint=_("enter opens · esc cancels"),
             ),
             self._prompt_open,
         )
@@ -326,15 +436,17 @@ class EditorView(Vertical):
             self.open_path(path)
             return
         if self._pending_open_path is not None or isinstance(self.app.screen, ChoiceScreen):
-            self._report("answer the open's unsaved-changes dialog first", severity="warning",
-                         title="Open with")
+            self._report(_("answer the open's unsaved-changes dialog first"), severity="warning",
+                         title=_("Open with"))
             return
         self._external_open = path
         self._open_after_save = False
         self.app.push_screen(
             ChoiceScreen(
-                "Unsaved changes",
-                f"Open {path.name}? {self.buffer_name()} has changes that are not saved.",
+                _("Unsaved changes"),
+                _("Open {name}? {buffer} has changes that are not saved.").format(
+                    name=path.name, buffer=self.buffer_name()
+                ),
                 OPEN_CHOICES,
             ),
             self._open_choice,
@@ -356,8 +468,8 @@ class EditorView(Vertical):
             return
         if path is not None:  # cancel or escape: say what happened, keep everything
             self._report(
-                f"{path.name}: not opened — this buffer keeps its unsaved changes",
-                severity="info", title="Open with",
+                _("{name}: not opened — this buffer keeps its unsaved changes").format(name=path.name),
+                severity="info", title=_("Open with"),
             )
 
     async def _open_worker(self, target: Path) -> None:
@@ -365,16 +477,16 @@ class EditorView(Vertical):
         if self._torn_down:
             return  # pragma: no cover - the window closed mid-read
         if read.error is not None:
-            self._fail(read.error, title="Open")
+            self._fail(read.error, title=_("Open"))
             self._paint_status()
             return
         self._crlf = "\r\n" in read.text
         await self._load_into_area(read.text)
         self.path = self._service.expand(target)
         if not read.exists:
-            self._note = "new file — not created until you save"
+            self._note = _("new file — not created until you save")
         elif self._crlf:
-            self._note = "CRLF preserved"
+            self._note = _("CRLF preserved")
 
     async def _load_into_area(self, text: str) -> None:
         """Chunk the document build so no single hop blocks the loop (§8, §11 P6 gate).
@@ -438,7 +550,7 @@ class EditorView(Vertical):
         self._restored_dirty = False
         self.dirty = True
         self.set_class(True, "dirty")
-        self._note = "unsaved changes restored from the session"
+        self._note = _("unsaved changes restored from the session")
 
     def _mark_clean(self) -> None:
         self.dirty = False
@@ -451,7 +563,10 @@ class EditorView(Vertical):
 
     def action_save(self) -> None:
         if self._loading:
-            self._report("Still loading — saving now would write a partial buffer", severity="warning")
+            self._report(_("Still loading — saving now would write a partial buffer"), severity="warning")
+            return
+        if self._replacing:
+            self._report(_("Still replacing — saving now would write a mid-replace buffer"), severity="warning")
             return
         if self.path is None:
             self.action_save_as()  # a nameless buffer has no target; asking is the only honest save
@@ -463,10 +578,12 @@ class EditorView(Vertical):
             return
         self.app.push_screen(
             PromptScreen(
-                "Save as",
-                f"From {self._service.display_path(self._service.boundary)} down; the folder must exist.",
+                _("Save as"),
+                _("From {root} down; the folder must exist.").format(
+                    root=self._service.display_path(self._service.boundary)
+                ),
                 placeholder=str(self.path) if self.path is not None else "",
-                hint="enter saves · esc cancels",
+                hint=_("enter saves · esc cancels"),
             ),
             self._prompt_save_as,
         )
@@ -506,8 +623,8 @@ class EditorView(Vertical):
         else:
             # A failed save says so and the buffer *stays dirty* — the original is intact (§11 P6).
             self._close_after_save = False
-            self._note = "save failed"
-            self._report(result.error or result.reason, severity="error", title="Save")
+            self._note = _("save failed")
+            self._report(result.error or result.reason, severity="error", title=_("Save"))
             want_close = False
             want_open = False
         if self._open_after_save and not want_open:
@@ -521,6 +638,293 @@ class EditorView(Vertical):
             pending, self._external_open = self._external_open, None
             self._open_after_save = False
             self.open_path(pending)
+
+    # -- §11 P18: find / replace / go to line -------------------------------------------
+    #
+    # One buffer, the existing dialogs, literal text. The query and replacement come back from a
+    # `PromptScreen` as raw strings and are used only as data — never parsed as a pattern (§11 P18
+    # ships no regex), never rendered as markup (every report below is `markup=False` via
+    # `_report`, and the status line escapes). Find and goto only move the cursor and the
+    # selection, so they never post `Changed` and never dirty the buffer; a *replacement* runs
+    # through `TextArea.replace`, which is the same edit a keystroke makes — so it dirties exactly
+    # like typing, and a replacement that changes nothing is skipped and does not dirty.
+
+    def _search_area(self) -> Optional[EditorTextArea]:
+        area = self.area
+        if area is None or self._loading or self._replacing:
+            return None  # never search mid-load or mid-replace: the buffer is not stable yet
+        return area
+
+    def action_find_prompt(self) -> None:
+        """Ctrl+/ — ask for a literal string, then jump to its next occurrence."""
+        self._ask_find(_("Find"), forward=True)
+
+    def action_find_next(self) -> None:
+        """Ctrl+6 — next occurrence of the current query (prompts for one if there is none)."""
+        if self._find_query:
+            self._run_find(self._find_query, forward=True)
+        else:
+            self._ask_find(_("Find"), forward=True)
+
+    def action_find_previous(self) -> None:
+        """Ctrl+] — previous occurrence of the current query (prompts if there is none)."""
+        if self._find_query:
+            self._run_find(self._find_query, forward=False)
+        else:
+            self._ask_find(_("Find (previous)"), forward=False)
+
+    def _ask_find(self, title: str, *, forward: bool) -> None:
+        if isinstance(self.app.screen, PromptScreen):
+            return
+        self._pending_forward = forward
+        self.app.push_screen(
+            PromptScreen(
+                title,
+                _("Literal text — matched exactly, case included, wrapping at the document edges."),
+                placeholder=fit(self._find_query, 40),
+                hint=_("enter searches · esc cancels"),
+            ),
+            self._prompt_find,
+        )
+
+    def _prompt_find(self, text: str) -> None:
+        query = text  # raw, on purpose: spaces are data, only an empty box means "nothing to do"
+        if not query:
+            return  # cancelled, or empty search: no loop, no move (§11 P18)
+        self._run_find(query, forward=self._pending_forward)
+
+    def _run_find(self, query: str, *, forward: bool) -> None:
+        area = self._search_area()
+        if area is None:
+            return
+        if not query:
+            # An empty query is never searched: it would "match" at every position. Honest no-op.
+            self._note = _("empty search")
+            self._paint_status()
+            return
+        self._find_query = query
+        lines = area.document.lines  # the adapter's live line store — never the whole-text join
+        if forward:
+            row, column = area.cursor_location
+            hit = find_forward(lines, query, row, column)
+            wrapped = hit is not None and (hit[0] < row or (hit[0] == row and hit[1] < column))
+        else:
+            row, column = area.selection.start
+            hit = find_backward(lines, query, row, column)
+            wrapped = hit is not None and (hit[0] > row or (hit[0] == row and hit[1] > column))
+        if hit is None:
+            self._note = _("not found: {query}").format(query=fit(strip_control(query), 30))
+            self._report(strip_control(self._note), severity="warning", title=_("Find"))
+            self._paint_status()
+            return
+        self._select_match(area, hit, len(query), wrapped)
+
+    def _select_match(self, area: EditorTextArea, at: tuple, length: int, wrapped: bool) -> None:
+        # Assigning the selection highlights the match *and* scrolls it into view (Textual's own
+        # cursor-follow); doing both in this order is what keeps cursor, scroll and the displayed
+        # line:column in step — a move_cursor after this would only collapse the highlight again.
+        row, column = at
+        area.selection = Selection((row, column), (row, column + length))
+        self.last_find = f"{row + 1}:{column + 1}"
+        self._note = self.last_find + (_("  (wrapped)") if wrapped else "")
+        self._paint_status()
+
+    def action_goto_prompt(self) -> None:
+        """Ctrl+Home — jump to a 1-based line, optionally `line:col`; out-of-range positions clamp."""
+        if isinstance(self.app.screen, PromptScreen):
+            return
+        area = self._search_area()
+        if area is None:
+            return
+        self.app.push_screen(
+            PromptScreen(
+                _("Go to line"),
+                _("A line 1–{max}, or line:column. Out-of-range clamps.").format(
+                    max=area.document.line_count
+                ),
+                hint=_("enter jumps · esc cancels"),
+            ),
+            self._prompt_goto,
+        )
+
+    def _prompt_goto(self, text: str) -> None:
+        area = self.area
+        if area is None:
+            return
+        parsed = parse_position(text)
+        if parsed is None:
+            self._note = _("not a line number")
+            self._report(_("enter a line number like 42 or 42:7"), severity="warning", title=_("Go to line"))
+            self._paint_status()
+            return
+        line, column = parsed
+        document = area.document
+        row = min(line, document.line_count) - 1            # clamp to a real line (empty doc -> 0)
+        target = column - 1 if column is not None else 0
+        longest = len(document.get_line(row))
+        col = min(max(0, target), longest)                  # clamp into the line (incl. empty doc)
+        area.move_cursor((row, col))                        # collapses selection + reveals the line
+        self._note = _("line {row}:{col}").format(row=row + 1, col=col + 1)
+        self.last_find = self._note
+        self._paint_status()
+
+    def action_replace_prompt(self) -> None:
+        """Ctrl+End — replace the next occurrence, or every occurrence, of a literal string."""
+        if self._replacing or isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
+            return
+        area = self._search_area()
+        if area is None:
+            return
+        self.app.push_screen(
+            PromptScreen(
+                _("Replace"),
+                _("Literal text to replace."),
+                placeholder=fit(self._find_query, 40),
+                hint=_("enter continues · esc cancels"),
+            ),
+            self._prompt_replace_find,
+        )
+
+    def _prompt_replace_find(self, text: str) -> None:
+        if not text:
+            return  # cancelled / empty: nothing to replace, no change, no dirty
+        self._find_query = text
+        if isinstance(self.app.screen, PromptScreen):
+            return
+        self.app.push_screen(
+            PromptScreen(
+                _("Replace with"),
+                _("Each “{term}” becomes this. Empty deletes it.").format(
+                    term=fit(strip_control(text), 30)
+                ),
+                placeholder=fit(self._replace_term, 40),
+                hint=_("enter chooses · esc cancels"),
+            ),
+            self._prompt_replace_with,
+        )
+
+    def _prompt_replace_with(self, text: str) -> None:
+        # The *replacement* box submits "" for both "delete the match" and "cancel", so the choice
+        # screen always shows and Cancel is the only explicit no-op — deleting is then a click.
+        self._replace_term = text
+        self.app.push_screen(
+            ChoiceScreen(
+                _("Replace"),
+                _("Replace “{find}” → “{replace}”?").format(
+                    find=fit(strip_control(self._find_query), 30), replace=fit(strip_control(text), 30)
+                ),
+                REPLACE_CHOICES,
+            ),
+            self._replace_choice,
+        )
+
+    def _replace_choice(self, value: Optional[str]) -> None:
+        if not value or value == "cancel":
+            return
+        if value == "one":
+            self._replace_one()
+        elif value == "all":
+            self._start_replace_all()
+
+    def _replace_one(self) -> None:
+        area = self._search_area()
+        if area is None:
+            return
+        query, repl = self._find_query, self._replace_term
+        if not query or repl == query:
+            self._note = _("nothing to replace")
+            self._paint_status()
+            return
+        document = area.document
+        selection = area.selection
+        # If the highlight is a current match, replace it (the "selected match" the spec names);
+        # otherwise take the next occurrence from the cursor. Both are real TextArea edits, so the
+        # buffer dirties through the same Changed message a keystroke produces.
+        if selection.start != selection.end and area.selected_text == query:
+            (row, column), (_er, _ec) = selection.start, selection.end
+            area.replace(repl, selection.start, selection.end, maintain_selection_offset=False)
+        else:
+            hit = find_forward(document.lines, query, area.cursor_location[0], area.cursor_location[1])
+            if hit is None:
+                self._note = _("not found: {query}").format(query=fit(strip_control(query), 30))
+                self._report(strip_control(self._note), severity="warning", title=_("Replace"))
+                self._paint_status()
+                return
+            row, column = hit
+            area.replace(repl, (row, column), (row, column + len(query)), maintain_selection_offset=False)
+        after = find_forward(area.document.lines, query, row, column + len(repl))
+        if after is not None:
+            self._select_match(area, after, len(query), wrapped=False)
+        self._note = _("replaced 1") + (_("  (more below)") if after is not None else "")
+        self._paint_status()
+
+    def _start_replace_all(self) -> None:
+        if self._replacing:
+            return
+        self._replacing = True
+        # Same exclusive group as open/save (§8: latest wins): a replace-all and a load or a save
+        # must never interleave on the buffer, so starting one cancels an in-flight sibling.
+        self.run_worker(self._replace_all_worker(), exclusive=True, group="editor-io")
+
+    async def _replace_all_worker(self) -> None:
+        """Rewrite every occurrence in bounded, resumable hops — never one whole-document freeze.
+
+        §11 P18's hot-path rule: the plan is built off the loop (a pure pass over the lines), then
+        applied as whole-line `TextArea.replace` hops inside `area.batch()`, yielding to the loop
+        after each hop. A window keeps the document's line count, so replacing a run never shifts a
+        later run — the pass is single, left-to-right, and adjacent/repeat matches inside a line are
+        handled by `str.replace`'s own non-overlapping rule. Cancellation or teardown between hops
+        leaves a fully consistent prefix (every applied hop was one exact edit); the width/height
+        caches stay exact because every write is a real `TextArea` edit.
+        """
+        area = self.area
+        try:
+            if area is None:
+                return
+            query, repl = self._find_query, self._replace_term
+            if not query or repl == query:
+                self._note = _("nothing to replace")
+                self._report(_("search and replacement are identical — nothing changed"),
+                             severity="info", title=_("Replace"))
+                self._paint_status()
+                return
+            # Read the line store once (off-loop) to size the plan, then apply live on the loop.
+            snapshot = await asyncio.to_thread(lambda: list(area.document.lines))
+            plan = await asyncio.to_thread(
+                plan_replacements, snapshot, query, repl, FIND_WINDOW_LINES
+            )
+            if not plan:
+                self._note = _("not found: {query}").format(query=fit(strip_control(query), 30))
+                self._report(strip_control(self._note), severity="warning", title=_("Replace all"))
+                self._paint_status()
+                return
+            document = area.document
+            done = 0
+            async with area.batch():
+                for (first, last, _new, hits) in plan:
+                    worker = self._worker()
+                    if (worker is not None and worker.is_cancelled) or self._torn_down:
+                        break  # a consistent prefix stands; the finally clears the flag and paints
+                    block = "\n".join(document.get_line(r) for r in range(first, last + 1))
+                    replaced = block.replace(query, repl)
+                    if replaced != block:
+                        last_len = len(document.get_line(last))
+                        area.replace(replaced, (first, 0), (last, last_len),
+                                     maintain_selection_offset=False)
+                    done += hits
+                    await asyncio.sleep(0)  # the hop boundary: paint, take keys, keep timers alive
+            self._note = _("replaced {count}").format(count=done)
+            self._report(
+                ngettext(
+                    "Replaced {count} occurrence of “{query}”",
+                    "Replaced {count} occurrences of “{query}”",
+                    done,
+                ).format(count=done, query=fit(strip_control(query), 30)),
+                severity="info", title=_("Replace all"),
+            )
+            self._paint_status()
+        finally:
+            self._replacing = False
 
     # -- clipboard (§11 P9) ---------------------------------------------------------------
 
@@ -544,9 +948,10 @@ class EditorView(Vertical):
         probe = osc52.payload_for(candidate)
         if probe.status is osc52.Status.TOO_LARGE:
             self._report(
-                f"Cut would copy {probe.payload_bytes:,} bytes over the clipboard limit of "
-                f"{osc52.MAX_CLIPBOARD_BYTES:,}; the buffer was not touched",
-                severity="warning", title="Clipboard",
+                _("Cut would copy {size} bytes over the clipboard limit of {limit}; the buffer was not touched").format(
+                    size=f"{probe.payload_bytes:,}", limit=f"{osc52.MAX_CLIPBOARD_BYTES:,}"
+                ),
+                severity="warning", title=_("Clipboard"),
             )
             return
         area.action_cut()  # the copy half of this lands in the app's bounded seam
@@ -568,8 +973,8 @@ class EditorView(Vertical):
             return True  # a second close gesture while the dialog is up does nothing
         self.app.push_screen(
             ChoiceScreen(
-                "Unsaved changes",
-                f"{self.buffer_name()} has changes that are not saved.",
+                _("Unsaved changes"),
+                _("{buffer} has changes that are not saved.").format(buffer=self.buffer_name()),
                 CLOSE_CHOICES,
             ),
             self._close_choice,
@@ -694,7 +1099,7 @@ class EditorView(Vertical):
         self._note = message
         self._report(message, severity="warning", title=title)
 
-    def _report(self, message: str, *, severity: str = "info", title: str = "Editor") -> None:
+    def _report(self, message: str, *, severity: str = "info", title: str = _("Editor")) -> None:
         """§5/§9: the user finds out through the notification service, and history keeps it."""
         level = Severity.coerce(severity)
         self.notes.append(message)

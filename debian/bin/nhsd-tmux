@@ -1,0 +1,7 @@
+#!/bin/sh
+# nhsd-tmux — Debian launcher (P22) for the P8 survival wrapper (§7 mitigation 1).
+# Same rule as the `nhsd` launcher: run the wrapper on the package's own prefix.
+# The wrapper passes the desktop command as `sys.executable -m nhsd`, so inside
+# tmux the desktop is *this same interpreter* — §14's consequence 9 ("the two
+# doors must not disagree about which interpreter runs") holds after packaging.
+exec /opt/nhsd/bin/python3 -m nhsd.tmux_wrapper "$@"

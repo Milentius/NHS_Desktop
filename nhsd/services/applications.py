@@ -442,6 +442,42 @@ def _is_runnable_program(value: str) -> bool:
         return False
 
 
+#: The one external-terminal wrapper whose entries this desktop must get right (§11 P23, item E):
+#: Debian's alternatives name. Distro entries that want a terminal for a console program are
+#: supposed to say `Terminal=true` (P16 routes those to NHSD's own terminal); a real-world
+#: subset — the RadxaOS `rsetup.desktop` on this box being the named case — instead bake the
+#: wrapper into `Exec` as `x-terminal-emulator -e <program> …`. On a headless SSH host the
+#: wrapper is absent or X-bound: the entry then either opens an unrelated terminal or dies
+#: with an opaque spawn failure, while the program itself is an ordinary interactive command.
+TERMINAL_WRAPPERS: frozenset[str] = frozenset({"x-terminal-emulator"})
+
+
+def terminal_wrapper_payload(argv: Sequence[str]) -> Optional[tuple[str, ...]]:
+    """§11 P23: read a terminal-wrapper `Exec` as the terminal request it *is*.
+
+    Returns the wrapped program's argv when `argv` names a known external-terminal wrapper
+    invoked with its exec-the-rest argument (`x-terminal-emulator -e rsetup`, the documented
+    Debian idiom), else `None` — ordinary GUI entries are untouched. Pure argv shaping:
+    nothing is resolved through `PATH`, checked, or executed here; the caller hands the
+    returned list to the desktop's *existing* `Terminal=true` door
+    (`apps/registry.launch_application` → `terminal.create_with_argv` → `launch_pty`), so an
+    interactive command runs in NHSD's own terminal instead of an unrelated emulator or an
+    opaque failure. The wrapper's own option arguments before `-e` are dropped with it —
+    they configured an emulator that never runs; everything after `-e` is the program and
+    its arguments, taken as data (no shell, no `-e`-less guessing, §9).
+    """
+    if not argv:
+        return None
+    program = argv[0].rsplit("/", 1)[-1]
+    if program not in TERMINAL_WRAPPERS:
+        return None
+    for index in range(1, len(argv)):
+        if argv[index] == "-e":
+            payload = tuple(argv[index + 1:])
+            return payload or None  # `-e` with nothing after it asks for nothing: leave it
+    return None
+
+
 def _read_limited(path: Path) -> Optional[bytes]:
     """Read at most `MAX_FILE_BYTES` (§9's size cap); `None` when the file cannot be read."""
     try:
@@ -719,6 +755,7 @@ __all__ = [
     "DEFAULT_DATA_DIRS",
     "DesktopApp",
     "Discovery",
+    "TERMINAL_WRAPPERS",
     "ExecError",
     "FieldCode",
     "application_roots",
@@ -728,5 +765,6 @@ __all__ = [
     "icon_glyph",
     "parse_desktop_file",
     "parse_exec",
+    "terminal_wrapper_payload",
     "user_applications_dir",
 ]

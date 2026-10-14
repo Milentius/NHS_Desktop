@@ -1,0 +1,4 @@
+# debian/<pkg>.1 would bind nhsd-tmux.1 to a package named nhsd-tmux; one binary
+# package holds both doors, so list the pages explicitly for dh_installman.
+debian/nhsd.1
+debian/nhsd-tmux.1

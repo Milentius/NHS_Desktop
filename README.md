@@ -1,6 +1,6 @@
 # nhsd
 
-A terminal-native desktop environment for a small ARM SBC, driven over SSH. Currently **Phase 16 (P16)**:
+A terminal-native desktop environment for a small ARM SBC, driven over SSH. **Delivered through Phase 23 (P23)** — the reorganised P8+ roadmap is complete; the phase history:
 the P1 window manager, the P2 services/apps and the P3 launcher (an app registry behind Textual's command
 palette on `ctrl+p`, `DesktopContext` as the one object applications receive, singleton window reuse
 handled by the window manager), the P4 file manager — bounded, paged, keyboard-driven, confined to
@@ -20,7 +20,7 @@ the windows, geometry, workspaces and dirty-editor buffers a quit left behind �
 `architecture.md` §11. And P8: the desktop survives your *connection* too — `nhsd-tmux` wraps the
 session so a dropped SSH link resumes instead of killing the desktop, `ctrl+delete` opens a session
 menu that can restart the desktop without touching the SSH session, and shutdown/reboot/suspend
-ask the machine by name and print the command for you if polkit says no (§7, §9). And P9: text reaches the user's terminal clipboard over OSC 52 — `c`/`C` in Files, `ctrl+c` on any selection — capped, data-not-markup, with paste arriving as ordinary terminal input; no X11, no daemon, no new dependency. And P10: the real terminal's core now exists as a pure library — `nhsd/term/` is a documented VT100/xterm-subset **screen model + byte-stream parser** (cells, attrs, cursor, scroll region, wrapping, tabs, alternate screen, SGR incl. 256-colour and truecolour as data, bounded everything), chunk-invariance-tested and benchmark-gated, with zero Textual and zero pty contact; and P11 mounts that model in the Terminal window: `ctrl+t` now parses and paints the pty stream (full-screen programs as window content), with the P7 line face kept as `terminal.mode = "line"`. And **P12 hardens it into something trustworthy**: a recorded **xterm-ops conformance subset** (byte streams → asserted model state, every case chunk- and byte-split-invariant) proved the parser against real-program edge cases and fixed two defects in `nhsd/term/`; **24-bit colour is verified passthrough at the truecolour tier** and correctly degraded to nearest-256 / nearest-16 at the lower tiers on a real PTY, with the standing `TERM=xterm` no-raw-RGB assertion holding at the floor *and* claimed-256; a **child program's OSC 52 now reaches the same bounded clipboard seam** (validated as untrusted input first, oversized refused — never flooded); and a sustained-traffic + escape-flood **soak on the real wire** keeps fds/threads bounded with zero zombies. The terminal project (P10+P11+P12) is complete, **except sixel/kitty-image output and *full* xterm compliance, both still deliberately parked** (§10 refuses pillow; the documented subset is the contract). And **P13 closes the observability gaps**: the taskbar carries a notification tray (`▲ n`, the unread count, updated by the one existing signal and no new timer), `ctrl+b` opens the bounded history as a `ModalScreen` — severity as a word, ●/○ unread markers, `enter`/`a`/`c` for read / all-read / clear with unit-tested semantics (clearing cannot swallow the next push; eviction evicts unread state), and P7's boot-restored notifications ride the same list; the About panel now states the *actual* watched directories and a live capabilities readout (colour tier, `kmous` mouse capability, DEC 2026 synchronized output, `TERM`/`COLORTERM`, per-window child `TERM` claims) whose tier is the same `detect_capability` call `--version` prints — still exactly four CLI flags, still two dependencies, and DBus/daemon/toasts/tray-icon protocols stay **parked**. And **P14 finishes the file manager**: `y` copies — a file or a whole tree, byte-exact, through a bounded resumable worker — into a prompted directory, `Y` duplicates in place under a free `(copy)` name, `v` moves (one `os.rename`, and **cross-device is refused** by recorded policy with the source provably untouched), `m` onto an existing name asks once through the `ConfirmScreen` family and replaces only after the *identity* it showed is confirmed at the rename instant, `enter` on a file opens it in the editor, and `O` lists the registry's path-opening apps — launched by id, never by command string. P4's deferred mutation surface is complete; the trash is still the only deletion this codebase performs. And **P15 answers "where is that file?" without a terminal-and-`find`**: `ctrl+backslash` opens Search — a bounded background index of file and directory *names and paths* under configured roots, in a disposable stdlib-`sqlite3` cache (`~/.cache/nhsd/search/index.sqlite3`; delete it and the next open rebuilds), walked in resumable P4-shaped hops that never freeze the loop (measured: 100,000 paths cold-indexed in 7–15 s across runs with the UI under Textual's own responsiveness boundary — p95 overshoot 11–33 ms against its 500 ms — and a paired control proving that assertion can fail). Queries run one bounded `LIKE` pre-filter into `textual.fuzzy`'s own engine (the ranking is Textual's; no second search engine was built), and `enter` on a result opens it through **P14's proven path** — registry id, `open_app(id, path=…)`, dirty-guard intact. Watched roots update incrementally from events, everything else refreshes on demand, and nothing re-walks the tree periodically (§8). `/` is never a root; the trash and nhsd's own cache are never walked; symlinks are found, not followed; content search/FTS and `locate`-style system indexing stay recorded non-goals. And **P16 lets the desktop see the machine**: `services/applications.py` discovers the system's `.desktop` entries (stdlib parsing — `XDG_DATA_DIRS` plus `~/.local/share/applications`, spec precedence so a user entry shadows the system one) and lists them under a **new, visibly separate "Applications" palette provider** marked `system app · <id>` — the P3 registry stays the sole source of first-party apps and `NhsdApp.COMMANDS` still holds exactly one provider. A `.desktop` `Exec` is *parsed, never evaluated*: an argument vector built with spec quoting/field-code rules (`%f %u %F %U %i %c %k` resolve at launch against context NHSD actually has — no context means the placeholder is removed, never invented; `$()`, backticks, `;` and `|` stay literal bytes), which reaches `LauncherService` as argv through the same no-shell door as `ctrl+r`. `TryExec` is honoured by resolution and never executed; `Hidden`/`NoDisplay` skip; icons map to a single text glyph (no image decoding); a malformed file degrades to a bounded warning and can never hide a valid app or block boot; a launched window is `app_id = None` run data (§3); and a **`Terminal=true` entry opens NHSD's own terminal window** with the entry's argv on the established pty. One background scan at mount — no keystroke reads the filesystem, no periodic rewalk, no new dependency, no new settings key, no plugin system.
+ask the machine by name and print the command for you if polkit says no (§7, §9). And P9: text reaches the user's terminal clipboard over OSC 52 — `c`/`C` in Files, `ctrl+c` on any selection — capped, data-not-markup, with paste arriving as ordinary terminal input; no X11, no daemon, no new dependency. And P10: the real terminal's core now exists as a pure library — `nhsd/term/` is a documented VT100/xterm-subset **screen model + byte-stream parser** (cells, attrs, cursor, scroll region, wrapping, tabs, alternate screen, SGR incl. 256-colour and truecolour as data, bounded everything), chunk-invariance-tested and benchmark-gated, with zero Textual and zero pty contact; and P11 mounts that model in the Terminal window: `ctrl+t` now parses and paints the pty stream (full-screen programs as window content), with the P7 line face kept as `terminal.mode = "line"`. And **P12 hardens it into something trustworthy**: a recorded **xterm-ops conformance subset** (byte streams → asserted model state, every case chunk- and byte-split-invariant) proved the parser against real-program edge cases and fixed two defects in `nhsd/term/`; **24-bit colour is verified passthrough at the truecolour tier** and correctly degraded to nearest-256 / nearest-16 at the lower tiers on a real PTY, with the standing `TERM=xterm` no-raw-RGB assertion holding at the floor *and* claimed-256; a **child program's OSC 52 now reaches the same bounded clipboard seam** (validated as untrusted input first, oversized refused — never flooded); and a sustained-traffic + escape-flood **soak on the real wire** keeps fds/threads bounded with zero zombies. The terminal project (P10+P11+P12) is complete, **except sixel/kitty-image output and *full* xterm compliance, both still deliberately parked** (§10 refuses pillow; the documented subset is the contract). And **P13 closes the observability gaps**: the taskbar carries a notification tray (`▲ n`, the unread count, updated by the one existing signal and no new timer), `ctrl+b` opens the bounded history as a `ModalScreen` — severity as a word, ●/○ unread markers, `enter`/`a`/`c` for read / all-read / clear with unit-tested semantics (clearing cannot swallow the next push; eviction evicts unread state), and P7's boot-restored notifications ride the same list; the About panel now states the *actual* watched directories and a live capabilities readout (colour tier, `kmous` mouse capability, DEC 2026 synchronized output, `TERM`/`COLORTERM`, per-window child `TERM` claims) whose tier is the same `detect_capability` call `--version` prints — still exactly four CLI flags, still two dependencies, and DBus/daemon/toasts/tray-icon protocols stay **parked**. And **P14 finishes the file manager**: `y` copies — a file or a whole tree, byte-exact, through a bounded resumable worker — into a prompted directory, `Y` duplicates in place under a free `(copy)` name, `v` moves (one `os.rename`, and **cross-device is refused** by recorded policy with the source provably untouched), `m` onto an existing name asks once through the `ConfirmScreen` family and replaces only after the *identity* it showed is confirmed at the rename instant, `enter` on a file opens it in the editor, and `O` lists the registry's path-opening apps — launched by id, never by command string. P4's deferred mutation surface is complete; the trash is still the only deletion this codebase performs. And **P15 answers "where is that file?" without a terminal-and-`find`**: `ctrl+backslash` opens Search — a bounded background index of file and directory *names and paths* under configured roots, in a disposable stdlib-`sqlite3` cache (`~/.cache/nhsd/search/index.sqlite3`; delete it and the next open rebuilds), walked in resumable P4-shaped hops that never freeze the loop (measured: 100,000 paths cold-indexed in 7–15 s across runs with the UI under Textual's own responsiveness boundary — p95 overshoot 11–33 ms against its 500 ms — and a paired control proving that assertion can fail). Queries run one bounded `LIKE` pre-filter into `textual.fuzzy`'s own engine (the ranking is Textual's; no second search engine was built), and `enter` on a result opens it through **P14's proven path** — registry id, `open_app(id, path=…)`, dirty-guard intact. Watched roots update incrementally from events, everything else refreshes on demand, and nothing re-walks the tree periodically (§8). `/` is never a root; the trash and nhsd's own cache are never walked; symlinks are found, not followed; content search/FTS and `locate`-style system indexing stay recorded non-goals. And **P16 lets the desktop see the machine**: `services/applications.py` discovers the system's `.desktop` entries (stdlib parsing — `XDG_DATA_DIRS` plus `~/.local/share/applications`, spec precedence so a user entry shadows the system one) and lists them under a **new, visibly separate "Applications" palette provider** marked `system app · <id>` — the P3 registry stays the sole source of first-party apps and `NhsdApp.COMMANDS` still holds exactly one provider. A `.desktop` `Exec` is *parsed, never evaluated*: an argument vector built with spec quoting/field-code rules (`%f %u %F %U %i %c %k` resolve at launch against context NHSD actually has — no context means the placeholder is removed, never invented; `$()`, backticks, `;` and `|` stay literal bytes), which reaches `LauncherService` as argv through the same no-shell door as `ctrl+r`. `TryExec` is honoured by resolution and never executed; `Hidden`/`NoDisplay` skip; icons map to a single text glyph (no image decoding); a malformed file degrades to a bounded warning and can never hide a valid app or block boot; a launched window is `app_id = None` run data (§3); and a **`Terminal=true` entry opens NHSD's own terminal window** with the entry's argv on the established pty. One background scan at mount — no keystroke reads the filesystem, no periodic rewalk, no new dependency, no new settings key, no plugin system. And **P17 reads the machine's own package system**: `packages` in the palette shows what is installed (paged **by name range, fetched at the source**), what a **simulation** says is upgradable, what the available lists call a name, and one package's control-record details — every answer arriving as documented `dpkg-query`/`apt-cache`/`apt-get` argv through P2's capture path, parsed by format and by **exit code** (never by a translated sentence), bounded (`4 000` records, `160` characters per field, `12` painted rows against a 30 038-name answer), and escaped as untrusted text all the way to the screen. Install/upgrade/remove **compose** an argv, are confirmed by a dialog that names the verb and the package, are attempted only at this desktop's own privilege (no `sudo`, no shell, no `--assume-yes`, no password), and — because Debian's `apt` refuses an unprivileged transaction on the dpkg lock in ~90 ms — arrive as the exact `sudo apt install curl` **text** in a notification, copyable through P9's clipboard seam; a root desktop is refused the attempt outright. No `python-apt`, no apt daemon, no periodic refresh, no privileged transaction driven by nhsd, and no repository/pinning/dependency-graph surface: those stay §17's recorded non-goals. And **P18 makes the editor usable on a file bigger than one screen**: `ctrl+home` go-to-line/column, `ctrl+/` find (with `ctrl+^` / `ctrl+]` stepping next/previous, wrapping at both document edges and reporting "not found" honestly), and `ctrl+end` replace — one occurrence or all of them, the count surfacing through the one notification channel. Search is **literal** (no regex: a user pattern is unbounded backtracking no worker can time-box — a recorded decision), and query/replacement are data end to end, never markup or an expression. Find and go-to never dirty; a real replacement dirties exactly like typing (a no-op does not). Under the P6 hot-path law the scan reads the cached line store (never a whole-document join) and replace-all runs in bounded hops, keeping the 5 MB file responsive — measured against Textual's own slow boundary with a paired control and a regression guard that fails if the search bypasses the adapter. The five chords are classic control bytes nothing else binds, each proven on the real pty at `TERM=xterm` and `xterm-256color`. Editor tabs/split views stay parked. And **P19 earns `widgets/metric.py` at last**: the sparkline presentation extracted from the System app becomes a shared widget *two real applications* use — `apps/system` keeps rendering the identical lines through it (P2's tests pass unmodified) — and a new **Dashboard** window composes six tiles (cpu, load, memory, disk, uptime, network) from **only** `SystemService`'s existing cached snapshot and signal: no new interval, poll loop, subprocess or service (their absence is guarded statically *and* behaviourally, P13 style), an unchanged sample repaints nothing, one changed metric repaints exactly one tile, and a 150-cycle soak proves the ring buffer, the widget counts, the subscriptions and even the fd/thread counts stay fixed while the window is open. §2's "a second consumer decides if this file exists" is now an enforced test, not a comment; the notification-count tile stays P13's recorded later addition, and plugins, third-party widgets and compositor cosmetics stay parked. And **P20 adds a second layout mode per workspace**: `ctrl+shift+home` tiles the desktop's *visible* windows into a uniform grid — every cell in bounds, no overlaps, the layer covered exactly, and no cell below §14's 32×8 minimum, all four guaranteed by a pure integer function in `wm/geometry.py` and table-tested without a terminal — while `ctrl+shift+pageup`/`pagedown` walk its column count, `ctrl+shift+up`/`down` swap a window with its neighbour and `ctrl+shift+end` cycles them all; every chord is a classic `Ctrl+Shift`+navigation byte proven on a real pty, and every one is `priority`, so a tiled desktop is driven whatever has focus. Floating is untouched: the same `WindowRecord` geometry, the same cascade, the same §4 maximise, and switching back replays each window's saved rectangle *exactly* (the tiler's own `floating_geometry` cache, built on maximise's pattern), never a re-cascade. Minimised and off-workspace windows stay hidden by §7's `display:none` and are skipped, not unmounted; a maximised window keeps filling the layer and the grid arranges the rest under it; `tab` still cycles focus without ever reshuffling the arrangement (tile order is its own list, and new windows join its end). When the layer cannot hold the set at the floor the toggle is *refused* with both numbers named, never drawn illegally; a drag under tiling stays provisional. `shell.layout` picks what workspaces boot in, and session `version` 2 records the mode and shape per workspace — written only where it deviates, so a floating desktop still writes exactly P7's file and a pre-P20 file boots warning-free as floating. Resizing re-tiles on §7's existing threshold-gated path and costs 0.1 ms/event measured against the 0.7 ms clamp it replaces. All 73 pre-existing window-manager tests pass unmodified; no gaps, borders, animations, autotiling rules, per-app pinning, cross-workspace groups or mouse-tiling gestures were added, and `WindowRecord` was not restructured. And **P21 laid the i18n plumbing, not the twelve languages**: `util/i18n.py` binds the `nhsd` gettext domain to §6's XDG locale roots with `NullTranslations` as the default — an English user notices nothing, every marked string is byte-identical to its pre-P21 text, and the marked set (bindings, key-help, panel/taskbar, settings tags, dialogs, notification titles, About/Dashboard, and the P13–P20 surfaces) is guarded by an AST test that refuses dynamic lookup keys; catalogues resolve user-first-then-system, the C/POSIX fast path never touches the filesystem, and the translator recipe lives in the README with no build system and no shipped `.po`/`.mo`. And **P22 makes nhsd a Debian citizen**: `dpkg-buildpackage -us -uc -b` on the SBC produces `nhsd_0.0.0_all.deb`, which installs the desktop as a self-contained interpreter prefix under `/opt/nhsd` carrying the §14 pins *as they were verified* — trixie's `python3-textual` is 2.1.2 and the desktop crash-boots against it (measured), so the two declared dependencies stay declared, the seven transitive wheels of their own closure travel as bytes, and the system Python is never trusted or touched; `/etc/xdg/nhsd/config.json` ships as a root-owned conffile (the site layer §6 always described — §14's open `/etc` question, recorded closed to the XDG path), each user's `~/.config/nhsd/config.json` wins per key, `--config PATH` still replaces everything, and the installed package's boots are proven on a real pty: site defaults applied to a fresh user, user override winning, `--config` skipping the layers, admin conffile edits landing live, and `dpkg -r`/`-P` never going near a user file. And **P23 swept the finished desktop**: one scripted whole-desktop scenario on the real pty at both required `TERM`s — boot, workspace switch, byte-verified copy/move, open-with, search-and-open, replace-all, a vim session resized mid-run (80×24 through a large size and back), apt refresh, dashboard repaint, tray read/clear, the OSC 52 clipboard, the tiled switch, session save, `kill -9`, restore, quit 0 — a bounded 30-minute soak inside the §8/§12 budgets with every ring proven bounded, the §8 interval table re-measured against the shipped defaults, a planted-violation probe proving each architecture guard still bites, and the closure (or honest record) of every integration finding carried from P8–P22 — no new feature, no loosened gate.
 
 Architecture is the source of truth. This file is the developer note.
 
@@ -38,6 +38,11 @@ python -m pip install textual rich
 
 Runtime dependencies are exactly `textual` and `rich`, pinned in `pyproject.toml` to the versions
 `architecture.md` §0 was verified against. `.venv/` is gitignored; never commit it.
+
+The P22 `.deb` runs the desktop on the **same pinned pair**, but from its own prefix under
+`/opt/nhsd` rather than from this venv — never from Debian's system `python3-textual` (2.1.2 in
+trixie; the desktop crash-boots against it, measured). See "Debian package & site defaults (P22)"
+below for what each route uses.
 
 ## Run and test
 
@@ -84,6 +89,8 @@ separate; the workspace screen is the broker between them.
 | Open any registered app | — | `ctrl+p`, type a name, `enter` (`esc` cancels) |
 | Open About / System / Files / Terminal | — | `ctrl+a` / `ctrl+s` / `ctrl+f` / `ctrl+t` |
 | Open Editor / Settings | — | `ctrl+l` / `ctrl+g` |
+| Editor: open / save / save as | — | `ctrl+o` / `ctrl+s` / `ctrl+j` (all while the editor is focused; elsewhere these are desktop keys) |
+| Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+^` / `ctrl+]` · `ctrl+end` (classic control bytes; literal search, no regex) |
 | Switch workspace | — | `ctrl+pageup` / `ctrl+pagedown`; `alt+1..9` on kitty-protocol clients |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
 | Terminal: run a line (line face) | — | type, `enter`; `ctrl+d`/`exit` ends the shell and the window |
@@ -96,6 +103,10 @@ separate; the workspace screen is the broker between them.
 | Resize | drag the bottom-right corner (2-cell zone) | — |
 | Close | click `x` in the title bar | `ctrl+w` |
 | Minimise | click the taskbar button to restore | `ctrl+n` |
+| Tile or float this workspace | — | `ctrl+shift+home` (P20; the arrangement is per workspace) |
+| Tiling shape: one more / fewer columns | — | `ctrl+shift+pageup` / `ctrl+shift+pagedown` |
+| Tiling: swap this window back / forward one cell | — | `ctrl+shift+up` / `ctrl+shift+down` |
+| Tiling: cycle every window's cell | — | `ctrl+shift+end` |
 | Notification tray: read the history | click `▲ n` in the taskbar | `ctrl+b` to open, `esc` to close |
 | Tray: mark row read / all read / clear | `enter` on the row | `enter` row · `a` all · `c` clear |
 | Help overlay | — | `?` to open, `esc` to close |
@@ -106,7 +117,9 @@ Notes:
 - Z-order is DOM child order — raising uses `move_child(window, after=...)` (§4: keyword-only).
 - Windows are clamped inside the desktop area on drag, resize and terminal resize, so a title bar can
   never be dragged out of reach.
-- The taskbar lists windows in the order they were opened, not by z-order: click targets must not move.
+- The taskbar lists windows in the order they were opened, not by z-order: click targets must not
+  move. `tab` / `shift+tab` walk that same stable order in both directions (§11 P23 — the walk is
+  deliberately not the raising z-order, or the backwards leg would ping-pong).
 - Active/inactive is shown by border colour, border weight and a `●`/`○`/`-` marker, so it still reads on
   an 8-colour terminal.
 - Opening an app that is already open **focuses** its window instead of stacking a second copy (`AppSpec.
@@ -168,7 +181,8 @@ lifecycle: when the shell exits the window closes, and closing the window ends t
 group — no orphans, no zombies, and every failure (no pty, no program) is a status line plus a
 notification, never a lost screen. What P5's 5a suspend path
 remains is the service (`run_interactive`, still tested); no desktop UI routes to it, because P7's
-terminal must never hand the user's terminal over and hope the program gives it back.
+terminal must never hand the user's terminal over and hope the program gives it back. The batch path,
+its line limits, group-kill discipline and reaping are unchanged.
 
 **Interactive programs (P5's service, P7's door).** The rules above are what make the Terminal
 window possible: batch children never touch the tty, so the pty a terminal needs can live inside a
@@ -292,6 +306,18 @@ P9 gave it the clipboard: `ctrl+c` copies the exact selection — newlines, whit
 through the bounded OSC 52 seam, and the `ctrl+x` cut asks the size question *before* deleting
 (the framework cuts first; a refused over-cap cut would have eaten the text, so the view reclaims
 the chord with a priority guard, the same P6 mechanism as `ctrl+w`).
+P18 made it usable on a file bigger than one screen: **go to line/column** (`ctrl+home`), **find** and
+**find next/previous** (`ctrl+/`, then `ctrl+^` / `ctrl+]`, wrapping at both document edges with an
+honest "not found"), and **replace** — one occurrence or all of them (`ctrl+end`, then the existing
+prompt/choice dialogs; the replace-all count is reported through the one notification channel). Search
+is **literal** (no regex — a user pattern is unbounded backtracking a worker cannot time-box, so it
+stays a recorded future step); the query and replacement are treated as data end to end, never markup
+or an expression. Find and go-to only move the cursor/selection, so they never dirty; a replacement
+that changes the buffer dirties exactly like typing (and one that changes nothing does not dirty).
+Under the P6 hot-path rule, search reads the cached line store (never a whole-document join) and
+replace-all runs in bounded hops so a 5 MB file stays responsive (measured against Textual's own
+`SLOW_THRESHOLD` in `tests/test_editor.py`, with a paired control proving the gate bites and a
+regression guard that fails if the search bypasses the adapter).
 
 **Settings** (`ctrl+g`) is the config schema wearing a UI (§6: "the settings app is the primary
 editor"). One row per field, grouped by section, `*` marking each value that differs from its default.
@@ -335,7 +361,12 @@ again). `AppSpec.workspace` pins an app to a workspace.
 writes it when a quit is decided (`q`, `ctrl+q`, SIGHUP/SIGTERM, the veto's "yes") and on every
 change through a 2-second debounce, atomically (§6: temp + `os.replace`, mode 0600). It records
 the open workspace, each registered window's app id, workspace, geometry, minimise/maximised state
-and focus, plus whatever an application's own `save_state()` hands back: the editor's path, cursor
+and focus, plus (P20, `version` 2) a `layouts` entry for any workspace whose arrangement or grid
+shape differs from `shell.layout` — and on a tiled workspace the geometry it records is the
+*floating* rectangle each window returns to, because the grid itself is recomputed from whatever
+terminal it boots into. Nothing deviating, nothing written: a floating desktop still produces
+exactly P7's three keys, and a pre-P20 file still loads with no warning. Plus whatever an
+application's own `save_state()` hands back: the editor's path, cursor
 and — when a dirty buffer fits the size cap — its text; a clean buffer stores only its path; a
 launched command's window stores nothing, because a launch is run data, not an installed
 application (§3); a terminal comes back as a fresh shell, never a resurrected process. Restore
@@ -576,8 +607,13 @@ unchanged — the same no-`shell=True`, no-`-c` door `ctrl+r` uses, and the stan
 explicit act and opens through `WindowManager.open` with `app_id = None` (§3: a launched command is
 run data, not a registered app). A batch/non-terminal entry runs through `LauncherService.launch`
 into the same `ProcessOutput` capture window `ctrl+r` builds; a **`Terminal=true` entry runs in
-NHSD's own terminal window** (`create_with_argv` hands the entry's argv to the unchanged `launch_pty`
-PTY lifecycle) rather than an unrelated emulator or a silent no-terminal launch. A missing
+NHSD's own terminal window** (`create_with_argv` hands the entry's argv to the unchanged
+`launch_pty` PTY lifecycle) rather than an unrelated emulator or a silent no-terminal launch. One
+real-world mis-declaration rides that same door since §11 P23: an entry whose `Exec` *is* Debian's
+terminal-wrapper idiom (`x-terminal-emulator -e <program>`, the shape this box's `rsetup.desktop`
+carries without `Terminal=true`) launches the **wrapped program** in NHSD's own terminal — an
+interactive command gets the intended terminal instead of an absent emulator; every other entry's
+path is the P16 contract, byte for byte. A missing
 executable or a stale entry that vanished since the scan settles as a `FAILED` launch with the
 launcher's ordinary notification — never a crash, never an orphan.
 
@@ -590,17 +626,416 @@ machine's real `/usr/share/applications`. **Out of scope by design:** MIME/file 
 `.desktop` writing/installing, menu hierarchies, icon image rendering, an entry-point plugin
 system, and an app store — all recorded non-goals.
 
+## Package information (P17)
+
+`packages` in the palette opens a read-mostly view of this machine's Debian package system: the
+installed list, what a *simulation* says is upgradable, a name search over the available lists, and a
+package's details. Everything arrives as **argv through `LauncherService`'s existing capture path**
+— `dpkg-query --no-pager --show --showformat=…`, `apt-get --no-color --quiet --quiet --simulate
+upgrade`, `apt-cache search --names-only`, `apt-cache show` — parsed by documented formats and
+documented **exit codes** (`dpkg-query(1)` 0/1/2, `apt-get(8)` 0/100), never by a translated
+sentence. No `python-apt`, no new dependency, no apt daemon, no periodic refresh.
+
+| Key | What it does |
+|---|---|
+| `1` / `2` / `3` | installed list · upgradable list · search available names (`3` also hands the keyboard to the filter box) |
+| `f` / `enter` | to the filter box · in the box: ask (one subprocess per submit); on a row: details; on details: back to the rows |
+| `,` / `.` | previous / next page — an installed page is a **name range fetched at the source** |
+| `i` / `u` / `x` | **compose** install / upgrade / remove for the selected package, confirmed by name |
+| `c` | copy the composed command to the terminal clipboard (P9's bounded OSC 52 seam) |
+| `r` | ask apt again — the only refresh this app has; nothing runs on a timer |
+| `esc` | close details · clear the filter · hand the keyboard to the rows (the window keeps its keys in every state) |
+| `?` | this list, inside the window |
+
+**It shows information and composes commands; it does not perform transactions.** The three action
+keys build an argv from a constant verb plus a name that has passed Debian policy's package-name
+grammar (so `-y`, `curl=8.0`, `curl; rm -rf /` and markup-shaped junk are refused before a dialog
+exists), and ask a `ConfirmScreen` that **names the verb and the package** — P8's rule for power
+actions, reused. Yes runs that argv at the privilege this desktop already has: never `sudo`, never a
+shell, never `-c`, no `--assume-yes`, stdin closed, no password prompt. On Debian an unprivileged
+`apt` cannot take the dpkg frontend lock, so it refuses in ~90 ms having downloaded and changed
+nothing — and the refusal *is* the product: the notification and the window's own command line carry
+the exact `sudo apt install curl` text, which `c` copies. That elevated text is **display text only**;
+no code path hands it to a launcher, a subprocess or a shell, and cancelling attempts nothing. If the
+desktop itself runs as **root**, the app refuses to attempt at all (§9: no package operation as root)
+and prints the same command.
+
+Two more rules shape it. **Bounds the host cannot blow**: one query parses at most 4 000 records, a
+field at most 160 characters, a description body at most 40 lines / 4 KiB, at most 4 version records
+per package, and the table paints 12 rows whatever the machine holds — `apt-cache search` really
+answers 30 038 names for `lib` here, so the status line says "window holds 500 of 30,038 lines"
+rather than pretending. Installed pages come from **name ranges asked at the source**, because the
+capture path keeps the *tail* of what a command prints. **apt's text is untrusted data**: control
+characters and invalid UTF-8 are repaired twice, and every field is escaped on the way to Rich by a
+total escape (a real Debian summary reads `DHCP server [meta]`, and `rich.markup.escape()` would
+have left `[1]`/`[<x>` to the markup parser). Empty, capped, refused, timed-out and unavailable
+answers are five different states with five different sentences: a box with no `apt` is a window
+that keeps taking keys, not a crash. **Out of scope by design:** repository and pinning management,
+dependency graphs, an app store, upgrade automation, `purge`/`autoremove`, and any privileged
+transaction driving — all recorded non-goals.
+## Editor search & go-to-line (P18)
+
+The editor is usable on a file bigger than one screen, single-buffer only (tabs/split views stay a
+parked decision):
+
+| Key | What it does |
+|---|---|
+| `ctrl+home` | Go to line / column (`42` or `42:7`); out-of-range clamps to the last line / line end, empty/malformed reports and does not move |
+| `ctrl+/` | Find — prompts for a literal string, jumps to the next occurrence (wraps at the document edges), "not found" is reported honestly |
+| `ctrl+^` / `ctrl+]` | Find next / find previous (repeat the current query, wrapping both ways) |
+| `ctrl+end` | Replace — prompt find, prompt replacement, then a choice: replace the next one, or replace all (the count is reported through the notification channel) |
+
+Search is **literal and case-sensitive — no regex**: a user-supplied pattern is unbounded
+backtracking on one core that no worker can time-box (§8/§9), so regex is a recorded future step, not
+a silent one. The query and replacement are **data end to end** — matched with `str.find`/`str.replace`
+and echoed only through escaped, `markup=False` surfaces, so a `[red]` or `$(…)` can never colour the
+desktop or be evaluated. Find and go-to only move the cursor/selection, so they never dirty; a
+replacement that changes the buffer dirties **exactly like a keystroke** (and one that changes nothing
+— an absent query, or a replacement equal to it — does not). The chords are the classic control bytes
+nothing else binds (`ctrl+f`/`ctrl+g`/`ctrl+r` are the desktop's *app* keys, `ctrl+a`/`ctrl+e`/… are
+the `TextArea`'s), so each bubbles to the editor without priority and printables keep typing; all five
+are proven on the real pty at `TERM=xterm` **and** `TERM=xterm-256color`. The P6 hot-path law holds:
+the scan reads the cached line store (never a whole-document join) and replace-all runs in bounded
+`batch()`-coalesced hops, so a 5 MB file stays responsive (measured against Textual's own
+`SLOW_THRESHOLD` in `tests/test_editor.py`, with a paired control proving the gate bites and a
+regression guard that fails if the scan bypasses the adapter). No tabs, no splits, no multi-buffer, no LSP/tree-sitter, no file
+explorer, and no change to the session dirty-cap — those stay out of scope.
+
+## Widgets and the dashboard (P19)
+
+§2 said `widgets/metric.py` would exist only when a *second* consumer earned it. P19 shipped
+both consumers: the sparkline presentation extracted from the System app (`MetricSparkline`,
+with P2's `summary_function=max` and the `format_load`/`format_rate`/`format_uptime` wordings
+moved verbatim) and a one-line `MetricTile`, used by `apps/system` and `apps/dashboard` — and
+`tests/test_architecture.py` now enforces that rule (both consumers required; the old P2-era
+"not built" expectation superseded by its own condition, the history preserved in
+`architecture/02`). The System app's P2 tests pass **unmodified** through the extraction:
+same ids, same strings, same `paints` semantics, one widget file shared.
+
+**Dashboard** — open it from `ctrl+p` ("Dashboard"; no new chord is invented, the `packages`
+precedent) — re-renders what the desktop already samples:
+
+| Tile | Field it reads | Notes |
+|---|---|---|
+| `cpu` | `cpu_percent` | `?` until the service has a previous sample — §5's semantics shown, not hidden |
+| `load` | `load[0]` | the 1-minute value: the triple needs ~20 columns, the cell ~15 at the 32-col minimum window; full triple stays in the System app |
+| `mem` | `memory_available` / `memory_total` | human-bytes wording shared with the System app |
+| `disk` | first mount of `disks` | the service's mount list is `/` by default; an unreadable mount shows the kernel error, escaped and `[yellow]` |
+| `up` | `uptime_seconds` | the shared `format_uptime` — `1d 1h 1m` |
+| `net` | `net_rx_rate` / `net_tx_rate` | `↓…↑…` rates; `?` until a second sample makes a delta computable |
+
+Everything is fed **only** by `SystemService`'s cached snapshot and its `system_changed`
+signal — the same subscribe-on-mount / unsubscribe-on-unmount lifecycle the System app uses.
+The dashboard opens no second poll loop: the guards that prove it are P13's pair — a static
+AST scan (zero `set_interval`/`set_timer`/worker/subprocess calls in the dashboard files and
+the widget, with a probe that proves the scan fires) and a behavioural pin (timer set never
+grows, `samples`/`ticks` never move while tiles update, the view owns zero timers). Tiles
+diff before writing: unchanged deliveries cost nothing, one changed metric repaints exactly one
+tile, and a 150-cycle soak with a signal firing every tick keeps the ring at the
+`system.history_samples` bound with fixed widget counts, subscriptions, callbacks, threads and fds.
+Geometry is the ordinary desktop contract: renders at 80×24 and 100×30, clamps to the 32×8 window
+minimum (values clip rather than reflow at the floor — never a layout error), and below the floor
+`TooSmallScreen` still owns the screen. No scripting surface, no widget plugins or entry points, no
+new metric, no new dependency, no panel-resident widgets — §1's rejections and §13's parked list,
+unchanged. The notification-count tile stays the *later* addition P13 recorded.
+
+## Tiling (P20)
+
+Each workspace now has a second arrangement beside P1's free-floating one. `ctrl+shift+home` flips
+the workspace on screen; nothing else about a window changes — same `WindowRecord`, same §4 maximise,
+same taskbar, same session machinery, and the window manager remains the only thing that places
+windows.
+
+| Key | What it does |
+|---|---|
+| `ctrl+shift+home` | Tile the visible windows of this workspace / float them back, restoring each saved rectangle exactly |
+| `ctrl+shift+pageup` · `ctrl+shift+pagedown` | One more column · one fewer (the grid's single size axis: cells get narrower and taller, or wider and shorter) |
+| `ctrl+shift+up` · `ctrl+shift+down` | Swap this window with the previous · next cell (clamped at the edge of the set, never wrapped) |
+| `ctrl+shift+end` | Cycle every window's cell by one, focus staying where it is |
+
+**The arrangement is a uniform grid**, filled row-major, and its cells come from
+`wm/geometry.tile_grid` — pure integers in, rectangles out, table-tested at eleven layer sizes from
+80×22 to 200×58 with no terminal in the loop. What it guarantees, and only returns an answer that
+satisfies it: in bounds, no two cells sharing a square, the union **exactly** the layer (a short last
+row is stretched across the width rather than leaving a dead strip), and every cell at least the
+floor — `tile_floor()` takes the *largest* `min_size` in the placed set, so an `AppSpec` override on
+one app cannot be undercut by the tiling of the others. `grid_capacity()` is the boundary:
+`⌊cols/32⌋ × ⌊rows/8⌋`, which is 4 windows at the 80×24 floor, 9 at 100×30, 42 at 200×60. Beyond it
+there is no legal grid, and the phase's rule is that this is **said**: `set_layout` refuses the
+toggle whole (no mode change, no geometry touched, both numbers in a notification), and a window
+opened past capacity mid-session simply leaves the previous cells where they are until a close or a
+bigger terminal makes the arithmetic work.
+
+**Which window goes where is its own order.** New windows join the *end* of the tile order, so opening
+one never moves the ones already placed; swap and cycle permute that list; and **focus is not in it**
+— §4's raise-on-focus stays in `_stack`, because a grid has nothing to raise over anything, and
+`tab` moving a window's cell would make cycling the desktop look like rearranging it. A window that
+moves workspace takes its floating rectangle with it; a *maximised* window is skipped by the grid
+(its §4 geometry is the whole layer, which it keeps filling through resizes) while the rest arrange
+underneath it; minimised and off-workspace windows keep §7's `display:none` mechanism and are skipped,
+never unmounted, never re-ordered in the DOM.
+
+**Going back is exact, not approximate.** The first time the tiler moves a window it stores what it
+moved in `WindowRecord.floating_geometry` — §4's maximise cache pattern, one field, one owner — and
+leaving tiling replays those rectangles and clears them. A window maximised *while* tiled is the one
+case where the two caches meet: its rectangle is handed to `restore_geometry` rather than painted over
+the maximised state, so un-maximising afterwards lands on the floating slot. Across a restart the file
+keeps the same truth: it records the floating rectangle and the mode, so a tiled session comes back
+tiled *and* still has its original rectangles to float back into. A mouse drag under tiling is
+provisional by design — the next reflow re-absorbs it, the cached rectangle survives — because
+per-window sizing would need a different geometry model, which is this phase's own non-goal.
+
+**Keys, cost, and settings.** All six chords are the classic `CSI 1;6<final>` / `CSI 5;6~` /
+`CSI 6;6~` encoding of Ctrl+Shift with a navigation key — the family the workspace pair already ships
+on — each verified as raw bytes on a real pty at both required `TERM`s, and each `priority`, which is
+what the §0 P6/P7 rule demands of a key the desktop promises whatever has focus. The cost is named:
+while nhsd runs, a terminal *child* does not receive those six (P7 took the same trade for
+`ctrl+pageup`). `shell.layout` (`floating` by default) is the mode a workspace boots in; changing it
+live follows only the workspaces nobody toggled. `tests/test_tiling.py` is 66 tests: the pure algebra,
+the transitions, the keys, the resize storm, and the file's round trip and garbage handling. What
+P20 does **not** do: gaps, borders, animations, compositor effects, autotiling rules, per-app layout
+pinning beyond `AppSpec.workspace`, cross-workspace groups, per-monitor areas, mouse tiling gestures,
+or any restructuring of `WindowRecord` — and the taskbar marker it first built was taken out again for
+a measured reason (`architecture/20` records it).
+
+## Translating the interface (P21)
+
+P21 laid the *mechanism* — marked strings, the `nhsd` gettext domain, a documented lookup path —
+and ships **no translations**: an English user notices nothing at all (§13). The whole surface is
+identity by default: with no catalogue installed every marked string renders exactly as it did before
+the phase, and `make test` proves that on every run. There is deliberately no language picker and no
+config key; the documented interface is the environment, via Python's own `gettext` rule — the first
+set of `LANGUAGE` (a colon-separated priority list), then `LC_ALL`, then `LC_MESSAGES`, then `LANG`
+decides; `C`/POSIX always means English.
+
+Catalogues live where §6's XDG rules say, in the layout gettext expects — **user first, then the
+system dirs in order**:
+
+| Searched | Path |
+|---|---|
+| user | `$XDG_DATA_HOME` (else `~/.local/share`) + `/locale/<language>/LC_MESSAGES/nhsd.mo` |
+| system | each absolute `$XDG_DATA_DIRS` entry (unset ⇒ `/usr/local/share` then `/usr/share`) + `/locale/<language>/LC_MESSAGES/nhsd.mo` |
+
+So a package (§11 P22) installs `/usr/share/locale/fr/LC_MESSAGES/nhsd.mo` with no code change,
+and a local experiment needs no root: `~/.local/share/locale/fr/LC_MESSAGES/nhsd.mo`.
+
+**Extract.** The markers are plain `_()` calls and `ngettext(msgid, plural, n)` calls with literal
+keys (an architecture test enforces the literal-only rule). Python's own extraction tool — stdlib
+`pygettext`, shipped by Debian at `/usr/bin/pygettext3.13` (`python -m pygettext` is not a thing
+inside the venv; it is a script, not a package) — reads the `_()` set:
+
+```sh
+find nhsd -name '*.py' -print0 |
+  xargs -0 /usr/bin/pygettext3.13 -d nhsd --no-location -o nhsd.pot
+```
+
+(Verified: that run yields one `msgid` per marked singular string and no warnings; `--no-location`
+is optional — drop it to keep `#:` source comments. pygettext has no `-R`; it takes files. Its
+keyword scanner understands single-string calls only, so the **`ngettext` plural pairs are not
+extracted** — append them to the `.pot` as `msgid`/`msgid_plural` blocks by hand; there are few,
+and the architecture guard keeps the grammar that literal-only, so the set does not grow
+silently. Currently: `"{count} file"`/`"{count} files"`, `"{count} match"`/`"{count} matches"`,
+`"{count} package"`/`"{count} packages"`, and `Replaced {count} occurrence of “{query}”`/
+`Replaced {count} occurrences of “{query}”`. A build machine with the GNU tools installed may
+instead run
+`xgettext -L python --keyword=_ --keyword=ngettext:1,2 -o nhsd.pot $(find nhsd -name '*.py')`,
+which captures both; that is the *same documented recipe*, just with the plural-aware scanner.
+Either way, extraction stays a recipe — no Makefile contract, per P21.)
+
+**Translate.** Copy the `.pot` to `<lang>.po` and fill the `msgstr`s. Rules that keep the UI
+working: keep every `{placeholder}` (the data arrives after translation — paths, names, counts
+and commands must never be translated themselves); keep Rich markup tags (`[b]`, `[dim]`, `[/]`)
+as-is wherever they appear inside a msgid; leave `nhsd`, key names (`ctrl+p`, `alt+1`) and command
+words verbatim; for a `msgid_plural` entry provide `msgstr[0]`/`msgstr[1]` per its
+`Plural-Forms`.
+
+**Compile and try.** With GNU gettext installed on a build machine (`apt install gettext` — a
+dev-side tool, never an nhsd dependency): `msgfmt fr.po -o …/nhsd.mo`. Pure stdlib otherwise —
+this `po2mo.py` handles the simple `.po` subset these files produce (msgid/msgid_plural/msgstr[k],
+continuation lines, the four escapes, the header entry; `msgctxt` is unused by nhsd). It is the
+same `.mo` writer the test fixtures use (`tests/test_i18n.py::mo_bytes`), so the end-to-end path
+is exercised by `make test`:
+
+```python
+"""po2mo.py — .po -> .mo with stdlib only.  usage: python po2mo.py <in.po> <out.mo>"""
+import struct, sys
+
+def unquote(text):                       # a quoted literal -> its value
+    out, i = [], 0
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            i += 1; continue
+        if c == "\\":
+            i += 1
+            out.append({"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}.get(text[i], text[i]))
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+def quoted(line):                        # first literal on a keyword line
+    q = line.find('"')
+    return unquote(line[q:]) if q >= 0 else ""
+
+def parse_po(path):                      # -> [(msgid, msgid_plural|None, [msgstr...])]
+    entries, ids, strs, target = [], [None, None], [], None
+    def end():
+        if ids[0] is not None:
+            entries.append((ids[0], ids[1], list(strs) or [""]))
+    for raw in open(path, encoding="utf-8"):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("msgctxt"):   # unused by nhsd; drop the entry it opens
+            end(); ids, strs, target = [None, None], [], None; continue
+        if line.startswith("msgid_plural"):
+            ids[1], target = quoted(line), "p"; continue
+        if line.startswith("msgid"):
+            end(); ids, strs, target = [quoted(line), None], [], "m"; continue
+        if line.startswith("msgstr["):   # single-digit slots: enough for two-form plurals
+            slot = int(line[7]); strs += [""] * (slot + 1 - len(strs))
+            strs[slot], target = quoted(line), slot; continue
+        if line.startswith("msgstr"):
+            strs, target = [quoted(line)], 0; continue
+        if line.startswith('"'):         # continuation of the current keyword line
+            piece = unquote(line)
+            if target == "m":   ids[0] += piece
+            elif target == "p": ids[1] = (ids[1] or "") + piece
+            elif isinstance(target, int): strs[target] += piece
+    end()
+    return entries
+
+def build_mo(entries):                   # the GNU .mo layout gettext.GNUTranslations parses
+    pairs = []
+    for msgid, plural, translations in entries:
+        key = f"{msgid}\x00{plural}" if plural else msgid
+        pairs.append((key.encode(), "\x00".join(translations).encode()))
+    pairs.sort()
+    size = 28 + 16 * len(pairs)          # 7-word header + two (len, off) tables
+    keys, vals, blob, off = [], [], b"", size
+    for k, v in pairs:                   # NUL-terminate: GNU lengths exclude the terminator
+        keys.append(struct.pack("<II", len(k), off)); blob += k + b"\x00"; off += len(k) + 1
+    for k, v in pairs:
+        vals.append(struct.pack("<II", len(v), off)); blob += v + b"\x00"; off += len(v) + 1
+    head = struct.pack("<7I", 0x950412DE, 0, len(pairs), 28, 28 + 8 * len(pairs), 0, size)
+    return head + b"".join(keys) + b"".join(vals) + blob
+
+if __name__ == "__main__":
+    with open(sys.argv[2], "wb") as out:
+        out.write(build_mo(parse_po(sys.argv[1])))
+```
+
+Then try it against a real run — no root, no reinstall:
+
+```sh
+mkdir -p ~/.local/share/locale/fr/LC_MESSAGES
+python po2mo.py fr.po ~/.local/share/locale/fr/LC_MESSAGES/nhsd.mo   # or msgfmt -o
+LANGUAGE=fr make run
+```
+
+The suite's own end-to-end proof (a fresh interpreter, a temp catalogue, the real key-help
+overlay rendered) is `tests/test_i18n.py`; `architecture/21-i18n-plumbing.md` records which
+surfaces are marked and what deliberately is not.
+
+## Debian package & site defaults (P22)
+
+nhsd builds into an ordinary `.deb` on the SBC itself. The full decision record — the measured
+version drift, the route comparison, the lintian triage — is `architecture/22-debian-packaging-system-config.md`;
+this is the operational note.
+
+**Build** (prerequisites: `apt install debhelper python3-venv`; the exact wheel closure is a
+*pinned build prerequisite*, re-fetched, never committed — `debian/vendor/` is gitignored):
+
+```
+.venv/bin/python -m pip download -r debian/vendor-requirements.txt -d debian/vendor
+dpkg-buildpackage -us -uc -b          # -> ../nhsd_0.0.0_all.deb
+```
+
+**Install & run** (`apt` resolves the local file's deps; only `python3 (>=3.13, <3.14)` is needed
+at runtime, plus `tmux` as a Recommends):
+
+```
+sudo apt install ./nhsd_0.0.0_all.deb
+nhsd                                  # the same desktop, launched from /usr/bin
+nhsd-tmux                             # the P8 survival wrapper on the packaged interpreter
+```
+
+**What actually runs** is the pinned closure the package carries, *not* Debian's system Python
+packages — trixie's `python3-textual` is 2.1.2 and the desktop crashes at boot against it
+(`WorkspaceScreen.query_one_optional` does not exist there; measured 2026-10-13, recorded in
+`architecture/22`). The prefix decides this by construction: `/opt/nhsd` is a venv-layout tree
+(no pip, no network at runtime) holding `nhsd` plus `textual==8.2.8`, `rich==15.0.0` and the
+seven pure-Python wheels they resolve to; `bin/python3` symlinks `/usr/bin/python3`, and the
+venv semantics exclude both Debian's `dist-packages` and the user's `~/.local`. `nhsd --version`
+on an installed box prints the vendored `8.2.8`/`15.0.0` — the same versions `make test` verifies
+in the dev `.venv`. §10's two *declared* dependencies and §14's pins are unchanged; the package
+carries their closure instead of pretending apt ships it.
+
+**System defaults** ship at `/etc/xdg/nhsd/config.json` — a root-owned dpkg conffile, read by the
+XDG-config spec path §6's resolver already implements (`$XDG_CONFIG_DIRS` default `/etc/xdg`,
+plus `/nhsd/config.json`; this closes architecture §14's long-open `/etc/xdg/nhsd` vs `/etc/nhsd`
+question at the XDG path). Layering, highest wins: built-in defaults → site drop-in → the user's
+`~/.config/nhsd/config.json` → `--config PATH`, which *replaces* both layers and skips the drop-in
+entirely (§14 confirmed, unchanged).
+
+The shipped file is honest about being an admin's starting point: panel toggles, `workspaces: 2`
+and `theme: "nhsd-night"` state the built-in defaults, while `show_terminal_info: false` is one
+deliberate site deviation (the terminal-ID readout is a diagnostic; the leaner strip matters over
+slow links) — and it is the one users can *see*, proving the layer applies.
+
+**Administrator workflow:**
+
+1. Deploy: install the `.deb`; every user without an override now boots with the site values.
+2. Customise the site: `sudoedit /etc/xdg/nhsd/config.json`. Keys are §6's schema
+   (`nhsd/settings.py` is the truth); a bad key warns and drops, a bad file degrades to defaults
+   with a log warning naming the path — the desktop boots either way. Unknown *values* are clamped
+   too (e.g. `workspaces` outside 1–4 resets to the built-in default with a warning).
+3. Upgrade: `apt install ./nhsd_0.0.0_<new>.deb` preserves the admin's edited conffile; dpkg
+   asks on conflict (same-version reinstalls keep the edit silently — proven on this box).
+4. Remove: `dpkg -r nhsd` deletes `/opt/nhsd` and the launchers, keeps a *modified* site file
+   (and any user file — the package never reads or writes `~`), `dpkg -P nhsd` drops the conffile.
+
+Per-user configuration needs no coordination: XDG roots are already independent (each user's
+`~/.config/nhsd`, `~/.local/state/nhsd` at 0700/0600, cache, trash), and `nhsd --config PATH`
+is the escape hatch for rescue or per-session experiments. "Multi-user/role config" is this
+layering and nothing more — no RBAC, no shared sessions, no new permission framework (P22's
+own non-goal).
+
+**Development vs installed package:**
+
+| | dev (`.venv`) | installed (`nhsd` command) |
+|---|---|---|
+| interpreter | `.venv/bin/python` | `/opt/nhsd/bin/python3` → `/usr/bin/python3` |
+| textual / rich | 8.2.8 / 15.0.0 from PyPI | 8.2.8 / 15.0.0 vendored in the package |
+| system `python3-textual` | invisible (venv) | invisible (venv semantics) |
+| `~/.local` site-packages | invisible (venv) | invisible (venv semantics) |
+| run/test | `make run` / `make test` | `nhsd`, `nhsd-tmux` |
+| pyproject/Makefile | the workflow, untouched | not used at build time for tests |
+
+The `.pot` is **not** shipped inside the package: P21 kept extraction a documented recipe (no
+build step, pygettext blind to `ngettext` pairs), and a build-generated `.pot` would ship an
+artifact that is quietly incomplete — translators work from the source tree recipe instead.
+Recorded with rationale in `architecture/22`.
+
 ## Configuration
 
-JSON, via the standard library only. Layers: dataclass defaults (`nhsd/settings.py`) ← system drop-in
-(`$XDG_CONFIG_DIRS`/nhsd, default `/etc/xdg/nhsd`) ← user file.
+JSON, via the standard library only. Layers, highest wins: `--config PATH` (replaces the user
+file *and* skips system drop-ins) > user file > system drop-in > dataclass defaults
+(`nhsd/settings.py`). The system drop-in is `$XDG_CONFIG_DIRS`/nhsd/config.json — default
+`/etc/xdg/nhsd/config.json`, which the P22 package now ships as a root-owned conffile
+(see "Debian package & site defaults (P22)" above; §14's open `/etc` decision closed there). Where
+`$XDG_CONFIG_DIRS` lists several directories, every readable one is merged in the P0 order —
+*later* entries win inside the system layer, and the user layer beats them all (`tests/test_packaging.py`
+pins it; §11 P23 verified implementation, docs and tests agree).
 
 | Purpose | Path | Contents |
 |---|---|---|
-| Config | `~/.config/nhsd/config.json` | preferences; only overrides are written |
-| State | `~/.local/state/nhsd/session.json` | the desktop's transient state (P7): open windows, geometry, workspace, per-app state; 0600, atomic, delete to recover |
+| Config (user) | `~/.config/nhsd/config.json` | preferences; only overrides are written |
+| Config (site) | `/etc/xdg/nhsd/config.json` | admin layer, shipped by the package; root:root 0644, merged below the user file |
+| State | `~/.local/state/nhsd/session.json` | the desktop's transient state (P7): open windows, geometry, workspace, per-app state — plus (P20) the per-workspace arrangement, where it differs from `shell.layout`; 0600, atomic, delete to recover |
 | Cache | `~/.cache/nhsd/logs/nhsd.log` | disposable; rotating, 3 × 512 KiB |
-| Cache (index) | `~/.cache/nhsd/search/index.sqlite3` | the P15 path index — disposable cache, delete it and the next Search open rebuilds from scratch |
+| Cache (index) | `~/.cache/nhsd/search/index.sqlite3` | the P15 path index — disposable cache, delete it and the next open rebuilds from scratch |
 | Data | `~/.local/share/nhsd/` | persistent app data (trash, later) |
 
 A malformed, oversized, unreadable, or non-UTF-8 config file **never stops the app**: it falls back to
@@ -611,7 +1046,7 @@ starting with `_` is a legal note slot and is ignored by validation.
 {
   "_note": "wider terminal over the office link",
   "terminal": { "min_cols": 100 },
-  "shell": { "clock_seconds": 2.0 }
+  "shell": { "clock_seconds": 2.0, "layout": "tiled" }
 }
 ```
 
@@ -728,6 +1163,65 @@ threshold crossings, so dragging a terminal edge does not thrash repaints.
   when its level is next refreshed (browse, `r`, or a rebuild — never a timer), and a result
   whose path has since disappeared answers "Gone" and is forgotten rather than opened. Deleted
   or renamed roots are detected at plan time (one `stat` each), not polled mid-second.
+- **The dashboard shows the snapshot the service already keeps — and that snapshot's limits are
+  the tile set's limits.** P19 added *no* metric, poller or second sampling path, so anything
+  `SystemService` does not cache cannot appear: the load tile carries the 1-minute value (the
+  triple is the System app's), the disk tile the first cached mount (the service's default list
+  is `/`; every mount is listed by the System app), and rates print `?` until the sample that
+  makes them computable exists — shown, never guessed. At the 32-column window minimum a value
+  longer than its ~15-cell tile *clips* inside the height-1 line rather than reflowing (the
+  `packages` lesson: the fixed rows are the contract); `architecture/19` records each width.
+  The notification count is a possible later tile (P13's record), not a missing one today, and
+  widget plugins, scripting and panel-resident widgets stay exactly where §1/§13 parked them.
+- **P20 tiles what fits and says so when it does not.** The grid's cells must each be at least the
+  §14 32×8 minimum, so a workspace's tiled capacity is `⌊cols/32⌋ × ⌊rows/8⌋` — four windows at the
+  80×24 floor, nine at 100×30. Asking for more is *refused* rather than drawn badly (nothing moves,
+  both numbers are named in a notification), which is a hard arithmetic of the confirmed floor, not a
+  P20 preference: no arrangement of five 32×8 windows fits an 80×22 layer. Per-window shrinking
+  would need a non-uniform arrangement, which is §20's own "no redesign of the geometry system"
+  non-goal, so the size axis is the grid's column count and the keys are one operation bound twice.
+  A drag under tiling is provisional (the next reflow re-absorbs it, the cached floating rectangle
+  survives), a hidden workspace is arranged when it is shown rather than on every event, and the
+  six chords are `priority` — so while nhsd runs, a terminal *child* does not receive them, the same
+  trade §11 P7 accepted for the workspace pair.
+- **The taskbar's window-button row keeps a two-button floor (P20 measured the squeeze;
+  P23 fixed it).** `#window-buttons` is the strip's only `1fr` child while the tray chip,
+  `⏻ session` and the hint line are `width: auto`, so at 100 columns with five windows the
+  row once showed one truncated button (measured: 1 cell at 80 columns) — which is also why a
+  `· tiled` marker P20 first built there was removed. The sweep gave the button region a
+  `min-width` of two full buttons: restore-by-click is reachable, extra windows clip inside
+  the region in opening order, the hint line yields its tail (at the 80×24 floor its
+  config-path tail was already the part the screen edge clipped), and the keyboard cycle —
+  now walking the same stable opening order in both directions (P23 also fixed the backwards
+  `shift+tab` ping-pong `architecture/20` recorded) — reaches every window either way.
+- **P21 marks the interface; it does not internationalise the *numbers*.** Translation resolves
+  once per process from the environment at startup (`LANGUAGE`/`LC_ALL`/`LC_MESSAGES`/`LANG` —
+  Python's own chain), so changing the language means restarting nhsd, and the import-time marks
+  (`Binding` descriptions, the key-help table, class-level strings) belong to the launched
+  process like everything else. Thousands separators (`1,234`), timestamps, byte/rate/uptime
+  units and `strftime` formats stay as the code composes them — locale-formatted *numbers* are a
+  later decision with real §8 cost, not plumbing. §11 P23 closed the word-order limits P21
+  recorded: the Copy/Move job sentences, the settings applies tag and the tiling notice are
+  whole msgids per case (English renders byte-identical; an AST guard refuses the
+  fragment-in-slot shapes again). The plurals that genuinely count (`N matches`, `N packages`,
+  `Replaced N occurrences`) are `ngettext`, whose rules a catalogue's header supplies. The full
+  list of what is deliberately *not* marked (CLI output, service diagnostics that echo machine
+  values, settings keys, DataTable column keys, apt/dpkg vocabulary, glyphs) is stated in
+  `architecture/21` — and P22's `.deb` deliberately ships **no** `.pot` (recorded decision:
+  extraction stays the README's documented recipe, not a build step; a build-generated `.pot`
+  would quietly omit the `ngettext` pairs P21 left manual).
+- **Two runtimes, one pinned stack: the `.venv` and the `/opt/nhsd` package prefix are
+  separate by design.** The dev loop (`make run`/`make test`) uses `.venv`'s PyPI installs;
+  the `nhsd` command uses the wheels *the package carried*, resolved identically — neither
+  route ever sees Debian's `python3-textual` (2.1.2 in trixie crash-boots this desktop,
+  measured) nor each other's copies. Consequences: upgrading the packaged deps means bumping
+  `pyproject.toml`'s pins **and** re-running the vendor download + `debian/rules` MANIFEST in
+  the same §14 decision (the build fails loudly if they drift); a Debian python minor
+  transition (3.13→3.14) forces a package rebuild, because the prefix carries 3.13 bytecode
+  and `debian/control` pins `python3 (<< 3.14~)`; and vendored wheels get security fixes via
+  rebuild, not `apt-upgrade` — the trade §10's documentary discipline chose over shipping a
+  desktop that crashes on apt's version. `Architecture: all` is honest because every bundled
+  wheel is pure Python (`py3-none-any`, checked at build).
 - **Latency knobs are environment, not config yet.** `architecture.md` §7's slow-SSH recipe is
   Textual's own surface: run with `TEXTUAL_FPS=15 TEXTUAL_ANIMATIONS=none` (and the §11 P7
   "measure with script/pv before adding in-app knobs" rule still applies — the desktop itself is
@@ -738,16 +1232,22 @@ threshold crossings, so dragging a terminal edge does not thrash repaints.
 `nhsd/app.py` (shell lifecycle, palette) · `nhsd/__main__.py` + `nhsd/tmux_wrapper.py` (the two
 launch doors: CLI + restart re-exec, and the P8 tmux survival wrapper) ·
 `nhsd/shell/` (screens, strips, `context.py` = `DesktopContext`) ·
-`nhsd/wm/` (window model, view, manager, geometry rules) · `nhsd/services/` (config, logging, launcher,
-system, files, search, notify, session, theme) · `nhsd/apps/` (`registry.py` + about, system, files,
-search, terminal, editor, settings, each declaring its `SPEC`) ·
+`nhsd/wm/` (window model, view, manager, geometry rules) · `nhsd/services/` (config, logging,
+launcher, system, files, search, notify, session, theme, apt (Debian package queries through the
+launcher, P17 — the only module besides `launcher.py` that speaks `apt`'s argv) ·
+`nhsd/apps/` (`registry.py` + about, system, files,
+search, terminal, editor, settings, packages, dashboard, each declaring its `SPEC`) ·
 `nhsd/themes/` (built-in theme JSON files; user themes live in `~/.config/nhsd/themes/`) ·
 `nhsd/widgets/` (key help, prompt/confirm/choice dialogs, the notification history modal,
-process output) ·
-`nhsd/settings.py` (defaults) · `nhsd/util/` (pure helpers). Services never import widgets and only
-`services/launcher.py` may execute argv — with one P8-documented boundary: `nhsd/__main__.py` and
-`nhsd/tmux_wrapper.py` may `os.exec*`, which *replaces* the running process (the restart re-exec,
-the tmux wrap) and creates no child to track or reap; the launcher remains the only process parent
-and `tests/test_architecture.py` pins the exemption per name; `settings.py` and `util/` import neither Textual nor Rich;
-no app imports another app; nothing outside `apps/registry.py` names an application.
-`tests/test_architecture.py` enforces all of it.
+process output, and `metric.py` — the shared `MetricSparkline`/`MetricTile` presentation
+earned in P19, used by both `apps/system` and `apps/dashboard`) ·
+`nhsd/settings.py` (defaults) · `nhsd/util/` (pure helpers) · `debian/` (P22: the packaging
+recipe — `rules` stages the `/opt/nhsd` prefix from `vendor/*.whl` pinned by
+`vendor-requirements.txt`, `config/site-defaults.json` ships as the `/etc/xdg/nhsd` conffile,
+launchers in `bin/`; nothing else of the repo enters the binary package). Services never import
+widgets and only `services/launcher.py` may execute argv — with one P8-documented boundary:
+`nhsd/__main__.py` and `nhsd/tmux_wrapper.py` may `os.exec*`, which *replaces* the running
+process (the restart re-exec, the tmux wrap) and creates no child to track or reap; the launcher
+remains the only process parent and `tests/test_architecture.py` pins the exemption per name;
+`settings.py` and `util/` import neither Textual nor Rich; no app imports another app; nothing
+outside `apps/registry.py` names an application. `tests/test_architecture.py` enforces all of it.

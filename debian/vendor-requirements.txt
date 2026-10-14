@@ -1,0 +1,18 @@
+# P22 packaging manifest: the *closed dependency set* the .deb vendors, pinned to
+# the exact versions this project's verified dev .venv runs (`pip freeze`, 2026-10-13).
+# This is NOT a dependency declaration — `pyproject.toml` remains the only one (§10:
+# two declared deps). It exists because a Debian build must reproduce the closure
+# §0/§14 verified: textual==8.2.8 and rich==15.0.0 are the declared pair, and the
+# seven pins below are what they resolve to *on the tested machine*. If §14's pins
+# ever change, this file and debian/rules' MANIFEST change in the same commit.
+# Regenerate the wheel directory with:
+#   .venv/bin/python -m pip download -r debian/vendor-requirements.txt -d debian/vendor
+textual==8.2.8
+rich==15.0.0
+platformdirs==4.12.2
+Pygments==2.21.0
+markdown-it-py==4.2.0
+mdit-py-plugins==0.6.1
+linkify-it-py==2.2.0
+mdurl==0.1.2
+typing_extensions==4.16.0

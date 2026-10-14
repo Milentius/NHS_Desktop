@@ -23,6 +23,7 @@ from textual.containers import Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Input, Static
 
+from nhsd.util.i18n import _
 from nhsd.util.text import fit
 
 
@@ -58,7 +59,7 @@ class PromptScreen(ModalScreen[str]):
 
     # `priority` beats the Input's own escape binding, so esc always means "cancel" here.
     BINDINGS = [
-        Binding("escape", "cancel_prompt", "Cancel", priority=True),
+        Binding("escape", "cancel_prompt", _("Cancel"), priority=True),
     ]
 
     def __init__(
@@ -67,7 +68,7 @@ class PromptScreen(ModalScreen[str]):
         question: str = "",
         *,
         placeholder: str = "",
-        hint: str = "enter to run · esc to cancel",
+        hint: str = _("enter to run · esc to cancel"),
     ) -> None:
         super().__init__()
         self._title = title
@@ -129,13 +130,13 @@ class ConfirmScreen(ModalScreen[bool]):
 
     BINDINGS = [
         # `priority` so the keys answer the dialog rather than reach whatever window is behind it.
-        Binding("y", "confirm_yes", "Yes", priority=True),
-        Binding("n", "confirm_no", "No", priority=True),
-        Binding("enter", "confirm_yes", "Yes", priority=True),
-        Binding("escape", "confirm_no", "No", priority=True),
+        Binding("y", "confirm_yes", _("Yes"), priority=True),
+        Binding("n", "confirm_no", _("No"), priority=True),
+        Binding("enter", "confirm_yes", _("Yes"), priority=True),
+        Binding("escape", "confirm_no", _("No"), priority=True),
     ]
 
-    def __init__(self, title: str, question: str, *, hint: str = "y/enter yes · n/esc no") -> None:
+    def __init__(self, title: str, question: str, *, hint: str = _("y/enter yes · n/esc no")) -> None:
         super().__init__()
         self._title = title
         self._question = question
@@ -200,9 +201,9 @@ class ChoiceScreen(ModalScreen[Optional[str]]):
     # escape = cancel. Option letters vary per dialog, so they are answered in `on_key` below.
     # `priority` so the keys answer the dialog rather than reach whatever window sits behind it.
     BINDINGS = [
-        *(Binding(str(number), f"choose({number - 1})", "Pick", priority=True) for number in range(1, 10)),
-        Binding("enter", "choose(0)", "OK", priority=True),
-        Binding("escape", "cancel_choice", "Cancel", priority=True),
+        *(Binding(str(number), f"choose({number - 1})", _("Pick"), priority=True) for number in range(1, 10)),
+        Binding("enter", "choose(0)", _("OK"), priority=True),
+        Binding("escape", "cancel_choice", _("Cancel"), priority=True),
     ]
 
     def __init__(
@@ -220,8 +221,8 @@ class ChoiceScreen(ModalScreen[Optional[str]]):
         self._options = tuple(options)
         self._letters = {key: value for value, key, _label in self._options}
         self._hint = hint or " · ".join(
-            f"{key} {label.lower()}" for _value, key, label in self._options
-        ) + " · esc cancel"
+            [f"{key} {label.lower()}" for _value, key, label in self._options] + [_("esc cancel")]
+        )
 
     @property
     def options(self) -> tuple[tuple[str, str, str], ...]:
