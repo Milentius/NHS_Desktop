@@ -2,7 +2,79 @@
 
 Lines for `nhsd`, by roadmap phase (`architecture.md` §11). §11's cross-phase rule is that every phase
 after P1 leaves a line here; P0 and P1 are backfilled in P2 because the rule arrived with the phase that
-first needed a history.
+first needed a history. Post-P23 entries (above the roadmap sections, newest first) record
+enhancements delivered after the roadmap closed — the same discipline (tests, measured numbers,
+dispositions), no new phase number and no rewrite of the historical entries.
+
+
+## Post-P23 — Categorised start menu & bottom-right clock (2026-10-17)
+
+* **§11 P23 item C's condition met the way it named: by a documented decision, not drift.** The
+  decision is the dated record appended to `architecture/development-notes.md`; this is what it
+  shipped. The taskbar gained `◆ start` at the bottom-left — the mouse door to a categorised
+  `ModalScreen` menu over the registry's app list — and the clock moved from the top panel to a
+  bottom-right chip: `[ Start ] …window buttons… [ ⏻ session · hints · clock ]`, one row, still
+  normal flow, no dock (§4). `apps/widgets: nhsd/widgets/startmenu.py` (new), `shell/taskbar.py`,
+  `shell/panel.py`, `shell/workspace.py`; one settings key kept its meaning (`shell.show_clock`
+  now gates the chip, still restart-only), zero new settings keys, zero new intervals, zero new
+  dependencies.
+* **The menu is a view of §3's one list, never a second inventory.** `group_apps` reads
+  `AppSpec.category` — `tools`/`system` become the display buckets Utilities/System, the
+  registry's expanded-glyph + title label shape is reused, entries keep registry order, and
+  blank/unknown/future categories land in a fallback "Other" bucket so every registered app is
+  discoverable whatever its SPEC line declares. Duplicate ids appear once. Discovered P16
+  `.desktop` entries are deliberately *absent*: this launcher launches registered NHSD
+  applications; arbitrary system executables stay in the palette, visibly marked. A row answers
+  a registry **id**, launched through `DesktopContext.open_app` — the same door `ctrl+p`, the
+  direct keys and the session restore use (no argv, no command string, no new execution seam;
+  the future run dialog and desktop tiles remain unbuilt by name).
+* **Keyboard-first kept, keyboard *owned* unchanged (§14).** No new chord: `ctrl+p` stays the
+  keyboard's launcher (P23 item C's contract about the keyboard is untouched — the chip adds the
+  mouse door, the menu itself is fully navigable by ↑↓/home/end/page keys/`enter`/`esc` inside
+  Textual's own `OptionList`, disabled headers skipped by the cursor, no second focus system).
+  Dismissal: `esc`, a click outside the box, or the launch itself; a screen pushed above the
+  menu keeps it waiting underneath, the `NotificationHistoryScreen` convention — measured on
+  8.2.8, `Screen.dismiss` pops the *top* screen, so a modal dismissing on `ScreenSuspend` would
+  pop the palette instead of itself; the one-shot `_answer` flag makes every later answer inert
+  after the first. A refused launch is a notification: an unknown id lands on `open_app`'s own
+  "not installed" warning, a raising view lands on a `Start menu` warning with the error named,
+  the desktop stays up (§6).
+* **Layout measured, not assumed.** Making the clock the last normal-flow child would have run
+  the hint line (~95 cells with a long config path) past the screen edge and off it, so
+  `TaskbarHints` became the row's second `1fr` child and yields inside its own box (the P23
+  two-button floor's spirit, one stop earlier). Measured at the §7 floor with five windows:
+  window-button region holds ≥ 2×14 at 80/100/140 columns (28 cells at 80), start, tray, session
+  and clock chips all stay inside the row, the clock is flush with the strip's right padding.
+  The clock rides the one existing `nhsd-clock` interval pushed through `Taskbar.refresh_clock`
+  with the panel's own diff-before-write and `updates` counter — `taskbar.py` still contains no
+  `set_interval` and the workspace still owns exactly the two shipped intervals (P13's guards,
+  unmodified and green).
+* **Tests.** New `tests/test_startmenu.py` (25 tests: grouping pure-data cases incl. fallback,
+  dedupe, empty registry, order preservation; modal open/close/not-stacked/click-outside, header
+  skip, registry-door launch, singleton refocus, palette-above/menu-underneath, resize and
+  too-small-floor survival, unknown-id and raising-view notifications, no discovered apps in the
+  rows; chip geometry at 80/100/140). `tests/test_architecture.py`: P23's *absence* pin
+  (previously defined twice — a cleanup artifact; the dead copy removed) rewritten as the new
+  documented affordance set `[StartButton, TrayButton, WindowButtons, SessionButton, TaskbarHints,
+  ClockChip]`, the modal family extended with `StartMenuScreen`, and the shell-only import guard
+  extended to `widgets/startmenu`. `tests/test_workspace.py::ClockTest` retargeted with the clock
+  (tick/pause/diff assertions now read `ClockChip`, the `strftime` mock moved to
+  `nhsd.shell.taskbar`, bottom-right geometry and `show_clock=False` composition asserted);
+  `tests/test_wm.py`'s floor test extended over the start and clock chips. Focused set:
+  **270 tests OK** (architecture, wm, workspace, tray, survival, registry), with the same
+  modules' **490-test baseline re-recorded green before the change**. Full suite (`make test`)
+  on the delivered tree: **1680 tests, OK** (1652 + the 25 new start-menu tests + 2 net-new
+  clock assertions + 1 new import guard) — with one honest qualification: the run happened as
+  *two overlapping* suite executions on the SBC, and the first of them flaked one
+  real-process pty-timing gate unrelated to this change
+  (`test_term_widget.ModeWiringTest.test_screen_mode_child_sees_the_tiered_term` — the 20 s
+  wall-clock child-output budget, empty under double load); that same gate passed within the
+  second, green run and passed again on a quiet dedicated re-run of the module (41 tests OK).
+  Every clock/panel assertion passed before and after; none deleted.
+* **Deferred by name, unchanged:** desktop tiles/icon persistence/drag-and-drop, the run-style
+  command dialog, and every §13 parked item — this enhancement implements the Start menu and the
+  clock move, nothing else. No new dependency, no privilege-boundary change, no window-manager
+  or decoration change, session files and settings load exactly as before.
 
 
 ## P23 — Final integration hardening & whole-desktop sweep (2026-10-13)

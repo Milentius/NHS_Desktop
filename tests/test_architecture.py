@@ -821,6 +821,20 @@ class RegistryRuleTest(unittest.TestCase):
             offenders, [], "only apps/registry.py may name applications — open them through the registry"
         )
 
+    def test_the_start_menu_reaches_the_desktop_through_the_shell_only(self):
+        """Post-P23 enhancement, the §3's-boundary rule re-aimed: only the shell imports the
+        start menu; no app, service or the registry names it (the menu is a shell surface,
+        not an application — the same guard the notification view lives under)."""
+        importers = set()
+        for path in PACKAGE_ROOT.rglob("*.py"):
+            if "__pycache__" in path.parts:
+                continue
+            targets = absolute_import_targets(path)
+            if any(t.startswith("nhsd.widgets.startmenu") for t in targets):
+                importers.add(str(path.relative_to(PROJECT_ROOT)))
+        self.assertEqual(importers, {"nhsd/shell/workspace.py"},
+                         "the start menu grew an import path around the shell")
+
     def test_the_shell_holds_no_app_specific_branching(self):
         """P2's `_build_app` if-chain and id→record map are gone (§11 P3); neither may come back."""
         source = (PACKAGE_ROOT / "shell" / "workspace.py").read_text(encoding="utf-8")
@@ -923,54 +937,25 @@ class ConfirmedDecisionTest(unittest.TestCase):
         self.assertIn("focus", body)
         self.assertNotIn("minimise", body, "taskbar clicks must not minimise (§14)")
 
-    def test_taskbar_carries_no_app_launcher_button(self):
-        """§11 P23 item C, disposition of the carried "Start button" question.
+    def test_taskbar_carries_the_documented_affordance_set(self):
+        """The taskbar's compose set, pinned — §11 P23 item C through the post-P23 enhancement.
 
-        The operative contract is documented and unambiguous: `ctrl+p` is the launcher, and
-        "a mouse-only second way to reach the same list is not in any phase of `architecture.md`
-        §11" (README, Known limits) — the §2 directory note calling the taskbar a "launcher
-        button" strip is the P0-era sketch P3 superseded, not a promise. P23 adds no feature;
-        this guard pins the *absence*, so a Start-style button can only ever arrive through a
-        deliberate documented decision, never by accident. The taskbar's compose set is
-        exactly: tray chip, window buttons, session chip, hint line."""
-        import asyncio as _asyncio
-
-        from nhsd.app import NhsdApp
-        from nhsd.shell.taskbar import SessionButton, Taskbar, TaskbarHints, TrayButton
-        from nhsd.shell.taskbar import WindowButtons
-
-        async def compose_set():
-            app = NhsdApp()
-            async with app.run_test(size=(80, 24)) as pilot:
-                await pilot.pause()
-                taskbar = app.screen.query_one(Taskbar)
-                return [type(child) for child in taskbar.children]
-
-        children = _asyncio.run(compose_set())
-        self.assertEqual(
-            children, [TrayButton, WindowButtons, SessionButton, TaskbarHints],
-            "the taskbar's affordances are the documented set — no launcher button (§14, "
-            "README Known limits; §11 P23 item C records the disposition)",
-        )
-
-
-    def test_taskbar_carries_no_app_launcher_button(self):
-        """§11 P23 item C, the recorded disposition of the carried "Start button" question.
-
-        The contract is clear and the implementation matches it: `ctrl+p` is the launcher,
-        and "a mouse-only second way to reach the same list is not in any phase of
-        `architecture.md` §11" (README, Known limits; the §2 file-tree line naming the
-        taskbar a "launcher button" strip is the P0-era sketch P3 superseded — preserved
-        verbatim there, contradicted by no delivered phase). P23 adds no feature; this test
-        pins the *absence*, so a Start-style button can only arrive through a documented
-        decision, never by accident. The taskbar's compose set is exactly: the tray chip,
-        the window-button strip, the `⏻ session` chip, and the hint line.
+        P23 pinned the *absence* of a launcher chip and named the condition: "a Start-style
+        button requires a documented decision, never drift". The enhancement record in
+        `architecture/development-notes.md` (2026-10-17) is that decision, made deliberately:
+        `◆ start` now leads the row at the bottom-left and the clock chip closes it at the
+        bottom-right. The pin itself survives unchanged in purpose — the strip's affordances
+        are exactly `[StartButton, TrayButton, WindowButtons, SessionButton, TaskbarHints,
+        ClockChip]` — so the next affordance still has to arrive through a record, not drift.
+        `ctrl+p` remains the keyboard's launcher; the menu is the mouse door onto the same
+        registry (README, Start menu & taskbar clock).
         """
         import asyncio as _asyncio
 
         from nhsd.app import NhsdApp
         from nhsd.shell.taskbar import (
-            SessionButton, Taskbar, TaskbarHints, TrayButton, WindowButtons,
+            ClockChip, SessionButton, StartButton, Taskbar, TaskbarHints, TrayButton,
+            WindowButtons,
         )
 
         async def compose_set():
@@ -982,9 +967,10 @@ class ConfirmedDecisionTest(unittest.TestCase):
 
         children = _asyncio.run(compose_set())
         self.assertEqual(
-            children, [TrayButton, WindowButtons, SessionButton, TaskbarHints],
-            "the taskbar's affordances are the documented set — no launcher button (§14, "
-            "README Known limits; §11 P23 item C records the disposition)",
+            children,
+            [StartButton, TrayButton, WindowButtons, SessionButton, TaskbarHints, ClockChip],
+            "the taskbar's affordances are the documented set (§14; §11 P23 item C as amended "
+            "by the post-P23 enhancement record in architecture/development-notes.md)",
         )
 
 
@@ -1242,17 +1228,21 @@ class NotificationLayeringTest(unittest.TestCase):
 
     def test_the_notification_view_is_a_modal_screen_and_the_modal_family_is_named(self):
         """§4: true overlays are `ModalScreen`s. The tray view joins the dialog/keyhelp family
-        (the test asserts against the real classes so the list cannot rot)."""
+        (the test asserts against the real classes so the list cannot rot), and the post-P23
+        start menu joins it the same way."""
         import importlib
 
         from textual.screen import ModalScreen
         from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
         from nhsd.widgets.keyhelp import KeyHelpScreen
         from nhsd.widgets.notifications import NotificationHistoryScreen
+        from nhsd.widgets.startmenu import StartMenuScreen
 
         self.assertTrue(issubclass(NotificationHistoryScreen, ModalScreen))
         self.assertTrue(issubclass(KeyHelpScreen, ModalScreen))
-        family = [PromptScreen, ConfirmScreen, ChoiceScreen, KeyHelpScreen, NotificationHistoryScreen]
+        self.assertTrue(issubclass(StartMenuScreen, ModalScreen))
+        family = [PromptScreen, ConfirmScreen, ChoiceScreen, KeyHelpScreen,
+                  NotificationHistoryScreen, StartMenuScreen]
         for screen in family:
             self.assertTrue(issubclass(screen, ModalScreen), f"{screen.__name__} left the modal family")
 

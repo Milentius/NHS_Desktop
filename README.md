@@ -1,6 +1,6 @@
 # nhsd
 
-A terminal-native desktop environment for a small ARM SBC, driven over SSH. **Delivered through Phase 23 (P23)** — the reorganised P8+ roadmap is complete; the phase history:
+A terminal-native desktop environment for a small ARM SBC, driven over SSH. **Delivered through Phase 23 (P23)** — the reorganised P8+ roadmap is complete, and one post-P23 enhancement has since shipped: the categorised **start menu** (`◆ start` at the taskbar's bottom-left) and the clock moved to the strip's **bottom-right** (see *Start menu & taskbar clock (post-P23)*); the phase history:
 the P1 window manager, the P2 services/apps and the P3 launcher (an app registry behind Textual's command
 palette on `ctrl+p`, `DesktopContext` as the one object applications receive, singleton window reuse
 handled by the window manager), the P4 file manager — bounded, paged, keyboard-driven, confined to
@@ -87,6 +87,7 @@ separate; the workspace screen is the broker between them.
 | Action | Mouse | Keyboard |
 |---|---|---|
 | Open any registered app | — | `ctrl+p`, type a name, `enter` (`esc` cancels) |
+| Browse the apps by category | click `◆ start` in the taskbar, then `↑↓`/`enter`/`esc` in the menu | — (post-P23: the menu is the mouse door onto the same registry) |
 | Open About / System / Files / Terminal | — | `ctrl+a` / `ctrl+s` / `ctrl+f` / `ctrl+t` |
 | Open Editor / Settings | — | `ctrl+l` / `ctrl+g` |
 | Editor: open / save / save as | — | `ctrl+o` / `ctrl+s` / `ctrl+j` (all while the editor is focused; elsewhere these are desktop keys) |
@@ -432,7 +433,8 @@ command out of a toast needed the notification history to grow an action — P13
 §5's history finally has the shell half: a **taskbar tray chip** and a keyboard-openable
 **history modal**, plus the two audit gaps §9 and §7 left open.
 
-- **The chip** (`▲ n`, first in the taskbar): `n` is the unread count from `NotifyService` —
+- **The chip** (`▲ n`, second in the taskbar — the post-P23 `◆ start` chip now leads the row):
+  `n` is the unread count from `NotifyService` —
   filled marker when something waits, hollow (`△ 0`) when the history is read or empty; the
   affordance never moves. It repaints through the existing `notifications_changed` signal and
   writes nothing when the count did not change (§8 diff-before-update); there is **no new
@@ -1025,6 +1027,53 @@ or re-release it: P23's fixes ride the source tree only. A rebuild with the fina
 version policy, and CI are release decisions explicitly deferred (see *Known limits* and
 `architecture/23`'s Dispositions).
 
+## Start menu & taskbar clock (post-P23)
+
+The roadmap closed with P23; this is the first enhancement after the close, recorded in
+`architecture/development-notes.md` as the documented decision §11 P23 item C asked for ("a
+Start-style button requires a documented decision, never drift"). Two things shipped, in the
+established shapes:
+
+- **`◆ start`, bottom-left.** The taskbar's first chip opens a categorised **application menu** —
+  a `ModalScreen` over the desktop, exactly the tray/keyhelp/dialog family, anchored at the
+  corner the button sits in (measured: the box opens directly above the taskbar row, flush left).
+  It is the *mouse door onto the same registry the palette serves*: `widgets/startmenu.py` groups
+  `AppSpec` rows by the `category` metadata P3's registry already carries (`tools` → Utilities,
+  `system` → System — display names over existing data, **not** a second application inventory),
+  keeps registry order inside a bucket, folds anything blank/unknown/future into **Other** so no
+  registered app is ever undiscoverable, and shows one row per app id with the palette's own
+  glyph+title label. Discovered P16 `.desktop` applications are deliberately **not** in this
+  menu: the Start menu launches registered NHSD apps, never arbitrary system executables.
+- **Keys inside, keys owned nowhere new.** `↑`/`↓`/`home`/`end`/page keys walk the selectable rows
+  (category headers are visible but skipped and never selectable), `enter` or a row click answers
+  a registry **id** — launched by the workspace through `DesktopContext.open_app`, the one
+  registry door `ctrl+p`, `ctrl+f`-style chords and session restore already use, so singleton
+  refocus and every app's availability rules are the existing behaviour, not a copy. `esc` or a
+  click outside the box dismisses; an app launch dismisses first. **No new global chord** —
+  §14's confirmed decisions own the keyboard and `ctrl+p` stays the keyboard's launcher. A
+  screen pushed above the menu (the palette, the too-small floor) keeps it waiting underneath —
+  the `NotificationHistoryScreen` convention, and 8.2.8's measured rule that `Screen.dismiss`
+  pops the *top* screen, so a modal cannot safely answer its own `ScreenSuspend`. A refused
+  launch is a notification, never a crash: an unknown id says "not installed" (`open_app`'s own
+  warning), a view that fails to build says so with the error named, and the desktop carries on.
+- **The clock moved to the bottom-right — a chip, not a new clock.** `shell.show_clock` kept its
+  meaning (same key, same restart-only tag) and now gates a taskbar chip that reuses the panel's
+  whole discipline: `time.strftime` behind `build_text`, diff-before-write, an `updates` counter,
+  and **the one existing `nhsd-clock` interval pushing it** — `taskbar.py` still contains no
+  timer (`test_tray.py`'s AST guard and the two-interval pin are untouched and green), and the
+  panel above stopped painting a time rather than duplicating one.
+- **The row, measured at the floor.** `[ ◆ start · ▲ n · window buttons ⋯ · ⏻ session · hints ·
+  clock ]` — one normal-flow row, no dock (§4). The hint line became the strip's second `1fr`
+  child so its long config-path tail yields *inside its own box* instead of running the clock off
+  the screen edge; the two-button floor P23 pinned holds with the new chips present (measured:
+  28 button-cells and every fixed chip inside the row at 80, 100 and 140 columns with five
+  windows open). The taskbar's whole prior job is unchanged — window buttons, the tray count,
+  the session chip, the workspace indicator in the hint text.
+- **Costs and limits.** One new module, no new dependency, no new settings key, no new interval,
+  no session-file change, no new keyboard binding, no privilege surface. Desktop tiles, the
+  run-style command dialog and everything else §13 parks remain **unimplemented** — this phase
+  launches registered apps from a categorised menu and nothing more.
+
 ## Configuration
 
 JSON, via the standard library only. Layers, highest wins: `--config PATH` (replaces the user
@@ -1145,9 +1194,14 @@ threshold crossings, so dragging a terminal edge does not thrash repaints.
 - Textual devtools are not attached by `--debug`: `textual-dev` is not a declared dependency and this
   Textual version exposes no devtools API on `App`. `--debug` means verbose file logging plus a shell
   marker.
-- No Start menu or taskbar launcher button: `ctrl+p` is the launcher, and a mouse-only second way to reach
-  the same list is not in any phase of `architecture.md` §11. Palette contents are the registry only —
-  Textual's own `SystemCommandsProvider` (Theme/Quit/Keys) is deliberately not installed.
+- **The Start menu is a launcher, not a runner.** The post-P23 `◆ start` chip opens a categorised
+  menu over the *registered* apps only — discovered `.desktop` entries and `ctrl+r`'s typed-command
+  door stay in the palette/launcher where P16/P2 put them, and the menu carries no arbitrary
+  executables. The run-style command dialog and desktop tiles discussed as future directions are
+  **not implemented** (recorded in `architecture/development-notes.md`). The mouse door has no
+  dedicated chord by decision: `ctrl+p` remains the keyboard's launcher and §14's confirmed
+  decisions own the keyboard. Palette contents are still the registry only — Textual's own
+  `SystemCommandsProvider` (Theme/Quit/Keys) remains deliberately not installed.
 - **The file manager changes files only inside `files.root`** (default `$HOME`): renames, new folders
   and trash moves are refused outside it, a symlink that escapes the boundary is refused as the link
   it is, and deletion is always a move into `~/.local/share/nhsd/trash` — never a recursive delete,
@@ -1192,13 +1246,15 @@ threshold crossings, so dragging a terminal edge does not thrash repaints.
   six chords are `priority` — so while nhsd runs, a terminal *child* does not receive them, the same
   trade §11 P7 accepted for the workspace pair.
 - **The taskbar's window-button row keeps a two-button floor (P20 measured the squeeze;
-  P23 fixed it).** `#window-buttons` is the strip's only `1fr` child while the tray chip,
-  `⏻ session` and the hint line are `width: auto`, so at 100 columns with five windows the
+  P23 fixed it; the post-P23 clock/start row was measured against it).** `#window-buttons` and
+  the hint line are the strip's two `1fr` children — the fixed chips (`◆ start`, `▲ n`, `⏻ session`,
+  the clock) are `width: auto` — so at 100 columns with five windows the
   row once showed one truncated button (measured: 1 cell at 80 columns) — which is also why a
   `· tiled` marker P20 first built there was removed. The sweep gave the button region a
   `min-width` of two full buttons: restore-by-click is reachable, extra windows clip inside
   the region in opening order, the hint line yields its tail (at the 80×24 floor its
-  config-path tail was already the part the screen edge clipped), and the keyboard cycle —
+  config-path tail was already the part the screen edge clipped — since the enhancement it
+  clips inside its own box so the clock keeps the right edge), and the keyboard cycle —
   now walking the same stable opening order in both directions (P23 also fixed the backwards
   `shift+tab` ping-pong `architecture/20` recorded) — reaches every window either way.
 - **P21 marks the interface; it does not internationalise the *numbers*.** Translation resolves

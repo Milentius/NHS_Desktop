@@ -89,7 +89,7 @@ _APPLIES: dict[tuple[str, str], str] = {
     # (a surface is not swapped under a running session) — exactly what NEW_WINDOW means.
     ("terminal", "mode"): NEW_WINDOW,
     ("shell", "clock_seconds"): LIVE,  # WorkspaceScreen re-arms the timer on config.changed
-    ("shell", "show_clock"): RESTART,  # the panel composes its strips once (§4)
+    ("shell", "show_clock"): RESTART,  # the taskbar composes its chips once (§4; post-P23: the clock lives there)
     ("shell", "show_hostname"): RESTART,
     ("shell", "show_terminal_info"): RESTART,
     ("shell", "show_metrics"): RESTART,

@@ -7,8 +7,10 @@ the screen because a `textual.signal` needs a mounted DOMNode owner (§0, P1 add
 `DesktopContext` (§3) that is the only view of the desktop any application gets.
 
 It does not know which apps exist. P2 had an id→record map and an if-chain that built each view by
-hand; P3 replaced both with `apps/registry.py`, so this file reaches the apps layer exactly once,
-through `DesktopContext.open_app`, and never names an application again. P7 keeps that rule while
+hand; P3 replaced both with `apps/registry.py`, so this file reaches the apps layer through registry
+*data* only — `DesktopContext.open_app` for launching, and since the post-P23 enhancement the
+`APPS` tuple handed to `widgets/startmenu.group_apps` for the Start menu's rows — and never names an
+application. P7 keeps that rule while
 adding the things P7 owns: workspaces (mount the current subset, §4), the session file (restore at
 start, save on change and on quit, §11), and the desktop shutdown path (§5: one exit, the guard
 dialog is a veto of that same action, never a second mechanism). P8 grows the shutdown path with
@@ -36,6 +38,7 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.timer import Timer
 
+from nhsd.apps import registry
 from nhsd.apps.registry import ApplicationsCommandProvider
 from nhsd.services.applications import ApplicationService
 from nhsd.services.config import ConfigService, LoadedConfig
@@ -53,12 +56,13 @@ from nhsd.services.theme import ThemeService
 from nhsd.settings import Config
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.panel import DesktopPanel
-from nhsd.shell.taskbar import SessionButton, Taskbar, TrayButton, WindowButton
+from nhsd.shell.taskbar import SessionButton, StartButton, Taskbar, TrayButton, WindowButton
 from nhsd.util.i18n import _
 from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
 from nhsd.widgets.keyhelp import KeyHelpScreen
 from nhsd.widgets.notifications import NotificationHistoryScreen
 from nhsd.widgets.process import ProcessOutput
+from nhsd.widgets.startmenu import StartMenuScreen, group_apps
 from nhsd.wm.geometry import FLOATING, TILED
 from nhsd.wm.manager import WindowManager
 from nhsd.wm.record import WindowRecord, WindowState
@@ -335,13 +339,14 @@ class WorkspaceScreen(Screen):
     def compose(self):
         shell = self._config.shell
         yield DesktopPanel(
-            show_clock=shell.show_clock,
             show_hostname=shell.show_hostname,
             show_terminal_info=shell.show_terminal_info,
             show_metrics=shell.show_metrics,
         )
         yield WindowLayer(id="window-layer")
-        yield Taskbar()
+        # Post-P23 enhancement: the clock moved with `shell.show_clock` to the taskbar's right
+        # end; the panel no longer paints a time.
+        yield Taskbar(show_clock=shell.show_clock)
 
     # -- wiring --------------------------------------------------------------------
 
@@ -371,7 +376,7 @@ class WorkspaceScreen(Screen):
         self._manager.windows_changed.subscribe(self, self._windows_changed)
         self.notify_service.notifications_changed.subscribe(self, self._bridge_notification)
         self._apply_theme()
-        self._refresh_panel()
+        self._refresh_strips()
         self.query_one(Taskbar).set_context(source=self._config_source or None, debug=self._debug)
         self._start_clock()
         self._start_sweep()
@@ -921,7 +926,7 @@ class WorkspaceScreen(Screen):
 
     def _on_tick(self) -> None:
         self.ticks += 1
-        self._refresh_panel()
+        self._refresh_strips()
 
     async def _on_system_tick(self) -> None:
         self._samples += 1
@@ -930,17 +935,25 @@ class WorkspaceScreen(Screen):
         for widget in panel:
             widget.set_metrics(snapshot)
 
-    def _refresh_panel(self) -> None:
+    def _refresh_strips(self) -> None:
+        """One tick, both strips (§8: the panel diff and the clock diff live in the widgets).
+
+        Post-P23 enhancement: the clock's paint left the panel for the taskbar chip, so the one
+        existing `nhsd-clock` interval now fans out to both — still one interval, still no poller
+        in a strip (P13's rule, asserted in `test_tray.py` and `tests/test_architecture.py`).
+        """
         # Query rather than query_one: a Resize can land before this screen has composed.
         for panel in self.query(DesktopPanel):
             panel.refresh_text()
+        for taskbar in self.query(Taskbar):
+            taskbar.refresh_clock()
 
     def on_resize(self, event) -> None:
         if self._resize_active:
             return  # a re-entrant Resize during our own clamp is the sweep storm; §8 says drop it
         self._resize_active = True
         try:
-            self._refresh_panel()
+            self._refresh_strips()
             if self._manager is not None:
                 # Shrink rather than orphan (§4). Returns 0 when the resize changed nothing, so a
                 # drag that fires twenty events costs twenty cheap comparisons, not twenty repaints.
@@ -958,7 +971,7 @@ class WorkspaceScreen(Screen):
         for timer in (self._clock, self._sweep):
             if timer is not None:
                 timer.resume()
-        self._refresh_panel()
+        self._refresh_strips()
         if self._manager is not None:
             # The area may have changed underneath us while the desktop was hidden.
             self._manager.clamp_all_to_area()
@@ -990,6 +1003,12 @@ class WorkspaceScreen(Screen):
         # The taskbar's `▲ n` is the mouse courtesy on the `ctrl+b` door (§7: every tray
         # function has a keyboard route; the click is the optional second one).
         self.action_show_notifications()
+
+    def on_start_button_clicked(self, event: StartButton.Clicked) -> None:
+        # The taskbar's `◆ start` is the mouse door to the categorised menu — the same registry
+        # list `ctrl+p` serves from the keyboard (post-P23 enhancement; §1: the strip reports,
+        # the screen owns menus).
+        self.action_show_start_menu()
 
     # -- actions ---------------------------------------------------------------------
 
@@ -1143,6 +1162,58 @@ class WorkspaceScreen(Screen):
         if isinstance(self.app.screen, NotificationHistoryScreen):
             return
         self.app.push_screen(NotificationHistoryScreen(self.notify_service))
+
+    # -- start menu (post-P23 enhancement) ----------------------------------------------
+
+    def action_show_start_menu(self) -> None:
+        """The categorised app menu: the taskbar `◆ start` door onto the *same* registry the
+        palette serves (§3's one source — `group_apps` reads `APPS` and its `category` metadata,
+        nothing here names an application or keeps a second list).
+
+        Not a palette entry and not a new chord: `ctrl+p` stays the keyboard's launcher and §14's
+        confirmed decisions own the keyboard, so this surface adds the mouse door and a keyboard-
+        navigable menu *inside* it (↑↓ · enter · esc). A menu already up is not stacked; Escape,
+        a click outside the box, or a launch all dismiss it, and a screen pushed above it (the
+        palette, the too-small floor) keeps it waiting underneath — the
+        `NotificationHistoryScreen` convention, §4. Discovered P16 `.desktop` entries are
+        deliberately absent — arbitrary executables stay in the palette, visibly marked (§9's
+        boundary; the Start menu launches registered apps)."""
+        if isinstance(self.app.screen, StartMenuScreen):
+            return
+        # `registry.APPS` read at call time, like every other door: a registry line alone is
+        # enough to appear in the menu (§3), and a test patching the tuple lands here too.
+        self.app.push_screen(StartMenuScreen(group_apps(registry.APPS)), self._start_menu_closed)
+
+    def _start_menu_closed(self, app_id: Optional[str]) -> None:
+        """The menu's answer. A dismiss callback is *called*, not awaited (§0 P7)."""
+        if app_id is None:
+            return  # dismissed: nothing chosen, nothing opened
+        # A sync callback cannot await, so the launch runs as a worker on this screen — the
+        # exact bridge the run prompt's answer uses (§8).
+        self.run_worker(self._open_from_menu(app_id), exclusive=False)
+
+    async def _open_from_menu(self, app_id: str) -> None:
+        """Launch through the registry's one door, and make a failure visible instead of fatal.
+
+        `DesktopContext.open_app` is what `ctrl+p`, the direct keys and the session restore
+        already run: ids resolve to specs, unknown ids notify, a singleton refocuses. What this
+        wrapper adds is only §6's rule for the unexpected — a view that cannot be built lands a
+        notification, the desktop stays up, and no click on a menu row can crash the shell.
+        """
+        if self.context is None:
+            return  # the desktop was torn down while the menu was up; nothing could own a window (§3)
+        try:
+            await self.context.open_app(app_id)
+        except Exception as error:  # noqa: BLE001 - one refused launch must not end the desktop
+            LOG.warning("start menu: cannot open %s: %s", app_id, type(error).__name__)
+            self.notify_service.push(
+                _("Start menu"),
+                _("{app} could not be opened ({error})").format(
+                    app=app_id, error=type(error).__name__
+                ),
+                Severity.WARNING,
+                source="shell",
+            )
 
     # -- session menu: restart + power actions (§11 P8) ---------------------------------
 

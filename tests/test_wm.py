@@ -925,7 +925,8 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
         opening order. Regions are the layout state — this asserts geometry, not pixels.
         """
         from nhsd.shell.taskbar import (
-            BUTTON_WIDTH, SessionButton, TaskbarHints, TrayButton, WindowButtons,
+            BUTTON_WIDTH, ClockChip, SessionButton, StartButton, TaskbarHints,
+            TrayButton, WindowButtons,
         )
 
         for size in ((80, 24), (100, 30)):
@@ -951,9 +952,17 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
                             "the first buttons are inside the clipped region, not under the chips",
                         )
                     strip_right = taskbar.region.x + taskbar.region.width
-                    for chip in (taskbar.query_one(TrayButton), taskbar.query_one(SessionButton)):
+                    chips = [
+                        taskbar.query_one(StartButton),
+                        taskbar.query_one(TrayButton),
+                        taskbar.query_one(SessionButton),
+                    ]
+                    clock = taskbar.query_one_optional(ClockChip)  # make_app runs with the clock off
+                    if clock is not None:
+                        chips.append(clock)
+                    for chip in chips:
                         self.assertLessEqual(chip.region.x + chip.region.width, strip_right,
-                                             "the tray and session chips keep their reach")
+                                             "the start, tray, session and clock chips keep their reach")
                     # The hint text itself is unchanged by the layout fix (P20's contract).
                     self.assertIn("ctrl+p", taskbar.query_one(TaskbarHints).build_text())
 

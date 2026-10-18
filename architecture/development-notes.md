@@ -241,3 +241,51 @@ version policy, CI — is not implemented by the close. Every phase file states 
 bounded, testable gate. Cross-phase rules (`performance.md`, `security.md`, `dependencies.md`,
 `decisions.md`, `architecture-and-layout.md`) remain authoritative in place and are *read*, never
 copied, by the future phases.
+
+---
+
+## Post-P23 enhancement — categorised start menu & bottom-right clock — 2026-10-17
+*(new content; not from the original document)*
+
+**What happened.** After the roadmap closed, the owner directed one enhancement: a categorised
+Start menu on the taskbar and the clock at the bottom-right, as the first pieces of the
+Windows-95-style interaction model this desktop is evolving toward. This record **is** the
+documented decision §11 P23 item C required ("a Start-style button requires a documented
+decision, never drift"): P23's disposition stood exactly as written until this decision was
+made deliberately, and it is amended here — not rewritten there — because `00`–`23` are records
+of what each phase did.
+
+**What shipped** (full detail in `CHANGELOG.md` "Post-P23" and README "Start menu & taskbar
+clock (post-P23)"): `◆ start` leads the taskbar row at the bottom-left and opens a
+`ModalScreen` menu grouped from `AppSpec.category` (the registry's existing metadata — display
+names map the keys `tools`/`system` to Utilities/System; blank/unknown/future categories fold
+into an "Other" fallback; registry order within buckets; one row per id). Choosing a row answers
+a registry id launched through `DesktopContext.open_app` — §3's single door, so availability,
+singleton refocus and error notification are existing behaviour. The clock moved from
+`shell/panel.py` into a taskbar `ClockChip` painted by the one existing `nhsd-clock` interval
+(`shell.show_clock` moves with it, still restart-only); `TaskbarHints` became the row's second
+`1fr` child so the hint yields inside its box and the clock holds the right edge at the §7 floor
+(measured 80/100/140 columns, five windows: button region ≥ the P23 two-button floor, every
+chip inside the row).
+
+**Rules the enhancement honoured.** No new dependency; no new settings key; no new interval
+(`taskbar.py` still contains no `set_interval`); no new global chord (§14's confirmed decisions
+own the keyboard — the menu is the mouse door, keyboard-navigable inside, `ctrl+p` stays the
+keyboard launcher); no second focus system (Textual `OptionList` with disabled headers); no
+arbitrary command execution and no discovered `.desktop` entries in the menu (§9's boundary —
+those stay marked `system app` in the palette); §4's overlay rule (true modals are
+`ModalScreen`s, strips stay normal flow, no dock); measured 8.2.8 fact recorded: `Screen.dismiss`
+pops the *top* screen, so the menu never answers its own `ScreenSuspend` — a screen pushed above
+it keeps it waiting underneath, the `NotificationHistoryScreen` convention.
+
+**Explicitly NOT in scope, still unimplemented:** desktop tiles/icon persistence/drag-and-drop;
+the run-style command dialog for selected utilities; anything else §13 parks. Future work may
+build on the menu (`widgets/startmenu.py` takes registry data) but nothing here pretends at those
+phases.
+
+**Guards amended (not weakened).** `tests/test_architecture.py`'s P23 absence-pin is rewritten
+as the new documented affordance set (the pin's *purpose* — the row is exactly the decided set —
+carries over unchanged; the duplicate dead copy of that test left by the cleanup run was
+removed); the modal-family list and the shell-only-import guard now name `StartMenuScreen`;
+`tests/test_workspace.py::ClockTest` retargeted with the clock it tests; the P23 two-button-floor
+test extended over the two new chips. Focused set 270 tests OK; full suite recorded in the CHANGELOG.

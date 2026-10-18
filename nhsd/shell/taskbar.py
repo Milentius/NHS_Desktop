@@ -7,10 +7,17 @@ door to the session menu (restart / power, §11 P8) — the doc's "smallest thin
 P13 adds the second non-window button: the notification tray (`▲ n`), the visible half of §5's
 "bounded history the shell can show in a tray panel". Its keyboard door is `ctrl+b`; the click is
 the optional courtesy (§7: mouse stays optional).
+
+Post-P23 enhancement (the categorised start menu): the row grows at both ends and keeps its middle.
+`◆ start` leads at the bottom-left and `ClockChip` closes at the bottom-right —
+`[ Start ] …window buttons… [ ⏻ session · hints · clock ]` — still one row, still normal flow, no
+dock. The hint line became the strip's second `1fr` child so the clock can never be squeezed off by
+its tail; everything else keeps its P13/P23 placement and floor (see `WindowButtons`).
 """
 
 from __future__ import annotations
 
+import time
 from typing import Iterable, Optional
 
 from rich.markup import escape
@@ -85,8 +92,14 @@ class WindowButton(Static):
 class TaskbarHints(Static):
     DEFAULT_CSS = """
     TaskbarHints {
-        width: auto;
+        /* Post-P23 enhancement: the second `1fr` child (measured on 8.2.8). While this row was
+           `width: auto` its ~95-cell intrinsic tail ran past the screen edge, and any fixed chip
+           placed after it — the clock — left the strip at 80 columns. As `1fr` it absorbs its
+           share of slack and clips *inside its own box*: the window-button floor and the clock
+           hold at every width, and the hint yields its tail exactly as before, one cell earlier. */
+        width: 1fr;
         height: 1;
+        overflow-x: hidden;
     }
     """
 
@@ -211,19 +224,90 @@ class TrayButton(Static):
         self.post_message(TrayButton.Clicked())
 
 
+class StartButton(Static):
+    """Post-P23 enhancement: the taskbar's door to the categorised start menu.
+
+    The same shape as `SessionButton` and for the same reason — the button is only the
+    discoverable affordance; what it opens is chosen and keyed inside the menu (§1: the strip
+    owns clicks, the screen owns menus). It leads the row at the bottom-left, and `ctrl+p`
+    stays the keyboard's door to the same registry list (§14: confirmed decisions own the
+    keyboard — no new chord is invented here).
+    """
+
+    DEFAULT_CSS = """
+    StartButton {
+        width: auto;
+        height: 1;
+        padding: 0 1;
+    }
+    StartButton:hover {
+        background: $boost;
+    }
+    """
+
+    LABEL = "◆ " + _("start")
+
+    class Clicked(Message):
+        """Post up, never act sideways (§1): the screen owns menus, the strip owns clicks."""
+
+    def __init__(self) -> None:
+        super().__init__(self.LABEL)
+
+    def on_mouse_down(self, event) -> None:
+        self.post_message(StartButton.Clicked())
+
+
+class ClockChip(Static):
+    """Post-P23 enhancement: the clock at the bottom-right of the strip.
+
+    Moved from the top panel, not duplicated: `DesktopPanel` no longer paints a time. It keeps
+    the panel's own discipline exactly — `time.strftime` behind a `build_text`, a stored last
+    text so a tick that changed nothing writes nothing (§8), and an `updates` counter tests can
+    read instead of watching the wall clock. And it holds no timer: `WorkspaceScreen`'s one
+    existing `nhsd-clock` interval pushes `refresh_text` here, the `TrayButton.set_unread`
+    convention — this file owning a `set_interval` would break §11 P13's two-interval rule.
+    """
+
+    DEFAULT_CSS = """
+    ClockChip {
+        width: auto;
+        height: 1;
+        padding: 0 1;
+    }
+    """
+
+    def __init__(self) -> None:
+        super().__init__("")
+        self._last_text = ""
+        self.updates = 0
+
+    def build_text(self) -> str:
+        return time.strftime("%H:%M:%S")
+
+    def refresh_text(self) -> None:
+        text = self.build_text()
+        if text == self._last_text:
+            return  # diff-before-update: a tick that changed nothing emits no bytes
+        self._last_text = text
+        self.updates += 1
+        self.update(text)
+
+
 class WindowButtons(Horizontal):
     DEFAULT_CSS = """
     WindowButtons {
         width: 1fr;
-        /* §11 P23: the floor the squeeze at 100 columns taught. `#window-buttons` is the strip's
-           only `1fr` child while the tray chip, `⏻ session` and the hint line are `width: auto`,
-           so with several windows open the hint's intrinsic width took the row down to one
-           truncated button (measured: 1 cell at 80 columns, 11 at 100, five windows). A floor of
-           two full buttons (2 × BUTTON_WIDTH) is the smallest claim that keeps restore-by-click
-           reachable; slack still flows to this child, and anything past the floor clips here in
-           order of opening — the keyboard cycle (`tab`) reaches every window whatever the strip
-           can show. The hint line yields its tail first, exactly as at the 80×24 floor before
-           this change, where the config path was already clipped by the screen edge. */
+        /* §11 P23: the floor the squeeze at 100 columns taught — and the post-P23 enhancement
+           kept it, measured. `#window-buttons` was the strip's only `1fr` child while the tray
+           chip, `⏻ session` and the hint line were `width: auto`, so with several windows open
+           the hint's intrinsic width took the row down to one truncated button (measured: 1 cell
+           at 80 columns, 11 at 100, five windows). P23's floor of two full buttons (2 ×
+           BUTTON_WIDTH) still holds; the enhancement moved the yielding from the screen edge to
+           `TaskbarHints`' own `1fr` box so the new clock chip keeps its reach, and with two `1fr`
+           children the leftover divides evenly — measured 28/15 cells at the 80-column floor
+           (the floor clamps, the hint absorbs), 51/52 at 140, 81/82 at 200. Slack still flows
+           here, anything past the floor clips here in order of opening, and the keyboard cycle
+           (`tab`) reaches every window whatever the strip can show. */
         min-width: 28;
         height: 1;
         overflow-x: hidden;
@@ -247,11 +331,15 @@ class Taskbar(Horizontal):
     }
     """
 
-    def __init__(self) -> None:
+    def __init__(self, show_clock: bool = True) -> None:
         super().__init__()
         self.hints = TaskbarHints()
         self.buttons_area = WindowButtons(id="window-buttons")
         self.tray = TrayButton()
+        # Post-P23 enhancement: `shell.show_clock` moved with the clock — the same key, the same
+        # restart-only semantics, now gating the strip below instead of the panel above. The
+        # default keeps every direct `Taskbar()` construction (tests, embedders) a whole desktop.
+        self.clock = ClockChip() if show_clock else None
         self._buttons: dict[str, WindowButton] = {}
         # P7: a sync landing before `#window-buttons` truly exists — mid start-up, or after a
         # prune, where `mount()` raises on its own `is_attached` check and `is_mounted` is no
@@ -259,13 +347,17 @@ class Taskbar(Horizontal):
         self._pending_sync: tuple[tuple[WindowRecord, ...], str | None] | None = None
 
     def compose(self):
-        # The tray leads the row: `#window-buttons` is the 1fr child that absorbs slack and
-        # clips its own overflow, so a fixed chip *before* it cannot be squeezed off-screen by
-        # a long window list, and the unread count stays visible at the 80×24 floor (§7).
+        # The post-P23 row: `[ ◆ start · ▲ n · window buttons ⋯ · ⏻ session · hints · clock ]`.
+        # Start leads so the menu's door is the bottom-left corner; the fixed chips before the
+        # `1fr` strips (`#window-buttons`, then the hint line) cannot be squeezed off-screen by
+        # a long window list or a long config path (§7 floor), and the clock closes the row right.
+        yield StartButton()
         yield self.tray
         yield self.buttons_area
         yield SessionButton()
         yield self.hints
+        if self.clock is not None:
+            yield self.clock
 
     def on_mount(self) -> None:
         if self._pending_sync is not None:
@@ -289,6 +381,15 @@ class Taskbar(Horizontal):
         pushes the number on every `notifications_changed`, and `TrayButton` diffs it.
         """
         self.tray.set_unread(unread)
+
+    def refresh_clock(self) -> None:
+        """Post-P23 enhancement: the workspace's one existing clock tick lands here (§8).
+
+        No timer lives in or under this strip: `WorkspaceScreen._on_tick` calls through, the
+        chip diffs its own text, and a `show_clock=False` desktop has nothing to refresh.
+        """
+        if self.clock is not None:
+            self.clock.refresh_text()
 
     def build_text(self) -> str:
         """Kept from P0: the hint line, for tests and for a one-call snapshot of the strip."""

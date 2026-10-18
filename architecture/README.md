@@ -93,6 +93,14 @@ closed at the XDG-spec path. Multi-user stayed the documented layering (admin co
 XDG roots + `--config`); no roles, RBAC, systemd unit or apt repo were invented, and the dev
 `.venv` workflow is untouched.)*
 
+**Post-P23 enhancements (new content, not roadmap phases).** After the close, the owner directed
+the categorised start menu and the bottom-right taskbar clock (2026-10-17) — the documented
+decision §11 P23 item C set as the condition for a Start-style button. It is recorded as a dated
+appendix in `development-notes.md`, and its delivered detail lives in `CHANGELOG.md` /
+`README.md` ("Start menu & taskbar clock (post-P23)"). No numbered phase file was invented for
+it and no record `00`–`23` was rewritten; desktop tiles and the run-style command dialog the
+direction mentions stay **unimplemented and unphased**.
+
 | # | File | Objective | Prerequisites |
 |---|---|---|---|
 | P9 | `09-clipboard.md` | OSC 52 clipboard copy/paste integration | P4, P6 |

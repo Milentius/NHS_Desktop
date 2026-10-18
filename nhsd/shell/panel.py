@@ -3,13 +3,15 @@
 One row, one line, one write per change. P0 laid out hostname, clock and terminal identity; P2 adds the
 load average and free memory that §12 asks the panel to show, pushed in by the workspace from the system
 service's cached snapshot — the panel never reads `/proc` itself (§1: services own the outside world).
+
+Post-P23 enhancement: the clock left this row for the taskbar's bottom-right (`shell/taskbar.py:ClockChip`)
+— moved, not duplicated. `shell.show_clock` gates the chip there; the panel composes without it.
 """
 
 from __future__ import annotations
 
 import os
 import socket
-import time
 
 from typing import TYPE_CHECKING, Optional
 
@@ -49,13 +51,11 @@ class DesktopPanel(Static):
     def __init__(
         self,
         *,
-        show_clock: bool,
         show_hostname: bool,
         show_terminal_info: bool,
         show_metrics: bool = True,
     ) -> None:
         super().__init__("nhsd")
-        self._show_clock = show_clock
         self._show_hostname = show_hostname
         self._show_terminal_info = show_terminal_info
         self._show_metrics = show_metrics
@@ -75,8 +75,6 @@ class DesktopPanel(Static):
             parts.append(escape(self._hostname))
         if self._show_terminal_info:
             parts.append(escape(terminal_identity()))
-        if self._show_clock:
-            parts.append(time.strftime("%H:%M:%S"))
         parts.extend(self.build_metrics())
         return "  ".join(parts)
 

@@ -22,7 +22,7 @@ from textual.widgets import Input, Static
 from nhsd.app import NhsdApp
 from nhsd.settings import Config, default_config
 from nhsd.shell.panel import DesktopPanel
-from nhsd.shell.taskbar import Taskbar
+from nhsd.shell.taskbar import ClockChip, Taskbar
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
 from nhsd.widgets.dialog import PromptScreen
@@ -161,13 +161,21 @@ class SizeGateTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ClockTest(unittest.IsolatedAsyncioTestCase):
-    async def test_clock_ticks_and_updates_the_panel(self):
+    """Post-P23 enhancement: the clock moved from the top panel to the taskbar's bottom-right,
+    riding the one existing `nhsd-clock` interval. These tests retarget with it — the cadence,
+    the pause-behind-`TooSmallScreen` and the diff-before-update discipline are the same
+    assertions they always were, aimed at the strip that now paints the time."""
+
+    async def test_clock_ticks_and_updates_the_taskbar_clock(self):
         config = default_config()
         config.shell.clock_seconds = 0.01
         app = NhsdApp(config)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause(0.1)
             self.assertGreater(app.screen.ticks, 0)
+            clock = app.query_one(ClockChip)
+            self.assertGreaterEqual(clock.updates, 1, "the chip painted a time on mount")
+            self.assertRegex(clock.build_text(), r"^\d{2}:\d{2}:\d{2}$")
 
     async def test_clock_is_paused_while_covered(self):
         config = default_config()
@@ -188,15 +196,38 @@ class ClockTest(unittest.IsolatedAsyncioTestCase):
                 "the desktop clock must not keep ticking behind the too-small screen (§8)",
             )
 
-    async def test_repeated_refresh_with_unchanged_text_writes_once(self):
-        # Clock off, so the panel text really is constant: otherwise this test fails whenever the
-        # two refreshes straddle a wall-clock second boundary.
+    async def test_clock_sits_at_the_bottom_right(self):
+        app = NhsdApp(default_config())  # `show_clock` defaults on
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            taskbar = app.query_one(Taskbar)
+            clock = taskbar.query_one(ClockChip)
+            strip = taskbar.region
+            self.assertIs(taskbar.children[-1], clock, "the clock is the row's last affordance")
+            self.assertEqual(clock.region.y, strip.y)  # one row, no wrap
+            self.assertEqual(clock.region.x + clock.region.width, strip.x + strip.width - 1,
+                             "flush to the strip's right-hand padding")
+
+    async def test_show_clock_off_composes_no_chip(self):
+        # `shell.show_clock` kept its meaning when the clock moved — same key, same restart-only
+        # applies-tag, now gating the taskbar chip instead of the panel text.
         config = default_config()
         config.shell.show_clock = False
         app = NhsdApp(config)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
+            self.assertIsNone(app.query_one(Taskbar).clock)
+            self.assertFalse(list(app.query(ClockChip)))
+
+    async def test_repeated_refresh_with_unchanged_text_writes_once(self):
+        config = default_config()
+        app = NhsdApp(config)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
             panel = app.query_one(DesktopPanel)
+            # The panel's text is constant while the clock ticks: the time left this row in the
+            # post-P23 enhancement, so unchanged text — the panel's real steady state now —
+            # writes exactly once.
             panel.refresh_text()
             panel.refresh_text()
             panel.refresh_text()
@@ -206,16 +237,17 @@ class ClockTest(unittest.IsolatedAsyncioTestCase):
         app = NhsdApp()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            panel = app.query_one(DesktopPanel)
+            clock = app.query_one(ClockChip)
             # Normalise the clock to a fixed value so nothing here depends on wall-clock seconds.
-            with mock.patch("nhsd.shell.panel.time.strftime", return_value="00:00:00"):
-                panel.refresh_text()
-                start = panel.updates
-                panel.refresh_text()
-                self.assertEqual(panel.updates, start, "identical text must not write again")
-            with mock.patch("nhsd.shell.panel.time.strftime", return_value="00:00:01"):
-                panel.refresh_text()
-                self.assertEqual(panel.updates, start + 1, "changed text must write once")
+            # The mock moved with the render: this is `ClockChip.build_text`'s own strftime.
+            with mock.patch("nhsd.shell.taskbar.time.strftime", return_value="00:00:00"):
+                clock.refresh_text()
+                start = clock.updates
+                clock.refresh_text()
+                self.assertEqual(clock.updates, start, "identical text must not write again")
+            with mock.patch("nhsd.shell.taskbar.time.strftime", return_value="00:00:01"):
+                clock.refresh_text()
+                self.assertEqual(clock.updates, start + 1, "changed text must write once")
 
 
 class QuitTest(unittest.IsolatedAsyncioTestCase):
