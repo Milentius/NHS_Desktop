@@ -12,8 +12,9 @@ Three shapes, like the feature:
   `Screen._forward_event`, the live hit-test-and-meta path), `esc` and background-click
   dismissal, the answers when a launch refuses, and the menu's behaviour around resizes and
   screens pushed above it (the `NotificationHistoryScreen` convention: it waits underneath).
-* **`TaskbarLayoutTest`** — the row the enhancement reshaped: Start at the bottom-left, clock
-  at the bottom-right, and both holding at the §7 80×24 floor with windows open.
+* **`TaskbarLayoutTest`** — the row as the layout refactor rebalanced it: Start at the
+  bottom-left, the tray and the clock closing the bottom-right (the hint line rides the top
+  bar's right section now), and every chip holding at the §7 80×24 floor with windows open.
 
 Wall-clock text is never asserted, only fixed by mocking `strftime` (`test_wm.py`'s house
 rule); windows for the layout tests are `PlaceholderBody` bodies, like every taskbar test
@@ -187,6 +188,8 @@ class StartMenuDesktopTest(StartMenuDesktopBase):
         await self.pilot.press("escape")
         await self._settle_closed()
         self.assertIsInstance(self.app.screen, WorkspaceScreen)
+        self.assertEqual(list(self.workspace.window_manager.records), [],
+                         "escape dismissed the menu without launching anything")
 
     async def test_an_open_menu_is_not_stacked(self):
         await self._open()
@@ -245,6 +248,38 @@ class StartMenuDesktopTest(StartMenuDesktopBase):
         records = [r for r in self.workspace.window_manager.records if r.app_id == "files"]
         self.assertEqual(len(records), 1,
                          "one row click answered exactly one launch — no double answer")
+
+    async def test_clicks_on_the_menu_chrome_are_inert_background_dismisses(self):
+        """The other half of the coordinate guard, pinned: the box's own chrome answers nothing.
+
+        A click on the title, the border, or a disabled category header lands *inside* the
+        box, so the guard must be inert for all three — no dismiss, no launch, the menu
+        stays up. (Before the coordinate-space fix these chrome clicks closed the menu with
+        `None`, their widget-relative coordinates misread as outside the screen-space region;
+        the row-answer half is pinned by `test_a_row_click_launches_the_same_as_enter`.)
+        The contrast case closes the shape: a click on the dimmed background still dismisses
+        with `None` and opens nothing."""
+        menu = await self._open()
+        box = menu.query_one("#start-box")
+        listing = menu.query_one(OptionList)
+        # Title line: one row below the box's top border (border row, then content).
+        await self.pilot.click(box, offset=(4, 1))
+        # The border rule itself.
+        await self.pilot.click(box, offset=(10, 0))
+        # Row 0 of the list is the first disabled category header, never an entry.
+        self.assertTrue(list(listing.options)[0].disabled, "row 0 is a header")
+        await self.pilot.click(listing, offset=(2, 0))
+        await self.pilot.pause()
+        self.assertIsInstance(self.app.screen, StartMenuScreen,
+                             "chrome clicks left the menu standing")
+        self.assertEqual(list(self.workspace.window_manager.records), [],
+                         "a chrome click answered neither a launch nor a dismissal")
+        # The contrast: the dimmed background, clear of the box, dismisses with None.
+        await self.pilot.click(offset=(80, 2))
+        await self._settle_closed()
+        self.assertIsInstance(self.app.screen, WorkspaceScreen)
+        self.assertEqual(list(self.workspace.window_manager.records), [],
+                         "the background dismissal opened nothing")
 
     async def test_a_second_opening_refocuses_the_singleton_window(self):
         await self._select("files")
@@ -382,13 +417,21 @@ class TaskbarLayoutTest(StartMenuDesktopBase):
         self.assertLessEqual(start.region.x, strip.x + 1, "the Start chip is the row's left edge")
         self.assertEqual(clock.region.x + clock.region.width, strip.x + strip.width - 1,
                          "flush to the strip's right-hand padding")
-        self.assertLess(start.region.x, taskbar.query_one(WindowButtons).region.x)
+        area = taskbar.query_one(WindowButtons)
+        self.assertLess(start.region.x, area.region.x)
         self.assertLess(taskbar.query_one(SessionButton).region.x, clock.region.x)
+        # The layout refactor's right cluster: everything fixed sits behind the single `1fr`
+        # child, and the tray answers "notifications beside the clock".
+        tray = taskbar.query_one(TrayButton)
+        self.assertGreaterEqual(tray.region.x, area.region.x + area.region.width,
+                                "the tray is on the row's right side, behind the buttons")
+        self.assertLess(tray.region.x, clock.region.x, "notifications beside the clock")
 
     async def test_the_row_holds_at_the_80_column_floor(self):
-        # the question P23 answered for the tray, re-asked for both new chips: five windows
-        # open at the §7 floor, the two-button floor and every fixed chip still hold — the hint
-        # line now yields inside its own `1fr` box instead of at the screen edge.
+        # the question P23 answered for the tray, re-asked after the layout refactor: five
+        # windows open at the §7 floor, the two-button floor and every right-hand chip still
+        # hold — the hint line left the row for the panel, so nothing on this row can squeeze
+        # the clock off again (measured: the buttons area keeps 43 cells at 80 columns).
         await self._open_windows(5)
         for width in (80, 100, 140):
             with self.subTest(width=width):

@@ -19,7 +19,7 @@ from textual.screen import ModalScreen
 
 from nhsd.app import NhsdApp
 from nhsd.settings import default_config
-from nhsd.shell.panel import DesktopPanel
+from nhsd.shell.panel import DesktopPanel, PanelHints
 from nhsd.shell.taskbar import Taskbar, WindowButton
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
@@ -920,12 +920,13 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
         **1 cell wide at 80 columns and 11 at 100** — not even the first button (14) could
         be shown whole, because `#window-buttons` was the only shrinkable child while the
         tray chip, `⏻ session` and the hint line were all `width: auto`. The fix is a
-        min-width floor of two full buttons; the hint then yields its tail (which the screen
-        edge already clipped at the floor), and extra buttons clip inside the region in
+        min-width floor of two full buttons; the hint then yielded its tail (which the screen
+        edge already clipped at the floor) until the 2026-10-18 refactor moved the line up to
+        the panel — the floor holds either way, and extra buttons clip inside the region in
         opening order. Regions are the layout state — this asserts geometry, not pixels.
         """
         from nhsd.shell.taskbar import (
-            BUTTON_WIDTH, ClockChip, SessionButton, StartButton, TaskbarHints,
+            BUTTON_WIDTH, ClockChip, SessionButton, StartButton,
             TrayButton, WindowButtons,
         )
 
@@ -964,7 +965,9 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
                         self.assertLessEqual(chip.region.x + chip.region.width, strip_right,
                                              "the start, tray, session and clock chips keep their reach")
                     # The hint text itself is unchanged by the layout fix (P20's contract).
-                    self.assertIn("ctrl+p", taskbar.query_one(TaskbarHints).build_text())
+                    # It rides the panel's right section since the 2026-10-18 refactor — the
+                    # same sentence, one storey up.
+                    self.assertIn("ctrl+p", app.query_one(PanelHints).build_text())
 
     async def test_one_button_per_window(self):
         app = make_app()
@@ -1039,12 +1042,19 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r.id for r in manager.z_order], before)
             self.assertEqual(app.query_one(Taskbar).window_count(), 2)
 
-    def test_taskbar_keeps_its_p0_hint_surface(self):
-        taskbar = Taskbar()
-        taskbar.set_context(source=None, debug=False)
-        self.assertIn("defaults only", taskbar.build_text())
-        taskbar.set_context(source="/tmp/x.json", debug=True)
-        text = taskbar.build_text()
+    def test_panel_keeps_the_p0_hint_surface(self):
+        """The surface moved storeys, not shape: `set_context` in, `build_text` out.
+
+        P0's contract was that the hint line names the config source and the debug flag —
+        the 2026-10-18 layout refactor moved the line from the taskbar to the panel's right
+        section but kept both methods, so this unmounted check reads the same way it always
+        did, one widget up.
+        """
+        panel = DesktopPanel(show_hostname=True, show_terminal_info=True)
+        panel.set_context(source=None, debug=False)
+        self.assertIn("defaults only", panel.hints.build_text())
+        panel.set_context(source="/tmp/x.json", debug=True)
+        text = panel.hints.build_text()
         self.assertIn("/tmp/x.json", text)
         self.assertIn("debug", text)
 

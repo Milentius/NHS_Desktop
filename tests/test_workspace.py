@@ -21,7 +21,7 @@ from textual.widgets import Input, Static
 
 from nhsd.app import NhsdApp
 from nhsd.settings import Config, default_config
-from nhsd.shell.panel import DesktopPanel
+from nhsd.shell.panel import DesktopPanel, PanelHints
 from nhsd.shell.taskbar import ClockChip, Taskbar
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
@@ -289,23 +289,25 @@ class WarningTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             app.notify.assert_not_called()
 
-    async def test_taskbar_names_the_config_source(self):
+    async def test_panel_names_the_config_source(self):
+        # Layout refactor: the hint line — and this sentence about it — moved to the panel's
+        # right section (`shell/panel.py:PanelHints`); the strip below now ends in tray and clock.
         app = NhsdApp(config_source="/tmp/somewhere/config.json")
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            self.assertIn("/tmp/somewhere/config.json", app.query_one(Taskbar).build_text())
+            self.assertIn("/tmp/somewhere/config.json", app.query_one(PanelHints).build_text())
 
-    async def test_taskbar_shows_defaults_when_no_file_was_read(self):
+    async def test_panel_shows_defaults_when_no_file_was_read(self):
         app = NhsdApp()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            self.assertIn("defaults only", app.query_one(Taskbar).build_text())
+            self.assertIn("defaults only", app.query_one(PanelHints).build_text())
 
     async def test_debug_flag_is_visible_in_the_shell(self):
         app = NhsdApp(debug=True)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            self.assertIn("debug", app.query_one(Taskbar).build_text())
+            self.assertIn("debug", app.query_one(PanelHints).build_text())
 
 
 class SignalHandlerTest(unittest.IsolatedAsyncioTestCase):

@@ -938,40 +938,48 @@ class ConfirmedDecisionTest(unittest.TestCase):
         self.assertNotIn("minimise", body, "taskbar clicks must not minimise (§14)")
 
     def test_taskbar_carries_the_documented_affordance_set(self):
-        """The taskbar's compose set, pinned — §11 P23 item C through the post-P23 enhancement.
+        """The taskbar's compose set, pinned — §11 P23 item C, amended by the post-P23
+        enhancement and by the layout refactor (owner, 2026-10-18).
 
         P23 pinned the *absence* of a launcher chip and named the condition: "a Start-style
         button requires a documented decision, never drift". The enhancement record in
-        `architecture/development-notes.md` (2026-10-17) is that decision, made deliberately:
-        `◆ start` now leads the row at the bottom-left and the clock chip closes it at the
-        bottom-right. The pin itself survives unchanged in purpose — the strip's affordances
-        are exactly `[StartButton, TrayButton, WindowButtons, SessionButton, TaskbarHints,
-        ClockChip]` — so the next affordance still has to arrive through a record, not drift.
-        `ctrl+p` remains the keyboard's launcher; the menu is the mouse door onto the same
-        registry (README, Start menu & taskbar clock).
+        `architecture/development-notes.md` (2026-10-17) is that decision: `◆ start` leads the
+        row at the bottom-left. The refactor then moved the hint line up to the top bar and
+        paired the tray with the clock at the bottom-right: the strip's affordances are exactly
+        `[StartButton, WindowButtons, SessionButton, TrayButton, ClockChip]`, and the panel's
+        are `[info, gap, hints]` — identity left, the hint line flush right. Both pins exist so
+        the next affordance still has to arrive through a record, not drift. `ctrl+p` remains
+        the keyboard's launcher; the menu is the mouse door onto the same registry (README,
+        Start menu & taskbar clock).
         """
         import asyncio as _asyncio
 
         from nhsd.app import NhsdApp
+        from nhsd.shell.panel import DesktopPanel, PanelHints
         from nhsd.shell.taskbar import (
-            ClockChip, SessionButton, StartButton, Taskbar, TaskbarHints, TrayButton,
-            WindowButtons,
+            ClockChip, SessionButton, StartButton, Taskbar, TrayButton, WindowButtons,
         )
 
-        async def compose_set():
+        async def compose_sets():
             app = NhsdApp()
             async with app.run_test(size=(80, 24)) as pilot:
                 await pilot.pause()
                 taskbar = app.screen.query_one(Taskbar)
-                return [type(child) for child in taskbar.children]
+                panel = app.screen.query_one(DesktopPanel)
+                return ([type(child) for child in taskbar.children],
+                        [child for child in panel.children])
 
-        children = _asyncio.run(compose_set())
+        children, panel_children = _asyncio.run(compose_sets())
         self.assertEqual(
             children,
-            [StartButton, TrayButton, WindowButtons, SessionButton, TaskbarHints, ClockChip],
+            [StartButton, WindowButtons, SessionButton, TrayButton, ClockChip],
             "the taskbar's affordances are the documented set (§14; §11 P23 item C as amended "
-            "by the post-P23 enhancement record in architecture/development-notes.md)",
+            "by the post-P23 enhancement record and the 2026-10-18 layout refactor record in "
+            "architecture/development-notes.md)",
         )
+        info, gap, hints = panel_children
+        self.assertEqual([info.id, type(hints).__name__], ["panel-info", "PanelHints"],
+                         "the top bar is identity, gap, hints — left to right (§2)")
 
 
 class ShellShapeTest(unittest.TestCase):

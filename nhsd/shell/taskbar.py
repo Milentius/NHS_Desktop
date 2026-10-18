@@ -8,11 +8,14 @@ P13 adds the second non-window button: the notification tray (`▲ n`), the visi
 "bounded history the shell can show in a tray panel". Its keyboard door is `ctrl+b`; the click is
 the optional courtesy (§7: mouse stays optional).
 
-Post-P23 enhancement (the categorised start menu): the row grows at both ends and keeps its middle.
-`◆ start` leads at the bottom-left and `ClockChip` closes at the bottom-right —
-`[ Start ] …window buttons… [ ⏻ session · hints · clock ]` — still one row, still normal flow, no
-dock. The hint line became the strip's second `1fr` child so the clock can never be squeezed off by
-its tail; everything else keeps its P13/P23 placement and floor (see `WindowButtons`).
+The post-P23 enhancement opened the categorised start menu from this row: `◆ start` leads at the
+bottom-left and `ClockChip` closes at the bottom-right. The layout refactor (owner's request,
+2026-10-18) then moved the hint line up to the top bar's right section (`shell/panel.py:PanelHints`)
+and rebalanced the row to `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`: Start stays
+bottom-left, and the clock and the tray — notifications beside the clock — share the right end.
+`#window-buttons` is once again the row's only `1fr` child; everything fixed sits behind it, and
+the right-hand chips together claim about 26 cells, so the window list — never a chip — takes the
+squeeze at the §7 floor (see `WindowButtons`).
 """
 
 from __future__ import annotations
@@ -29,11 +32,9 @@ from nhsd.util.i18n import _
 from nhsd.util.text import fit
 from nhsd.wm.record import WindowRecord, WindowState
 
-# P3 turned the palette into the launcher (§11), so this names `ctrl+p` rather than the three app keys:
-# one hint that reaches every app, and the direct keys stay documented in the `?` overlay. At the 80x24
-# floor the row also carries the config path, so the hint line has to stay short (§7).
-HINTS = _("[b]q[/] quit · [b]?[/] help · [b]ctrl+p[/] apps · [b]ctrl+r[/] run")
 BUTTON_WIDTH = 14
+# The key-hint line lived here from P0 until the layout refactor moved it to the top bar as
+# `shell/panel.py:PanelHints`; the strip's right end now belongs to the tray and the clock.
 
 
 class WindowButton(Static):
@@ -87,62 +88,6 @@ class WindowButton(Static):
         if label != self.label:  # §8: unchanged text emits no bytes over the wire
             self.label = label
             self.update(label)
-
-
-class TaskbarHints(Static):
-    DEFAULT_CSS = """
-    TaskbarHints {
-        /* Post-P23 enhancement: the second `1fr` child (measured on 8.2.8). While this row was
-           `width: auto` its ~95-cell intrinsic tail ran past the screen edge, and any fixed chip
-           placed after it — the clock — left the strip at 80 columns. As `1fr` it absorbs its
-           share of slack and clips *inside its own box*: the window-button floor and the clock
-           hold at every width, and the hint yields its tail exactly as before, one cell earlier. */
-        width: 1fr;
-        height: 1;
-        overflow-x: hidden;
-    }
-    """
-
-    def __init__(self) -> None:
-        super().__init__(HINTS)
-        self._source = ""
-        self._debug = False
-        # P7: which workspace is on screen. None until the shell says so — a single-workspace
-        # desktop (the WM default, and every pre-P7 test) shows no indicator at all.
-        self._workspace: Optional[tuple[int, int]] = None
-
-    def set_context(self, *, source: str | None, debug: bool) -> None:
-        """Show which config file is in force — the first thing to check when settings look ignored."""
-        # The path in `source` is machine data (§9) and is escaped for display below; only the
-        # fallback *word* is a fixed UI label.
-        self._source = str(source) if source else _("defaults only")
-        self._debug = debug
-        self.refresh_text()
-
-    def set_workspace(self, index: int, count: int) -> None:
-        """Name the workspace the buttons belong to (§4: taskbar state follows the active one).
-
-        §11 P20 tried adding a `· tiled` marker here and took it out again, measured: `#window-buttons`
-        is the row's only `1fr` child, so every word appended to the auto-sized hint line is a cell
-        taken from the window buttons — at 100 columns the strip already shows one truncated button,
-        and the marker erased it. The arrangement is therefore said by the keys (`?`), by the
-        notification when tiling is refused, and by the session file, not by this row; the squeeze the
-        marker exposed was recorded for §11 P23's taskbar pass — P23 gave the button strip its
-        two-button floor (`WindowButtons` CSS), which is what lets the hint keep yielding its tail.
-        """
-        self._workspace = (index, count) if count > 1 else None
-        self.refresh_text()
-
-    def build_text(self) -> str:
-        marker = f" [yellow]{_('debug')}[/]" if self._debug else ""
-        head = ""
-        if self._workspace is not None:
-            index, count = self._workspace
-            head = _("[b]ws {current}/{total}[/b] · ").format(current=index + 1, total=count)
-        return f"{head}{HINTS} · " + _("cfg:") + f"[dim]{escape(self._source)}[/dim]{marker}"
-
-    def refresh_text(self) -> None:
-        self.update(self.build_text())
 
 
 class SessionButton(Static):
@@ -297,17 +242,15 @@ class WindowButtons(Horizontal):
     DEFAULT_CSS = """
     WindowButtons {
         width: 1fr;
-        /* §11 P23: the floor the squeeze at 100 columns taught — and the post-P23 enhancement
-           kept it, measured. `#window-buttons` was the strip's only `1fr` child while the tray
-           chip, `⏻ session` and the hint line were `width: auto`, so with several windows open
-           the hint's intrinsic width took the row down to one truncated button (measured: 1 cell
-           at 80 columns, 11 at 100, five windows). P23's floor of two full buttons (2 ×
-           BUTTON_WIDTH) still holds; the enhancement moved the yielding from the screen edge to
-           `TaskbarHints`' own `1fr` box so the new clock chip keeps its reach, and with two `1fr`
-           children the leftover divides evenly — measured 28/15 cells at the 80-column floor
-           (the floor clamps, the hint absorbs), 51/52 at 140, 81/82 at 200. Slack still flows
-           here, anything past the floor clips here in order of opening, and the keyboard cycle
-           (`tab`) reaches every window whatever the strip can show. */
+        /* §11 P23: the floor the squeeze at 100 columns taught, and the layout refactor kept it.
+           The hint line — the row's long, intrinsically ~95-cell child — moved to the top bar, so
+           every fixed thing left here is `◆ start` (9) plus the right-hand chips `⏻ session` (11),
+           `▲ n` (5) and the clock (10), plus 4 cells of padding: ~39 at 80×24 — the two-button
+           floor fits with room to spare (measured with five windows: this area is 43 cells at the
+           80-column floor, 63 at 100, 103 at 140, 163 at 200). P23's lesson stands: the window list, never a chip,
+           takes the squeeze — slack still flows here, anything past the floor clips here in order
+           of opening, and the keyboard cycle (`tab`) reaches every window whatever the strip can
+           show. */
         min-width: 28;
         height: 1;
         overflow-x: hidden;
@@ -319,7 +262,7 @@ class WindowButtons(Horizontal):
 
 
 class Taskbar(Horizontal):
-    """Container so window buttons and hints share one row without overlaying anything."""
+    """Container so window buttons and chips share one row without overlaying anything."""
 
     DEFAULT_CSS = """
     Taskbar {
@@ -333,7 +276,6 @@ class Taskbar(Horizontal):
 
     def __init__(self, show_clock: bool = True) -> None:
         super().__init__()
-        self.hints = TaskbarHints()
         self.buttons_area = WindowButtons(id="window-buttons")
         self.tray = TrayButton()
         # Post-P23 enhancement: `shell.show_clock` moved with the clock — the same key, the same
@@ -347,15 +289,17 @@ class Taskbar(Horizontal):
         self._pending_sync: tuple[tuple[WindowRecord, ...], str | None] | None = None
 
     def compose(self):
-        # The post-P23 row: `[ ◆ start · ▲ n · window buttons ⋯ · ⏻ session · hints · clock ]`.
-        # Start leads so the menu's door is the bottom-left corner; the fixed chips before the
-        # `1fr` strips (`#window-buttons`, then the hint line) cannot be squeezed off-screen by
-        # a long window list or a long config path (§7 floor), and the clock closes the row right.
+        # The refactored row: `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`.
+        # Start leads so the menu's door stays the bottom-left corner. The hint line left for
+        # the top bar; everything fixed now sits behind the row's single `1fr` child
+        # (`#window-buttons`), and session, tray and clock claim ~26 cells between them —
+        # reachable at the §7 floor, with the window list taking the squeeze instead (§11 P23's
+        # doctrine, see `WindowButtons`). The tray answers "notifications beside the clock":
+        # `▲ n` sits immediately left of it, and the clock closes the row right.
         yield StartButton()
-        yield self.tray
         yield self.buttons_area
         yield SessionButton()
-        yield self.hints
+        yield self.tray
         if self.clock is not None:
             yield self.clock
 
@@ -365,14 +309,7 @@ class Taskbar(Horizontal):
             self._pending_sync = None
             self.sync_windows(records, active_id)
 
-    # -- P0-compatible surface -----------------------------------------------------
-
-    def set_context(self, *, source: Optional[str], debug: bool) -> None:
-        self.hints.set_context(source=source, debug=debug)
-
-    def set_workspace(self, index: int, count: int) -> None:
-        """P7: which workspace the buttons below belong to (§4: taskbar follows the active one)."""
-        self.hints.set_workspace(index, count)
+    # -- the strip's own surface ------------------------------------------------------
 
     def set_unread(self, unread: int) -> None:
         """P13: the shell's one-way hand of the notify service's unread count (§8: event-driven).
@@ -390,13 +327,6 @@ class Taskbar(Horizontal):
         """
         if self.clock is not None:
             self.clock.refresh_text()
-
-    def build_text(self) -> str:
-        """Kept from P0: the hint line, for tests and for a one-call snapshot of the strip."""
-        return self.hints.build_text()
-
-    def refresh_text(self) -> None:
-        self.hints.refresh_text()
 
     # -- P1 window list ------------------------------------------------------------
 

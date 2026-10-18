@@ -377,7 +377,10 @@ class WorkspaceScreen(Screen):
         self.notify_service.notifications_changed.subscribe(self, self._bridge_notification)
         self._apply_theme()
         self._refresh_strips()
-        self.query_one(Taskbar).set_context(source=self._config_source or None, debug=self._debug)
+        # Layout refactor: the hint line is the panel's right section now — the config source and
+        # debug flag are top-bar business, not strip business (§2).
+        self.query_one(DesktopPanel).set_context(
+            source=self._config_source or None, debug=self._debug)
         self._start_clock()
         self._start_sweep()
         self._sync_taskbar()
@@ -470,7 +473,8 @@ class WorkspaceScreen(Screen):
         # (the WM is the authority); only the strip is workspace-filtered.
         visible = tuple(r for r in self._manager.records if r.workspace == current)
         taskbar.sync_windows(visible, getattr(self._manager.active, "id", None))
-        taskbar.set_workspace(current, self._manager.workspace_count)
+        # Layout refactor: the `ws n/m` marker rides the panel's hint line now (§2).
+        self.query_one(DesktopPanel).set_workspace(current, self._manager.workspace_count)
         self._sync_tray(taskbar)
 
     def _sync_tray(self, taskbar: "Optional[Taskbar]" = None) -> None:

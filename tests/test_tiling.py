@@ -38,6 +38,7 @@ from nhsd.app import NhsdApp
 from nhsd.services.session import SCHEMA_VERSION, SessionService
 from nhsd.settings import LAYOUT_MODES as SETTINGS_LAYOUTS
 from nhsd.settings import default_config, validate
+from nhsd.shell.panel import PanelHints
 from nhsd.shell.taskbar import Taskbar
 from nhsd.widgets.keyhelp import KEY_HELP, KeyHelpScreen
 from nhsd.wm import geometry
@@ -725,25 +726,30 @@ class TiledWorkspaceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(manager.effective_columns(), 4, "and it comes back when it fits again")
 
     async def test_tiling_leaves_the_taskbar_text_exactly_as_p7_wrote_it(self):
-        """Measured and rejected: the strip is not where the arrangement belongs.
+        """Measured and rejected: the hint line is not where the arrangement belongs.
 
-        A `· tiled` marker was built here first, then taken out. `#window-buttons` is the row's only
-        `1fr` child, so every word appended to the auto-sized hint line is a cell taken from the
-        window buttons — at 100 columns the strip already shows one truncated button, and the marker
-        erased the buttons entirely (caught by the real-pty run, which could no longer click one).
-        The mode is said by the keys (`?`), by the refusal notification, and by the session file; the
-        squeeze the experiment measured is recorded for §11 P23's taskbar pass.
+        A `· tiled` marker was built on the hint line first — back when it led the taskbar,
+        before the layout refactor moved it to the panel's right section — and taken out again.
+        In the strip days the squeeze was the argument: `#window-buttons` was the row's only
+        `1fr` child, so every word appended to the auto-sized hint line was a cell taken from
+        the window buttons — at 100 columns the strip already showed one truncated button, and
+        the marker erased the buttons entirely (caught by the real-pty run, which could no
+        longer click one). The mode is said by the keys (`?`), by the refusal notification, and
+        by the session file; the squeeze the experiment measured is recorded for §11 P23's
+        taskbar pass, and the invariant it left behind — this line never changes on a layout
+        switch — is what the assertion now holds the panel to.
         """
         app = make_app()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             manager = app.screen.window_manager
             await open_window(app, pilot, "a")
-            text = app.query_one(Taskbar).build_text()
+            text = app.query_one(PanelHints).build_text()
             self.assertIn("ws 1/2", text)
             manager.set_layout(TILED)
             await pilot.pause()
-            self.assertEqual(app.query_one(Taskbar).build_text(), text, "no word added, no cell taken")
+            self.assertEqual(app.query_one(PanelHints).build_text(), text,
+                             "no word added, no cell taken")
             self.assertEqual(app.query_one(Taskbar).window_count(), 1)
 
     async def test_tiling_costs_one_publish_per_change_and_never_a_mount(self):
@@ -1280,7 +1286,7 @@ class TiledSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.count, 2)
         by_id = {record.app_id: record for record in manager.records}
         self.assertEqual(by_id["files"].geometry, (2, 1, 40, 10))
-        self.assertNotIn("tiled", app.query_one(Taskbar).build_text())
+        self.assertNotIn("tiled", app.query_one(PanelHints).build_text())
         self.assertEqual(
             [note.body for note in app.screen.notify_service.history if "layout" in note.body.lower()],
             [],

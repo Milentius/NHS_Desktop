@@ -31,7 +31,8 @@ from unittest import mock
 from nhsd.app import NhsdApp
 from nhsd.services.session import MAX_SESSION_BYTES, SCHEMA_VERSION, SessionService
 from nhsd.settings import default_config
-from nhsd.shell.taskbar import Taskbar, WindowButton
+from nhsd.shell.panel import PanelHints
+from nhsd.shell.taskbar import WindowButton
 from nhsd.shell.workspace import WorkspaceScreen
 from nhsd.util import paths
 from nhsd.widgets.dialog import ConfirmScreen
@@ -350,10 +351,11 @@ class SessionDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_app["files"].workspace, 0)
         self.assertEqual(by_app["system"].workspace, 1)
         self.assertIs(manager.active, by_app["system"])
-        # The taskbar reflects what is on screen and nothing else (§4, §11 P7).
+        # The taskbar reflects what is on screen and nothing else (§4, §11 P7); the `ws n/m`
+        # marker itself rides the panel's hint line since the layout refactor (§2).
         buttons = list(app2.screen.query(WindowButton))
         self.assertEqual([b.record_id for b in buttons], [by_app["system"].id])
-        self.assertIn("ws 2/2", app2.screen.query_one(Taskbar).build_text())
+        self.assertIn("ws 2/2", app2.screen.query_one(PanelHints).build_text())
 
     async def test_workspace_chords_survive_a_focused_table(self):
         """§4: the workspace keys are the desktop's, whatever has focus. Measured on the
