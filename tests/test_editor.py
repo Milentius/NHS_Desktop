@@ -491,6 +491,27 @@ class EditorDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(target.read_text(encoding="utf-8"), "contents")
         self.assertEqual(view.path, target)
 
+    async def test_f2_toggles_word_wrap_without_dirtying(self) -> None:
+        """Post-P23: F2 is the word-wrap door. `f2` is bound at neither layer (the text area takes
+        f5/f6/f7, checked against 8.2.8) so it bubbles from the focused `TextArea` to the view,
+        and `soft_wrap` — Textual's own reactive — is the whole mechanism; the status carries the
+        `· wrap` marker only while it is on, and a wrap flip must never read as an edit (§6)."""
+        view = await self._open_editor()
+        area = view.area
+        self.assertFalse(area.soft_wrap, "the editor opens hard-wrapped (§11 P6's shape)")
+        await self.pilot.press("f2")
+        await self.pilot.pause()
+        self.assertTrue(area.soft_wrap, "f2 turns word wrap on")
+        self.assertIn("· wrap", view.status_text(), "the status says which state is live")
+        await self.pilot.press("f2")
+        await self.pilot.pause()
+        self.assertFalse(area.soft_wrap, "f2 again turns it back off")
+        self.assertNotIn("· wrap", view.status_text())
+        self.assertFalse(view.dirty, "a wrap toggle is not an edit — the buffer stays clean")
+        self.assertEqual([note for note in self.workspace.notify_service.history
+                          if "wrap" in note.body], [],
+                         "a wrap flip never needs the notify channel (§5)")
+
     async def test_the_text_area_keeps_the_keyboard(self) -> None:
         view = await self._open_editor()
         await self.pilot.press(*"typecheck")

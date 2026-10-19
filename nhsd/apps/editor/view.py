@@ -22,7 +22,10 @@ Keys (also on the hint line): `ctrl+o` open, `ctrl+s` save, `ctrl+j` save as
 (`ctrl+shift+s` also answers on kitty-protocol terminals; classic control bytes cannot express
 Ctrl+Shift+letter — §0 P6 addendum). `ctrl+s` is the
 editor's while the editor has focus and still the desktop's System-app key everywhere else (§14's
-confirmed bindings are untouched; the palette opens System either way).
+confirmed bindings are untouched; the palette opens System either way). `f2` toggles **word wrap** —
+`TextArea`'s own `soft_wrap` reactive, unbound at both layers (checked against 8.2.8's
+`TextArea.BINDINGS`, which take f5/f6/f7 but not f2), so it bubbles from the text area like the
+search chords do; the status line carries the `wrap` marker while it is on.
 
 §11 P18 adds single-buffer search on the same rules. Go to line (`ctrl+home`), find / find-next
 (`ctrl+/`, `ctrl+^`), find-previous (`ctrl+]`) and replace (`ctrl+end`) — every one a classic
@@ -152,7 +155,7 @@ HINT = (
     "[dim]"
     + _(
         "ctrl+o open · ctrl+s save · ctrl+j save as · ctrl+c copy · ctrl+x cut · "
-        "ctrl+/ find · ctrl+] prev · ctrl+6 next · ctrl+end replace · ctrl+home goto"
+        "ctrl+/ find · ctrl+] prev · ctrl+6 next · ctrl+end replace · ctrl+home goto · f2 wrap"
     )
     + "[/dim]"
 )
@@ -225,6 +228,10 @@ class EditorView(Vertical):
         Binding("ctrl+circumflex_accent", "find_previous", _("Find previous")),
         Binding("ctrl+end", "replace_prompt", _("Replace")),
         Binding("ctrl+home", "goto_prompt", _("Go to line")),
+        # Word wrap. `f2` is free at both layers: `TextArea` binds f5/f6/f7 but not f2 (checked
+        # against 8.2.8's `TextArea.BINDINGS`), and no desktop chord owns it — so it bubbles from
+        # the focused text area up to this view exactly like the search chords.
+        Binding("f2", "toggle_wrap", _("Word wrap")),
         # Escape parks the one-off status note (busy/errors); keys stay with the TextArea otherwise.
         Binding("escape", "clear_note", _("Clear")),
     ]
@@ -356,9 +363,12 @@ class EditorView(Vertical):
         lines = area.document.line_count if area is not None else 1
         mark = DIRTY_MARK if self.dirty else (CLEAN_MARK if self.path is not None or self.opens else "")
         note = f" [yellow]{escape(self._note)}[/yellow]" if self._note else ""
+        # The wrap marker is the state the user just toggled — visible without a second glance
+        # when the hint line has clipped (narrow windows), and absent when it is off.
+        wrap = _(" · wrap") if area is not None and area.soft_wrap else ""
         # Path first — it is the fact a user checks before trusting a save (§9: names, not vibes).
         # The Static clips at the window edge, so the order is the priority (§0 P4 lesson).
-        return f"[b]{escape(self.buffer_name())}[/b]  {mark}  [dim]{lines} lines[/dim]{note}"
+        return f"[b]{escape(self.buffer_name())}[/b]  {mark}  [dim]{lines} lines{wrap}[/dim]{note}"
 
     def status_text(self) -> str:
         """The current status line as markup — public because the dirty indication is a contract."""
@@ -1094,6 +1104,21 @@ class EditorView(Vertical):
         if self._note is not None:
             self._note = None
             self._paint_status()
+
+    def action_toggle_wrap(self) -> None:
+        """F2 — word wrap on/off, the whole mechanism being `TextArea`'s own `soft_wrap` reactive.
+
+        Flipping it re-wraps the document through Textual's own path — and the adapter's height
+        cache invalidates with it (`WrappedDocument.wrap`/`wrap_range` clear the cache, see
+        `text_area.py`), so the 5 MB gate file wraps without a per-frame rescan. Nothing here
+        touches rendering: the widget repaints itself on the reactive change (§0: use the
+        framework's feature, do not reimplement it)."""
+        area = self.area
+        if area is None:
+            return
+        area.soft_wrap = not area.soft_wrap
+        self._note = _("wrap on") if area.soft_wrap else _("wrap off")
+        self._paint_status()
 
     def _fail(self, message: str, *, title: str) -> None:
         self._note = message

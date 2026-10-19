@@ -148,11 +148,32 @@ class RegistryShapeTest(unittest.TestCase):
         self.assertIsNone(registry.spec("no-such-app"))
 
     def test_specs_do_not_restate_the_geometry_defaults(self):
-        """§14 confirmed 48x12 / 32x8 in `wm/geometry.py`; a spec overrides only when it must."""
+        """§14 confirmed 48x12 / 32x8 in `wm/geometry.py`; a spec overrides only when it must.
+
+        The pin in full: no spec may *restate* the confirmed defaults (those numbers belong to
+        the WM), and the only legitimate override is a window whose own parts cannot work inside
+        the default frame. `ide` is the one app in that class: at 48 columns the 26-cell tree
+        leaves the editor pane about a dozen usable text cells, and the bar's four chips crowd
+        the title off the row — so the parts declare `(66, 18)`, the size at which all three are
+        usable on the §7 80-column desktop (measured, in `tests/test_ide.py`'s floor case), with
+        the WM's clamp still having the last word on smaller terminals. The override is named
+        here, in the test: one an audit forgot is how §14's single source drifts. Every other
+        spec keeps the WM's decision."""
+        from nhsd.wm.geometry import DEFAULT_SIZE, MINIMUM_SIZE
+
+        audited_overrides = {"ide": (66, 18)}
         for app_spec in registry.APPS:
             with self.subTest(app=app_spec.id):
-                self.assertIsNone(app_spec.default_size)
-                self.assertIsNone(app_spec.min_size)
+                self.assertNotEqual(
+                    app_spec.default_size, DEFAULT_SIZE,
+                    "the §14 default belongs to wm/geometry.py, not to a spec line",
+                )
+                self.assertNotEqual(app_spec.min_size, MINIMUM_SIZE)
+                if app_spec.id in audited_overrides:
+                    self.assertEqual(app_spec.default_size, audited_overrides[app_spec.id])
+                else:
+                    self.assertIsNone(app_spec.default_size)
+                    self.assertIsNone(app_spec.min_size)
 
     def test_app_keys_only_name_registered_apps(self):
         """The direction §3 allows: keys may name fewer apps than exist, never more.

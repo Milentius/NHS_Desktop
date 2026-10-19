@@ -1,6 +1,6 @@
 # nhsd
 
-A terminal-native desktop environment for a small ARM SBC, driven over SSH. **Delivered through Phase 23 (P23)** — the reorganised P8+ roadmap is complete, and one post-P23 enhancement has since shipped: the categorised **start menu** (`◆ start` at the taskbar's bottom-left) and the clock moved to the strip's **bottom-right** (see *Start menu & taskbar clock (post-P23)*); the phase history:
+A terminal-native desktop environment for a small ARM SBC, driven over SSH. **Delivered through Phase 23 (P23)** — the reorganised P8+ roadmap is complete, and post-P23 enhancements have since shipped: the categorised **start menu** (`◆ start` at the taskbar's bottom-left) and the clock at the strip's **bottom-right**, the **two-strip layout refactor** (the hint line moved to the top bar's right section, notifications joined the clock below), the **NHS IDE** window and the editor's **word wrap** (`f2`) — see the *post-P23* sections; the phase history:
 the P1 window manager, the P2 services/apps and the P3 launcher (an app registry behind Textual's command
 palette on `ctrl+p`, `DesktopContext` as the one object applications receive, singleton window reuse
 handled by the window manager), the P4 file manager — bounded, paged, keyboard-driven, confined to
@@ -90,7 +90,9 @@ separate; the workspace screen is the broker between them.
 | Browse the apps by category | click `◆ start` in the taskbar, then `↑↓`/`enter`/`esc` in the menu | — (post-P23: the menu is the mouse door onto the same registry) |
 | Open About / System / Files / Terminal | — | `ctrl+a` / `ctrl+s` / `ctrl+f` / `ctrl+t` |
 | Open Editor / Settings | — | `ctrl+l` / `ctrl+g` |
+| Open NHS IDE (tree + editor) | `◆ start` → *NHS IDE* | `ctrl+p`, type `NHS IDE` (no chord of its own — post-P23) |
 | Editor: open / save / save as | — | `ctrl+o` / `ctrl+s` / `ctrl+j` (all while the editor is focused; elsewhere these are desktop keys) |
+| Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
 | Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+^` / `ctrl+]` · `ctrl+end` (classic control bytes; literal search, no regex) |
 | Switch workspace | — | `ctrl+pageup` / `ctrl+pagedown`; `alt+1..9` on kitty-protocol clients |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
@@ -320,6 +322,12 @@ replace-all runs in bounded hops so a 5 MB file stays responsive (measured again
 `SLOW_THRESHOLD` in `tests/test_editor.py`, with a paired control proving the gate bites and a
 regression guard that fails if the search bypasses the adapter).
 
+Post-P23 added **word wrap**: `f2` (a key bound at neither layer — the text widget owns f5/f6/f7 but
+not f2, so it bubbles from the focused `TextArea` to the view) flips Textual's own `soft_wrap`
+reactive — no second wrapping engine, and the adapter's height cache invalidates with the wrap. The
+status line carries a `· wrap` marker while it is on, and a flip is not an edit: it never dirties the
+buffer (§6).
+
 **Settings** (`ctrl+g`) is the config schema wearing a UI (§6: "the settings app is the primary
 editor"). One row per field, grouped by section, `*` marking each value that differs from its default.
 Integers/floats/paths get the existing prompt dialog; booleans and enumerated rows (the theme name, the
@@ -433,7 +441,9 @@ command out of a toast needed the notification history to grow an action — P13
 §5's history finally has the shell half: a **taskbar tray chip** and a keyboard-openable
 **history modal**, plus the two audit gaps §9 and §7 left open.
 
-- **The chip** (`▲ n`, second in the taskbar — the post-P23 `◆ start` chip now leads the row):
+- **The chip** (`▲ n`, second in the taskbar — the post-P23 `◆ start` chip now leads the row,
+  and the 2026-10-18 layout refactor moved the tray itself to the row's *right* end, beside the
+  clock; it is still a text chip, never an icon):
   `n` is the unread count from `NotifyService` —
   filled marker when something waits, hollow (`△ 0`) when the history is read or empty; the
   affordance never moves. It repaints through the existing `notifications_changed` signal and
@@ -1056,6 +1066,15 @@ established shapes:
   pops the *top* screen, so a modal cannot safely answer its own `ScreenSuspend`. A refused
   launch is a notification, never a crash: an unknown id says "not installed" (`open_app`'s own
   warning), a view that fails to build says so with the error named, and the desktop carries on.
+  **The row-click door was itself a bug, found and fixed 2026-10-18**: the outside-box guard
+  tested the bubbled `Click`'s `x/y` — which arrive relative to the `OptionList` after
+  `Screen._forward_event` offsets them (`Message._bubble_to` never re-offsets) — against the
+  screen-space box region, so a row click read as a background click, dismissed with `None`, and
+  the menu's one-shot answer swallowed the selection that followed: menu closed, nothing
+  launched, no error. The guard now tests absolute coordinates (`screen_x/screen_y`), pinned by
+  `tests/test_startmenu.py::test_a_row_click_launches_the_same_as_enter` (the pilot forwards its
+  synthetic mouse events through the live `Screen._forward_event` path, style-meta included —
+  the earlier claim that it could not was wrong, and is what left the door unpinned).
 - **The clock moved to the bottom-right — a chip, not a new clock.** `shell.show_clock` kept its
   meaning (same key, same restart-only tag) and now gates a taskbar chip that reuses the panel's
   whole discipline: `time.strftime` behind `build_text`, diff-before-write, an `updates` counter,
@@ -1063,16 +1082,88 @@ established shapes:
   timer (`test_tray.py`'s AST guard and the two-interval pin are untouched and green), and the
   panel above stopped painting a time rather than duplicating one.
 - **The row, measured at the floor.** `[ ◆ start · ▲ n · window buttons ⋯ · ⏻ session · hints ·
-  clock ]` — one normal-flow row, no dock (§4). The hint line became the strip's second `1fr`
-  child so its long config-path tail yields *inside its own box* instead of running the clock off
-  the screen edge; the two-button floor P23 pinned holds with the new chips present (measured:
-  28 button-cells and every fixed chip inside the row at 80, 100 and 140 columns with five
-  windows open). The taskbar's whole prior job is unchanged — window buttons, the tray count,
-  the session chip, the workspace indicator in the hint text.
+  clock ]` as first shipped — one normal-flow row, no dock (§4). The hint line became the strip's
+  second `1fr` child so its long config-path tail yielded *inside its own box* instead of running
+  the clock off the screen edge; the two-button floor P23 pinned holds with the new chips present.
+  **Superseded 2026-10-18 by the strip-layout refactor below** — the hint line now lives in the
+  top bar and the row is `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`. The taskbar's
+  whole prior job is unchanged — window buttons, the tray count, the session chip, the workspace
+  indicator in the hint text.
 - **Costs and limits.** One new module, no new dependency, no new settings key, no new interval,
   no session-file change, no new keyboard binding, no privilege surface. Desktop tiles, the
   run-style command dialog and everything else §13 parks remain **unimplemented** — this phase
   launches registered apps from a categorised menu and nothing more.
+
+## Strip layout (post-P23, 2026-10-18)
+
+The two bars each took one job off the other, so each reads as one thing:
+
+- **Top bar** — system identity **left**, session and keys **right**:
+  `[ nhsd <version> · hostname · terminal · load · mem · cpu ]` … `[ ws n/m · q quit · ? help ·
+  ctrl+p apps · ctrl+r run · cfg <path> ]`. `DesktopPanel` became a `Horizontal` with three
+  constructor children (`#panel-info`, a `1fr` `#panel-gap`, `PanelHints`), so the hint line is
+  flush right whenever it fits and yields its *tail* at the screen edge when it does not — the
+  same priority order it had in the strip, one storey up.
+- **Bottom bar** — `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`. Start stays
+  bottom-left, the clock stays the flush-right anchor, and the notification tray moved from the
+  row's head to **beside the clock**. `#window-buttons` is the row's only `1fr` child again.
+- **Measured at the floor** (five windows, 80 columns): the buttons area keeps 43 cells against
+  its 28-cell two-button floor, every chip sits inside the strip, the clock is flush with the
+  right-hand padding, and the hints clip head-first (the config path is what yields). At 100,
+  140 and 200 columns the same holds with more slack.
+- **What moved with the hint line**: the `ws n/m` marker and the config-source text are now
+  `PanelHints` on the panel, written by the same two workspace calls (`set_context` at start-up,
+  `set_workspace` on every window sync) — no new signal, no new interval. The P0 surface
+  (`set_context` / `set_workspace` / `build_text` / `refresh_text`) moved with the widget, so the
+  tests that read those facts simply query `DesktopPanel` / `PanelHints` instead of `Taskbar`.
+- **Guards rewritten, not weakened.** `tests/test_architecture.py` now pins *both* affordance
+  sets — the taskbar's `[StartButton, WindowButtons, SessionButton, TrayButton, ClockChip]` and
+  the panel's `[info, gap, hints]` — so the next thing that wants a bar still arrives through a
+  record rather than drift.
+
+## NHS IDE (post-P23, 2026-10-19)
+
+`apps/ide/` registers `ide` — **"NHS IDE"**, `category="tools"`, so it appears in the palette, in
+the Start menu's **Utilities** bucket and in `DesktopContext.open_app`, all of which read the one
+registry list; the two-places rule holds (the app's own `SPEC` plus one line in `APPS`). It is the
+lightweight shape only: no LSP, no integrated terminal, no project model, no refactoring.
+
+The window is a `Vertical` with a **two-row header bar** (`#ide-bar`: the title and the four chips
+`New · Open · Save · Close`) above a `Horizontal` body — a native `DirectoryTree` 26 cells wide on
+the left and a native `TextArea` (line numbers on) on the right, with the view's own status line
+under it. The tree is rooted at the `FileService` boundary, so what it can name is exactly what the
+service can write; no content reaches disk or screen except through `read_document` /
+`save_document` — bounded, strict-UTF-8, atomic and §9-confined, the Editor's doors unchanged.
+
+Behaviour, stated as the rules it honours:
+
+- **Open** is the tree: selecting a row loads it (no dialog, no path typing). A file already
+  dirty asks first — Save first / Discard / Cancel — and Cancel or a failed save changes nothing.
+- **Save** writes through the service; an unnamed buffer asks for the name (the same three-way
+  honesty as the Editor's save-as), and the §7 floor's `New` prompt answers it in advance.
+- **New** clears the buffer after the keep/discard question if it was dirty, and asks the name it
+  will save under; Escape starts it unnamed instead.
+- **Close** is one door: the chip, `ctrl+w` and the title-bar `x` all enter `close_requested()`,
+  the workspace's single hook, and post the window's own `CloseRequested` — a dirty buffer cannot
+  be closed quietly, and Save-then-close lands the bytes on disk before the window dies.
+- **Language is a declaration.** `.py` → python, `.lua`/`.sh`/`.bash` → lua/bash,
+  `.c`/`.h` → c, `.cpp`/`.cc`/`.cxx`/`.hpp` → cpp, anything else plain; `TextArea.language`
+  stores what the suffix says and the status names it. Highlighting would need a tree-sitter
+  grammar (§10: it is not one of the two declared dependencies, so nothing ships or fetches one),
+  and the view never fails because one is absent.
+- **No new anything.** No dependency, settings key, interval, signal, session-file field or
+  privilege surface; the workspace's two shipped intervals and the launcher's monopoly on
+  subprocesses are untouched. I/O runs on workers and the document hand-over is chunked at the
+  Editor's measured 128 KB, so opening a large file stays inside Textual's slow boundary.
+- **Wired for the dirty-state law.** The feed counts the `Changed` messages its own operations
+  post, so a load or a clear is never mistaken for a user edit — an ordering fact the §11 P6
+  editor measured and this view closes by counting rather than by trusting queue order.
+
+`tests/test_ide.py` covers the suffix table pure, and on the live desktop: registry membership
+(Utilities bucket included), a tree selection loading text + language **clean**, a refused read
+reported with the buffer untouched, save through the service clearing the flag, the unnamed-save
+prompt, `New` starting clean and named, the close chip's three answers, and the whole bar/pane
+geometry asserted as regions at the 80×24 floor.
 
 ## Configuration
 
@@ -1312,7 +1403,7 @@ launch doors: CLI + restart re-exec, and the P8 tmux survival wrapper) ·
 launcher, system, files, search, notify, session, theme, apt (Debian package queries through the
 launcher, P17 — the only module besides `launcher.py` that speaks `apt`'s argv) ·
 `nhsd/apps/` (`registry.py` + about, system, files,
-search, terminal, editor, settings, packages, dashboard, each declaring its `SPEC`) ·
+search, terminal, editor, ide, settings, packages, dashboard, each declaring its `SPEC`) ·
 `nhsd/themes/` (built-in theme JSON files; user themes live in `~/.config/nhsd/themes/`) ·
 `nhsd/widgets/` (key help, prompt/confirm/choice dialogs, the notification history modal,
 process output, and `metric.py` — the shared `MetricSparkline`/`MetricTile` presentation

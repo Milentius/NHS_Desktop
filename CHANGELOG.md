@@ -7,6 +7,93 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-P23 — Start-menu launch fix (2026-10-18)
+
+* **Symptom and rule.** Selecting a Start-menu row with the mouse closed the menu and launched
+  nothing — silently, with no notification and no traceback; the keyboard route worked, and the
+  suite was green because it had only ever tested the keyboard route and screen-coordinate
+  background clicks. Root cause: the outside-box guard in `StartMenuScreen.on_click` hit-tested
+  the bubbled `events.Click` with `event.x/y` — which `Screen._forward_event` had already made
+  relative to the clicked `OptionList` (`Message._bubble_to` never re-offsets) — against the
+  screen-space `#start-box` region. Measured: a row click at screen `(5,16)` arrived as `(2,1)`
+  while the box began at `y=13`, so the guard answered `None` first and the menu's one-shot
+  swallowed the real selection that followed.
+* **Fix.** One line: the guard compares `event.screen_x, event.screen_y`. `widgets/startmenu.py`.
+* **What the fix taught.** The suite's stated reason for not testing the row click — "the
+  headless pilot's synthetic Click carries no rendered-style meta" — was false: pilot mouse
+  events travel `Screen._forward_event`, hit-test and compositor style meta included, exactly the
+  live path. The stale docstring is corrected, and the door is pinned:
+  `test_a_row_click_launches_the_same_as_enter` (fails on the old guard, passes on the fixed one),
+  `test_clicks_on_the_menu_chrome_are_inert_background_dismisses` (title/border/disabled-header
+  clicks neither dismiss nor launch — behaviour the old guard also got wrong; the background
+  still dismisses with nothing opened), and the Escape test now asserts "dismissed without
+  launching". The fixed door is green on the live desktop headless, and so is the rest of the
+  module; the full suite ran green on the tree with the fix and these pins.
+
+## Post-P23 — Strip layout: hints up top, tray and clock below (2026-10-18)
+
+* **The owner's layout, two strips doing two jobs.** Top bar: system identity **left**, the
+  session/key hint line **right**. Bottom bar: `◆ start` left, window buttons in the stretch,
+  and — new adjacency — `⏻ session · ▲ n · clock` closing the right end, notifications beside
+  the clock as directed.
+* **Mechanics.** `TaskbarHints` moved whole from `shell/taskbar.py` into `shell/panel.py` as
+  `PanelHints` and `DesktopPanel` became a `Horizontal` (`#panel-info` · `1fr` `#panel-gap` ·
+  `PanelHints`): flush right when it fits, tail-first clipping at the screen edge when it does
+  not — the yielding priority the strip line always had. `#window-buttons` is again the row's
+  only `1fr` child. The workspace speaks the hint through the panel (its two calls); the clock
+  and the one `nhsd-clock` interval are untouched — `taskbar.py` still holds no timer.
+* **Measured at the floor.** Five windows open: the buttons area keeps 43 cells against the
+  28-cell two-button floor at 80 columns (63 at 100, 103 at 140, 163 at 200); every chip inside
+  the row; clock flush right; one row per strip, no wrap, no overlap, at 80/100/140/200.
+* **Guards retargeted, none weakened.** `tests/test_architecture.py` now pins *both* bars: the
+  taskbar's documented affordances are `[StartButton, WindowButtons, SessionButton, TrayButton,
+  ClockChip]` and the panel's are `[info, gap, hints]`. The hint-reading tests
+  (`test_workspace.py` config-source/defaults/debug, `test_session.py` `ws n/m`, `test_tiling.py`
+  P20's "no `tiled` word", `test_wm.py` floor and P0-surface) query the panel; `test_startmenu.py`
+  asserts the new right cluster (tray behind the buttons, beside the clock). Full suite:
+  **1682 tests, OK** (the one intermediate run flaked two timing-unrelated-to-this-change gates,
+  `test_filemanager` cursor-read and the search warm-budget gate, each green in isolation and
+  green again in the confirming run).
+
+## Post-P23 — NHS IDE & editor word wrap (2026-10-19)
+
+* **`ide` / "NHS IDE" — a tenth registry line, nothing else new.** `apps/ide/` declares its
+  `SPEC` (`category="tools"`, glyphs `n`/`▩`, `default_size=(66, 18)` for the three-pane shape)
+  and `registry.APPS` gains one line; palette, Start menu (Utilities bucket) and
+  `DesktopContext.open_app` pick it up as they pick up every app (§3's two places, both
+  directions pinned by `test_architecture`). No keyboard chord is invented: the mouse and the
+  palette are its doors.
+* **The window is Textual's parts with nhsd's discipline.** A two-row header bar carries the
+  title and `New · Open · Save · Close`; below, a native `DirectoryTree` (rooted at the
+  `FileService` boundary — what the tree can name is exactly what the service can write) beside
+  a native `TextArea` with line numbers and a status line. Opens and saves run on workers
+  through `read_document`/`save_document` — atomic, bounded, strict-UTF-8, §9-confined, the
+  Editor's doors unchanged — and the document hand-over is chunked at the Editor's measured
+  128 KB. Close is the workspace's single `close_requested()` door: a dirty buffer raises Save /
+  Discard / Cancel from the existing dialog family, Save-then-close lands the bytes first, Cancel
+  changes nothing, and a failed save leaves the window standing.
+* **Language is a declaration, per §10.** `.py`, `.lua`, `.sh`/`.bash`, `.c`/`.h`,
+  `.cpp`/`.cc`/`.cxx`/`.hpp` map to python/lua/bash/c/cpp and are stored on
+  `TextArea.language`; highlighting would need tree-sitter grammars, which are not among the two
+  declared dependencies and are not vendored, fetched or pretended — the status names the
+  language either way and nothing fails when a grammar is absent.
+* **The dirty law, measured.** A freshly opened file must start clean: the P6 editor learned that
+  the feed's `Changed` messages queue behind the worker's flag flip, and this view closes that
+  race by *counting* the posts (`load_text`/`insert` each post exactly one, verified against
+  8.2.8) instead of trusting cross-pump ordering. Loads, clears and wrap-keystrokes separate
+  exactly; the undo history is cleared on load, so a load is not an undoable edit.
+* **Editor word wrap.** `f2` — bound at neither layer (the `TextArea` owns f5/f6/f7) so it
+  bubbles from the focused text — flips Textual's own `soft_wrap` reactive; the adapter's height
+  cache invalidates with the wrap; the status line carries a `· wrap` marker while it is on and
+  the flip never dirties the buffer. Keys are documented in the hint line and the README table.
+* **New tests.** `tests/test_ide.py` — 13: the suffix table pure; on the live desktop,
+  registry/Utilities membership, a tree selection loading text + language **clean**, a refused
+  read reported with the buffer untouched, save through the service, the unnamed-save prompt
+  reaching disk, New starting clean with a pending name, the close chip's Save/Discard/Cancel
+  paths (Save-then-close byte-verified on disk), and bar/pane/button geometry at the §7 floor.
+  `tests/test_editor.py` gains the `f2` toggle test. No new dependency, interval, signal,
+  settings key or session-file field; LSP/terminal/multi-buffer stay parked by name.
+
 ## Post-P23 — Categorised start menu & bottom-right clock (2026-10-17)
 
 * **§11 P23 item C's condition met the way it named: by a documented decision, not drift.** The

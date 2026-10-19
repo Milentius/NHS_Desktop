@@ -22,6 +22,7 @@ from nhsd.apps import (
     dashboard,
     editor,
     files,
+    ide,
     packages,
     search,
     settings,
@@ -47,6 +48,7 @@ APPS: tuple[AppSpec, ...] = (
     search.SPEC,
     terminal.SPEC,
     editor.SPEC,
+    ide.SPEC,  # post-P23 enhancement: the lightweight IDE joins the tools family (palette/Start only)
     settings.SPEC,
     packages.SPEC,
     dashboard.SPEC,

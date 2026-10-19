@@ -289,3 +289,85 @@ carries over unchanged; the duplicate dead copy of that test left by the cleanup
 removed); the modal-family list and the shell-only-import guard now name `StartMenuScreen`;
 `tests/test_workspace.py::ClockTest` retargeted with the clock it tests; the P23 two-button-floor
 test extended over the two new chips. Focused set 270 tests OK; full suite recorded in the CHANGELOG.
+
+## Post-P23 enhancements — launch fix, strip layout, NHS IDE & word wrap — 2026-10-18/19
+*(new content; not from the original document)*
+
+**What happened.** Three follow-ons to the 2026-10-17 enhancement, in order: a user-reported
+defect (selecting a Start-menu row closed the menu but launched nothing), the owner's two-strip
+layout directive, and two feature requests (word wrap in the Editor; a lightweight IDE window).
+All recorded here as they landed — each is an enhancement decision, not a new phase, and the
+`00`–`23` records stand unchanged.
+
+**1. The Start-menu row-click fix (2026-10-18).** Diagnosis: the keyboard route (Enter) launched
+correctly through the whole chain `OptionList → OptionSelected → _answer → dismiss →
+_start_menu_closed → run_worker → DesktopContext.open_app`, and the suite was green — but the
+mouse row-click never reached the launch. `StartMenuScreen.on_click` (the background-dismiss
+guard) hit-tested the bubbled `events.Click` against the `#start-box` region **in screen space**
+using `event.x/y`, which `Screen._forward_event` had already offset to be **relative to the
+`OptionList`** (`Message._bubble_to` posts the same event object up the DOM without re-offsetting;
+only `screen_x/screen_y` stay absolute). Measured at 100×30: a click on row 1 arrives as `(2,1)`
+while the box begins at `y=13`, so the guard read a row click as a background click and answered
+`None` first; the menu's one-shot `_answer` then correctly swallowed the later real selection —
+the dismissal was the silent failure. Fix: compare `event.screen_x, event.screen_y`
+(`widgets/startmenu.py`). Regression pins added: `test_a_row_click_launches_the_same_as_enter`
+(fails on the old code, passes on the new) and
+`test_clicks_on_the_menu_chrome_are_inert_background_dismisses` (title/border/disabled-header
+clicks neither dismiss nor launch; background still dismisses-clean); the Escape test now also
+asserts nothing launched. Recorded 8.2.8 fact: the headless pilot forwards its synthetic mouse
+events through `Screen._forward_event`, so hit-testing and the compositor's style meta (the
+`OptionList` option id) are exactly the live path — the old docstring claim that headless clicks
+carry no meta was false, and that false claim is why the door had no test. The docstring now
+states the measured behaviour.
+
+**2. The strip layout (2026-10-18).** Top bar = identity left, session hint line right; bottom
+bar = Start left, window buttons in the stretch, `⏻ session` + `▲ n` + clock right —
+notifications beside the clock as directed. Mechanically: `TaskbarHints` moved from
+`shell/taskbar.py` to `shell/panel.py` as **`PanelHints`** (renamed honestly; surface unchanged:
+`set_context`/`set_workspace`/`build_text`/`refresh_text`), `DesktopPanel` became a `Horizontal`
+with constructor children `#panel-info` (auto) · `#panel-gap` (1fr) · `PanelHints` (auto), so the
+line is flush right when it fits and clips **tail-first at the screen edge** when it does not —
+the same yielding priority it had in the strip. The taskbar row lost the hint and gained nothing:
+`#window-buttons` is again its only `1fr` child, the fixed right-hand cluster claims ~26 cells,
+and with the two-button floor the whole row fits ~39+28 of the §7 80 columns (measured with five
+windows: 43 cells for the buttons area at 80, 63 at 100, 103 at 140, 163 at 200; clock flush
+right; tray immediately left of it; one row, no wrap). `WorkspaceScreen` speaks the hint line
+through `DesktopPanel` now (two call sites), and `ClockChip`/`nhsd-clock` are untouched — no new
+timer, no new interval. Guards: `tests/test_architecture.py`'s affordance pin rewritten to the
+new taskbar set **and extended to pin the panel's** `[info, gap, hints]`; the floor/geometry
+tests in `tests/test_startmenu.py`, `tests/test_wm.py`, `tests/test_workspace.py`,
+`tests/test_session.py` and `tests/test_tiling.py` retargeted with the hint line (their facts —
+config source, `ws n/m`, "no `tiled` word", the two-button floor — unchanged), and the P20
+history docstrings now say which row they measured when.
+
+**3. NHS IDE & Editor word wrap (2026-10-19).** `apps/ide/` adds the registry's tenth app,
+`ide` / **"NHS IDE"**, `category="tools"` — two places, nothing else (§3). Its window: a
+two-row `#ide-bar` (title + `New`/`Open`/`Save`/`Close` as Textual `Button`s, restyled as
+house-flat one-row chips because the stock button needs three rows and its `min-width: 16`
+clipped the last chip off a 64-cell frame — measured), over a `Horizontal` of native
+`DirectoryTree` (rooted at the `FileService` boundary, 26 cells) + native `TextArea` with its
+status line. Open is the tree (`FileSelected` → read worker); Save/`Save as` run through
+`save_document` (atomic, §9-confined); New asks the name to save under after the keep/discard
+question; Close is the single `close_requested()` door the workspace already consults, dirty
+buffer included; language is the suffix table stored on `TextArea.language` — a **declaration**,
+not tree-sitter (§10: the two declared dependencies stand; nothing was vendored or fetched).
+No LSP, no terminal, no project model. The feed counts the `Changed` messages its own
+`load_text`/`insert` calls post, so loads/clears never read as user edits — the §11 P6 queue race
+closed by counting rather than by hoping in pump ordering. Editor word wrap: `f2` on the Editor
+(bound at neither layer — the `TextArea` owns f5/f6/f7 — so it bubbles), flipping Textual's own
+`soft_wrap` reactive; the adapter's height cache invalidates with the wrap, the status carries a
+`· wrap` marker, and the flip never dirties. New tests: `tests/test_ide.py` (13: suffix table
+pure; live desktop — registry/Utilities membership, tree-open clean + language, refused read
+reported, save through the service, unnamed-save prompt, New clean-and-named, the close chip's
+three answers with bytes-on-disk for Save-then-close, and bar/pane/button regions at the 80×24
+floor) and `tests/test_editor.py::test_f2_toggles_word_wrap_without_dirtying`.
+
+**Rules all three honoured.** No new dependency, settings key, interval, signal, session field,
+execution seam or privilege surface; no new global chords (§14 — the IDE has no key of its own,
+the palette and Start menu are its doors); no second inventory, no second focus system, no second
+wrapping or file-read machinery; §4's overlay rule and §1's post-up-only movement unchanged.
+
+**Explicitly NOT in scope, still unimplemented:** LSP/diagnostics/formatting/terminal-in-editor
+for the IDE; multi-file buffers or splits in the Editor (the IDE is the multi-file story);
+project/workspaces in the IDE tree beyond the boundary root; desktop tiles and the run-style
+command dialog (the 2026-10-17 record's deferrals stand).
