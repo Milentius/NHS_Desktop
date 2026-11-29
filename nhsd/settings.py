@@ -51,6 +51,42 @@ class ShellSettings:
     layout: str = "floating"
 
 
+@dataclass(frozen=True)
+class TileShortcut:
+    """One configured file/folder shortcut shown as a compact tile on the desktop.
+
+    Post-P23 enhancement (compact desktop tiles): this is *data*, not a section of `Config` —
+    `label` and `path` are user-configured strings rendered escaped and never marked (§9), and
+    `path` keeps the ``~`` spelling because expansion is the consumer's job
+    (`FileService.expand` / `paths.absolute` — the one home-dir rule, §6). `launch_app` is a
+    registry *id*: the tile grid launches through `DesktopContext.open_app` and nothing here
+    names a view or builds a command (§3, §9).
+
+    Frozen because a desktop-tile entry is declaration; the widgets layer must not edit it.
+    """
+
+    label: str
+    path: str
+    launch_app: str = "files"
+
+
+#: The shipped shortcuts (§11's proof-of-concept set). Home always exists; the two standard
+#: user directories are the ones a fresh desktop most often wants a door to. Deliberately not
+#: yet a JSON-editable `Config` section: `tile_shortcuts()` is the seam that a later version
+#: re-points at the settings file without the widget or the shell changing.
+DEFAULT_TILE_SHORTCUTS: tuple[TileShortcut, ...] = (
+    TileShortcut("Home", "~"),
+    TileShortcut("Downloads", "~/Downloads"),
+    TileShortcut("Documents", "~/Documents"),
+)
+
+
+def tile_shortcuts() -> tuple[TileShortcut, ...]:
+    """The folder shortcuts the desktop tiles compose. The one read path, so a later version
+    has exactly one door to widen (§6's pattern: consumers call, they do not re-derive)."""
+    return DEFAULT_TILE_SHORTCUTS
+
+
 @dataclass
 class SystemSettings:
     """Cadence for the P2 system service (§8 update-interval table)."""
@@ -147,6 +183,50 @@ COLOR_SYSTEM_CHOICES: tuple[str, ...] = ("auto", "none", "standard", "eight_bit"
 
 
 @dataclass
+class EditorSettings:
+    """The standalone editor window's own face (Control Panel redesign).
+
+    These are *not* desktop-theme settings, and that separation is the point: the desktop paints
+    from `ThemeSettings` through Textual's registered themes, while everything here is read by
+    `apps/editor/view.py` when it constructs its text area, for that window only. A user can keep
+    the NHS desktop colours and still work in green-on-black text (§11 P6's editor stays the
+    plain-text half of the editor/IDE pair — a colour knob does not change that).
+
+    Empty colour strings mean "inherit the desktop theme" — the shipped defaults therefore
+    reproduce the pre-Control-Panel editor exactly (`soft_wrap=False, show_line_numbers=False`,
+    colours inherited; the same values `EditorView.compose` hardcoded before this section
+    existed, and `f2` still toggles wrap per window on top of the configured default).
+    """
+
+    soft_wrap: bool = False
+    show_line_numbers: bool = False
+    # Shape is checked here (empty, #rgb/#rgba/#rrggbb/#rrggbbaa hex, or one bare colour name);
+    # whether the name *resolves* is Textual's question, asked once by the widget that paints it
+    # — the same split §6 draws for `theme.name` (the schema cannot see the colour table).
+    foreground: str = ""
+    background: str = ""
+
+
+@dataclass
+class IdeSettings:
+    """The IDE window's own defaults (Control Panel redesign).
+
+    Same rule as `EditorSettings`: this configures the NHS IDE window, never the desktop. The
+    consumer is `apps/ide/view.py`, which reads every field when the window builds its panes and
+    buffers, so a change lands in the *next* IDE window — the defaults here reproduce exactly what
+    the window hardcoded before this section existed (tree shown, line numbers on, Textual's own
+    `soft_wrap=True` default, highlighting declared per file).
+    """
+
+    show_file_tree: bool = True
+    show_line_numbers: bool = True
+    soft_wrap: bool = True
+    # When off, the IDE declares no language: buffers open plain text even where a grammar is
+    # installed (`apps/ide/editing.py::apply_language` is the one door, asked with `None`).
+    syntax_highlighting: bool = True
+
+
+@dataclass
 class Config:
     terminal: TerminalSettings = field(default_factory=TerminalSettings)
     shell: ShellSettings = field(default_factory=ShellSettings)
@@ -156,6 +236,8 @@ class Config:
     search: SearchSettings = field(default_factory=SearchSettings)
     notify: NotifySettings = field(default_factory=NotifySettings)
     theme: ThemeSettings = field(default_factory=ThemeSettings)
+    editor: EditorSettings = field(default_factory=EditorSettings)
+    ide: IdeSettings = field(default_factory=IdeSettings)
 
 
 def default_config() -> Config:
@@ -174,6 +256,8 @@ SECTIONS: tuple[type, ...] = (
     SearchSettings,
     NotifySettings,
     ThemeSettings,
+    EditorSettings,
+    IdeSettings,
 )
 
 
@@ -317,6 +401,42 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
         warnings.append("theme.name must not be empty; reset to nhsd-night")
         config.theme.name = "nhsd-night"
     _one_of(config.theme, "color_system", COLOR_SYSTEM_CHOICES, "theme.color_system", warnings)
+    # Control Panel: the editor's own colours. Shape only — a colour *name* resolves (or not) inside
+    # the widget that paints it, the same split §6 draws for theme names (§6: degrade, never brick).
+    _colour_setting(config.editor, "foreground", "editor.foreground", warnings)
+    _colour_setting(config.editor, "background", "editor.background", warnings)
+
+
+def _colour_setting(section, name: str, path: str, warnings: list[str]) -> None:
+    """An inherit-empty colour: ``#rgb``/``#rgba``/``#rrggbb``/``#rrggbbaa`` hex or one bare name.
+
+    Anything else is warned about and reset to the empty string (= inherit the desktop theme), so
+    a typo in a colour can never reach a widget — whether the *name* resolves is the consumer's
+    question, answered with its own try/except, and a wrong answer is inheritance, not a crash.
+    Deliberately textual-free: `settings.py` is read by the CLI (`--version`) and the validator
+    must not grow a framework import (§11 P13's import-cost rule).
+    """
+    value = getattr(section, name)
+    if not isinstance(value, str):
+        warnings.append(f"{path}: expected a string, ignored")
+        setattr(section, name, "")
+        return
+    text = value.strip()
+    if not text:
+        setattr(section, name, "")
+        return
+    if text.startswith("#"):
+        digits = text[1:]
+        if len(digits) in (3, 4, 6, 8) and all(c in "0123456789abcdefABCDEF" for c in digits):
+            setattr(section, name, text.lower())
+            return
+    elif text.isascii() and text[0].isalpha() and all(
+        c.isalnum() or c in "_-" for c in text
+    ) and len(text) <= 32:
+        setattr(section, name, text.lower())
+        return
+    warnings.append(f"{path} must be #rgb/#rrggbb hex or a colour name; ignored")
+    setattr(section, name, "")
 
 
 def _path_setting(section, name: str, path: str, warnings: list[str]) -> None:

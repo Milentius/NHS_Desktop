@@ -4,6 +4,18 @@ A `Window` is one absolutely-positioned widget inside `WindowLayer`. It owns chr
 button, border, corner grip area — and converts raw mouse events into *intent*. It never decides
 policy and never reads the desktop area: every interaction is posted as a Message to
 `WorkspaceScreen`, which asks the `WindowManager` (§1 communication rules).
+
+Two rules the mouse path had to learn the hard way, both bought by a broken desktop:
+
+* **Chrome is never content.** `TitleBar` and `CloseButton` say so with `ALLOW_SELECT = False`,
+  because 8.2.8 arms a text drag-select on any press whose widget allows it, and dragging a window
+  by its title was dragging a selection across the desktop with it.
+* **A drag ends on the widget's own terms, never on the release alone.** The release is the normal
+  door, but it is not guaranteed to arrive: another screen can swallow it, a lossy SSH line can
+  drop it, and the window can be closed or hidden first. `_end_drag` is therefore reached from the
+  `MouseUp`, from the `MouseRelease` Textual sends a replaced capturer, from hiding, and from
+  unmount; `on_mouse_move` treats a drag this window no longer holds the mouse for as already over.
+  The state that keeps this honest lives in `wm/select.py`.
 """
 
 from __future__ import annotations
@@ -12,12 +24,14 @@ from typing import Optional
 
 from rich.markup import escape
 from textual.containers import Container, Horizontal
+from textual.dom import NoScreen
 from textual.widget import Widget
 from textual.message import Message
 from textual.widgets import Static
 
 from nhsd.wm.geometry import content_size, in_resize_zone
 from nhsd.wm.record import WindowRecord
+from nhsd.wm.select import drop_vanished_selection
 
 # How close to the bottom-right corner a click must land to start a resize.
 GRIP_THICKNESS = 2
@@ -36,6 +50,17 @@ class WindowLayer(Container):
 
 
 class TitleBar(Static):
+    """The window's name and its active marker.
+
+    `ALLOW_SELECT = False` is the first half of "a window drag must not become a text drag": 8.2.8
+    arms a drag-select on any `MouseDown` whose widget allows it, and only a `MouseUp` on the same
+    screen lowers it. Selectable chrome therefore left the desktop highlighting whatever the pointer
+    swept while the window moved. The second half — the drags that never get a release — is
+    `_end_drag` and `wm/select.py`.
+    """
+
+    ALLOW_SELECT = False
+
     DEFAULT_CSS = """
     TitleBar {
         width: 1fr;
@@ -46,6 +71,8 @@ class TitleBar(Static):
 
 class CloseButton(Static):
     """A plain ASCII `x`, not `×`: it has to be legible on an 8-colour terminal (§14)."""
+
+    ALLOW_SELECT = False  # a target you press, never text you mean to copy (§0 P1 mouse rules)
 
     DEFAULT_CSS = """
     CloseButton {
@@ -66,7 +93,11 @@ class CloseButton(Static):
 
 
 class TitleRow(Horizontal):
-    """Height-pinned so the window body actually gets the remaining rows."""
+    """Height-pinned so the window body actually gets the remaining rows.
+
+    Its two children are the chrome; the row itself never has to be hit-tested, because Textual's
+    hit test answers the deepest widget under the pointer, which is always the title or the `x`.
+    """
 
     DEFAULT_CSS = """
     TitleRow {
@@ -159,6 +190,8 @@ class Window(Container):
 
     def set_minimised(self, minimised: bool) -> None:
         self.set_class(bool(minimised), "minimised")
+        if minimised:
+            self._end_drag()  # a hidden window is never sent another mouse event, §4's `display: none`
 
     def set_offscreen(self, offscreen: bool) -> None:
         """Hide a window that belongs to another workspace (P7, §4: same mechanism as minimise).
@@ -169,6 +202,8 @@ class Window(Container):
         toggle would have to know about the other one; this never does.
         """
         self.set_class(bool(offscreen), "offscreen")
+        if offscreen:
+            self._end_drag()  # a window on another workspace must not keep the mouse (P7)
 
     def title_marker(self) -> str:
         """The single source for the active glyph, so the view and its tests agree."""
@@ -223,6 +258,12 @@ class Window(Container):
         cannot lie about either case.
         """
         self.post_message(Window.ActivateRequested(self))
+        if self._drag is not None:
+            # The SGR protocol reports one press per release, so a press that finds a drag already
+            # in flight is proof the previous release never arrived: a dropped byte, a release the
+            # terminal kept for itself. The drag ends here rather than outliving the click that
+            # would have finished it.
+            self._end_drag()
         point = (event.screen_x, event.screen_y)
         region = self.region
         try:
@@ -247,6 +288,11 @@ class Window(Container):
         Deltas come from screen coordinates rather than ``event.delta_x``/``delta_y``: those fields
         are zero for synthesised mouse moves in textual 8.2.8 (verified), so a delta-based drag would
         pass its tests by accident and fail on a real terminal — or the reverse.
+
+        Title-bar presses cannot arm a text selection any more (the chrome says so with
+        `ALLOW_SELECT = False`); a *corner* press can still land on the border, which is the Window
+        itself and still selectable, so the drag says plainly that whatever that press armed is not a
+        selection. Dropping it here is also what ends any drag left in flight from before.
         """
         record = self.record
         self._drag = (
@@ -259,9 +305,53 @@ class Window(Container):
             record.rows,
         )
         self.capture_mouse(True)
+        try:
+            drop_vanished_selection(self.screen, include_in_flight=True)
+        except NoScreen:
+            pass
+
+    def _end_drag(self) -> None:
+        """Put the drag away, whichever route the release took — or took none of.
+
+        Four doors have to reach the same answer, because a drag outliving its release is the worst
+        failure this widget has: while the capture is held every mouse move on the terminal moves
+        this window, and a capture held by a widget that no longer exists makes Textual drop *every*
+        later mouse event (`Screen._forward_event` looks the capturer up, fails, and answers
+        `set_focus(None)` — measured 8.2.8), so the mouse never works again until the desktop is
+        restarted. The doors are the `MouseUp` that ends a normal drag, the `MouseRelease` Textual
+        sends to the *previous* capturer when another widget takes the mouse, hiding the window
+        (`set_minimised`/`set_offscreen` take it out of the hit test, so its own release can never
+        find it), and unmount, where there is no widget left to be released on.
+        """
+        self._drag = None
+        try:
+            captured = self.app.mouse_captured is self
+        except RuntimeError:
+            return  # `NoActiveAppError`: there is no app left to hand the capture back to
+        if captured:
+            self.capture_mouse(False)
+
+    def on_unmount(self) -> None:
+        """A window leaving the desktop takes its drag and any selection made inside it with it."""
+        self._end_drag()
+        try:
+            screen = self.screen
+        except NoScreen:
+            return
+        # Textual has already pruned our children by the time this runs (measured: `walk_children()`
+        # is empty here), so a selection that pointed inside this window is, in that same frame, a
+        # selection pointing at detached widgets — the shape whose highlight read raises `NoScreen`.
+        drop_vanished_selection(screen)
 
     def on_mouse_move(self, event) -> None:
         if self._drag is None:
+            return
+        if self.app.mouse_captured is not self:
+            # A drag this window is not holding the mouse for can never be released again: the
+            # release was eaten — by a screen that was pushed over the desktop, by a dropped byte
+            # on a lossy SSH line, or by the window being hidden mid-drag. Self-heal on the first
+            # move after it, rather than carry on dragging whatever the pointer does.
+            self._end_drag()
             return
         kind, anchor_x, anchor_y, origin_x, origin_y, origin_cols, origin_rows = self._drag
         dx = event.screen_x - anchor_x
@@ -273,6 +363,9 @@ class Window(Container):
             self.post_message(Window.GeometryRequested(self, origin_x, origin_y, origin_cols + dx, origin_rows + dy))
 
     def on_mouse_up(self, event) -> None:
-        if self._drag is not None:
-            self._drag = None
-            self.capture_mouse(False)
+        self._end_drag()
+
+    def on_mouse_release(self, event) -> None:
+        """The other half of 8.2.8's capture contract: `App.capture_mouse` sends this to the widget
+        that *had* the mouse, and a drag whose capturer was quietly replaced has to stop too."""
+        self._end_drag()

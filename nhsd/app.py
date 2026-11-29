@@ -12,6 +12,7 @@ from textual.geometry import Size
 from textual.screen import Screen
 
 from nhsd.apps.registry import AppCommandProvider
+from nhsd.driver import NhsdLinuxDriver
 from nhsd.settings import Config, default_config
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.toosmall import TooSmallScreen
@@ -52,7 +53,7 @@ class NhsdApp(App[None]):
         config_source: str = "",
         config_warnings: tuple[str, ...] = (),
     ) -> None:
-        super().__init__()
+        super().__init__(driver_class=NhsdLinuxDriver)  # §7 lifecycle seam (nhsd/driver.py)
         self.config = config if config is not None else default_config()
         self.debug_mode = debug
         self.config_source = config_source

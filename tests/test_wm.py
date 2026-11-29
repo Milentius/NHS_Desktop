@@ -16,6 +16,7 @@ from unittest import mock
 
 from textual.geometry import Size
 from textual.screen import ModalScreen
+from textual.widgets import Static
 
 from nhsd.app import NhsdApp
 from nhsd.settings import default_config
@@ -175,7 +176,9 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             manager = app.screen.window_manager
-            self.assertEqual(manager.area, (100, 28))  # 30 rows minus panel and taskbar
+            # 30 rows minus panel, the panel's separator row (post-P23 tiles enhancement,
+            # `panel.py margin-bottom`) and taskbar.
+            self.assertEqual(manager.area, (100, 27))
             self.assertEqual(manager.count, 0)
             record = await open_window(app, pilot, "first")
             self.assertEqual(manager.count, 1)
@@ -190,7 +193,8 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
             record = await open_window(app, pilot, "tiny terminal")
             self.assertEqual(record.state, WindowState.NORMAL)
             self.assertLessEqual(record.cols, 80)
-            self.assertLessEqual(record.rows, 22)
+            # the §7 floor's desktop area: 24 rows minus both strips and the separator row.
+            self.assertLessEqual(record.rows, 21)
             self.assertGreaterEqual(record.content_size[0], 20)
             self.assertGreaterEqual(record.content_size[1], 3)
 
@@ -394,8 +398,10 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
             original = record.geometry
             self.assertTrue(manager.maximise(record))
             await pilot.pause()
-            self.assertEqual(record.geometry, (0, 0, 100, 28))
-            self.assertEqual(record.widget.region.size, Size(100, 28))
+            # the maximised rectangle is exactly the layer: 30 rows minus both strips and
+            # the panel's separator row.
+            self.assertEqual(record.geometry, (0, 0, 100, 27))
+            self.assertEqual(record.widget.region.size, Size(100, 27))
             self.assertTrue(manager.restore(record))
             await pilot.pause()
             self.assertEqual(record.geometry, original)
@@ -451,9 +457,10 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
             record = await open_window(app, pilot, "a", cols=40, rows=10)
             clamped = manager.apply_desired(record, 999, 999, 400, 400)
             await pilot.pause()
-            self.assertEqual(clamped, (0, 0, 100, 28))
+            # the whole layer is the ceiling: 30 rows minus both strips and the separator.
+            self.assertEqual(clamped, (0, 0, 100, 27))
             self.assertEqual(record.geometry, clamped)
-            self.assertEqual(record.widget.region.size, Size(100, 28))
+            self.assertEqual(record.widget.region.size, Size(100, 27))
             small = manager.apply_desired(record, 0, 0, 5, 5)
             await pilot.pause()
             self.assertEqual((small[2], small[3]), (record.min_cols, record.min_rows))
@@ -478,9 +485,10 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record.x, 39)  # inside the 140-wide area, so not moved
             await pilot.resize_terminal(90, 30)
             await pilot.pause()
-            self.assertEqual(manager.area, (90, 28))
+            # 30 rows minus both strips and the panel's separator row.
+            self.assertEqual(manager.area, (90, 27))
             self.assertLessEqual(record.x + record.cols, 90)
-            self.assertLessEqual(record.y + record.rows, 28)
+            self.assertLessEqual(record.y + record.rows, 27)
 
     async def test_reclamping_a_still_valid_window_reports_no_change(self):
         app = make_app()
@@ -578,7 +586,7 @@ class InteractionTest(unittest.IsolatedAsyncioTestCase):
             # overshoot comes from the delta, not from an impossible coordinate.
             await drag(app, pilot, title_bar, (3, 0), (99, 27))
             self.assertLessEqual(record.x + record.cols, 100)
-            self.assertLessEqual(record.y + record.rows, 28)
+            self.assertLessEqual(record.y + record.rows, 27)  # 30 rows minus strips and separator
             self.assertGreaterEqual(record.y, 0)
 
     async def test_dragging_the_corner_resizes(self):
@@ -732,6 +740,316 @@ class InteractionTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(b.widget.has_class("active"))
 
 
+class BlankModal(ModalScreen):
+    """A screen pushed over the desktop: it takes the release of a press the desktop opened."""
+
+    def compose(self):
+        yield Static("the dialog", id="dialog")
+
+
+class MouseHygieneTest(unittest.IsolatedAsyncioTestCase):
+    """Drag-select and window drags may outlive the mouse-up that was supposed to end them.
+
+    Three facts about textual 8.2.8, each measured on this tree, drive everything below:
+
+    * a `MouseDown` on a widget whose `ALLOW_SELECT` is True arms a drag-select on the **screen**,
+      and only a `MouseUp` that reaches *that same screen* lowers it;
+    * `Screen.selections` and the in-flight `_select_state` are pruned by nobody when the widgets
+      they name are removed, and a detached widget's `text_selection` — the property Textual's own
+      `visual.get_strips` reads when it paints — raises `NoScreen: node has no screen` (measured by
+      reading it back from this tree);
+    * while `App.mouse_captured` names a widget that is gone, `Screen._forward_event` fails its
+      `find_widget`, answers `set_focus(None)` and **drops every later mouse event**.
+
+    The symptom the owner reported — a window drag that "starts a drag-select and never releases
+    it", and a crash when a window holding selected text is closed — is those three facts.
+    """
+
+    async def test_dragging_the_title_bar_selects_no_text(self):
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            record = await open_window(app, pilot, "a")
+            layer = screen.query_one(WindowLayer)
+            title_bar = record.widget.query_one(TitleBar)
+            start = record.geometry
+            await pilot.mouse_down(title_bar, offset=(3, 0))
+            await pilot.pause()
+            self.assertFalse(screen._selecting, "grabbing chrome armed a text drag")
+            await pilot.hover(layer, offset=(start[0] + 40, start[1] + 12))
+            await pilot.pause()
+            self.assertGreater(record.widget.move_events, 0, "the window did not move")
+            self.assertEqual(dict(screen.selections), {}, "the window drag selected the desktop")
+            self.assertFalse(screen._selecting)
+            await pilot.mouse_up(layer, offset=(start[0] + 40, start[1] + 12))
+            await pilot.pause()
+            self.assertFalse(screen._selecting)
+            self.assertIsNone(app.mouse_captured)
+
+    async def test_dragging_the_corner_selects_no_text(self):
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            record = await open_window(app, pilot, "a", cols=40, rows=10)
+            layer = screen.query_one(WindowLayer)
+            grip = (record.x + record.cols - 1, record.y + record.rows - 1)
+            await pilot.mouse_down(record.widget, offset=(record.cols - 1, record.rows - 1))
+            await pilot.pause()
+            await pilot.hover(layer, offset=(grip[0] + 10, grip[1] + 6))
+            await pilot.pause()
+            self.assertEqual((record.cols, record.rows), (50, 16))
+            self.assertEqual(dict(screen.selections), {}, "the resize drag selected the desktop")
+            self.assertFalse(screen._selecting)
+
+    async def test_chrome_grab_leaves_a_finished_selection_alone_but_never_extends_it(self):
+        """The chrome is not content, and the user's finished selection is still theirs."""
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            record = await open_window(app, pilot, "a")
+            layer = screen.query_one(WindowLayer)
+            body = record.widget.query_one(".window-content")
+            await pilot.mouse_down(body, offset=(0, 1))
+            await pilot.hover(layer, offset=(body.region.x + 12, body.region.y + 1))
+            await pilot.mouse_up(layer, offset=(body.region.x + 12, body.region.y + 1))
+            await pilot.pause()
+            self.assertFalse(screen._selecting)
+            self.assertTrue(screen.selections, "the body drag should have selected the body")
+            frozen = dict(screen.selections)
+            # grab the title bar and sweep the pointer across the desktop
+            await pilot.mouse_down(record.widget.query_one(TitleBar), offset=(3, 0))
+            await pilot.hover(layer, offset=(record.x + 60, record.y + 20))
+            await pilot.hover(layer, offset=(record.x + 2, record.y + 2))
+            await pilot.mouse_up(layer, offset=(record.x + 2, record.y + 2))
+            await pilot.pause()
+            self.assertEqual(dict(screen.selections), frozen,
+                             "moving a window rewrote the selection the user had made")
+
+    async def test_closing_a_window_drops_the_selection_it_held(self):
+        """The reported crash shape: a selection whose widgets have effectively vanished."""
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            record = await open_window(app, pilot, "a")
+            layer = screen.query_one(WindowLayer)
+            body = record.widget.query_one(".window-content")
+            await pilot.mouse_down(body, offset=(0, 0))
+            await pilot.hover(layer, offset=(body.region.x + 10, body.region.y + 1))
+            await pilot.pause()
+            self.assertTrue(screen._selecting, "no drag was in flight to begin with")
+            screen.window_manager.close(record)
+            await pilot.pause()
+            self.assertEqual(dict(screen.selections), {},
+                             "a closed window left its highlight behind")
+            self.assertFalse(any(not widget.is_attached for widget in screen.selections))
+            self.assertFalse(screen._selecting, "the vanished selection stayed latched")
+            # and the pointer must not resurrect it: motion after the close selects nothing
+            await pilot.hover(layer, offset=(60, 20))
+            await pilot.hover(layer, offset=(12, 8))
+            await pilot.pause()
+            self.assertEqual(dict(screen.selections), {})
+            self.assertFalse(screen._selecting)
+            self.assertIsNone(app._exception)
+
+    async def test_closing_a_dragged_window_gives_the_mouse_back(self):
+        """A window removed mid-drag: its release can never arrive, so the drag must not wait for it."""
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            record = await open_window(app, pilot, "a")
+            layer = screen.query_one(WindowLayer)
+            await pilot.mouse_down(record.widget.query_one(TitleBar), offset=(3, 0))
+            await pilot.hover(layer, offset=(record.x + 30, record.y + 10))
+            await pilot.pause()
+            self.assertIs(app.mouse_captured, record.widget)
+            window = record.widget
+            keep = await open_window(app, pilot, "b")
+            frozen = keep.geometry
+            screen.window_manager.close(record)
+            await pilot.pause()
+            self.assertIsNone(app.mouse_captured, "a removed window kept the mouse")
+            self.assertIsNone(window._drag)
+            # the surviving window must not be dragged by the next pointer movement
+            await pilot.hover(layer, offset=(keep.x + 50, keep.y + 16))
+            await pilot.pause()
+            self.assertEqual(keep.geometry, frozen, "a later window inherited the lost drag")
+            self.assertIsNone(app._exception)
+
+    async def test_a_lost_release_ends_at_the_next_press(self):
+        """The SGR protocol reports one press per release, so a second press proves the first release was lost."""
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            record = await open_window(app, pilot, "a")
+            layer = screen.query_one(WindowLayer)
+            title_bar = record.widget.query_one(TitleBar)
+            await pilot.mouse_down(title_bar, offset=(3, 0))
+            await pilot.hover(layer, offset=(record.x + 24, record.y + 8))
+            await pilot.pause()
+            dragged = record.geometry
+            self.assertIsNotNone(record.widget._drag)
+            # no mouse_up: the byte never arrived. The next press anywhere ends the old drag —
+            # and `Pilot.mouse_down` posts its own move first, which is exactly the last motion
+            # the terminal would report while it still believed the button was down.
+            landing = (record.x + 60, record.y + 30)
+            await pilot.mouse_down(layer, offset=landing)
+            await pilot.pause()
+            self.assertIsNone(record.widget._drag, "the drag survived the press that replaced it")
+            self.assertIsNone(app.mouse_captured, "the capture survived the press that replaced it")
+            pinned = record.geometry
+            self.assertNotEqual(pinned, dragged)  # the drag ran up to the press, and no further
+            # A release at the press's own offset is an ordinary click, and 8.2.8's rule for that
+            # is to drop the highlight: after it the desktop is back to a clean state.
+            await pilot.mouse_up(layer, offset=landing)
+            await pilot.pause()
+            self.assertFalse(screen._selecting, "a properly closed click left the latch up")
+            self.assertEqual(dict(screen.selections), {})
+            await pilot.hover(layer, offset=(6, 4))
+            await pilot.hover(layer, offset=(70, 24))
+            await pilot.pause()
+            self.assertEqual(record.geometry, pinned, "the pointer still dragged the window")
+
+    async def test_hiding_a_dragged_window_releases_the_mouse(self):
+        """A `display: none` window is out of the hit test, so its own release can never find it."""
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            manager = screen.window_manager
+            record = await open_window(app, pilot, "a")
+            layer = screen.query_one(WindowLayer)
+            await pilot.mouse_down(record.widget.query_one(TitleBar), offset=(3, 0))
+            await pilot.hover(layer, offset=(record.x + 20, record.y + 6))
+            await pilot.pause()
+            self.assertTrue(manager.minimise(record))
+            await pilot.pause()
+            self.assertIsNone(app.mouse_captured, "a minimised window kept the mouse")
+            self.assertIsNone(record.widget._drag)
+
+    async def test_a_release_on_another_screen_does_not_latch_the_desktop(self):
+        """Press on the desktop, release on a dialog: the desktop never sees the release."""
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            record = await open_window(app, pilot, "a")
+            layer = screen.query_one(WindowLayer)
+            body = record.widget.query_one(".window-content")
+            await pilot.mouse_down(body, offset=(0, 0))
+            await pilot.hover(layer, offset=(body.region.x + 8, body.region.y + 1))
+            await pilot.pause()
+            self.assertTrue(screen._selecting, "the drag was never armed")
+            app.push_screen(BlankModal())
+            await pilot.pause()
+            await pilot.mouse_up(app.screen, offset=(10, 5))  # the dialog gets the release
+            await pilot.pause()
+            app.pop_screen()
+            await pilot.pause()
+            self.assertIs(app.screen, screen)
+            self.assertFalse(screen._selecting, "the desktop kept latching a finished drag")
+            before = dict(screen.selections)
+            await pilot.hover(layer, offset=(60, 18))
+            await pilot.hover(layer, offset=(10, 6))
+            await pilot.pause()
+            self.assertEqual(dict(screen.selections), before, "the pointer went on selecting")
+
+    async def test_the_body_is_still_selectable_content(self):
+        """The fix is about chrome and lost releases, never about taking selection away from apps."""
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            record = await open_window(app, pilot, "a")
+            layer = screen.query_one(WindowLayer)
+            body = record.widget.query_one(".window-content")
+            self.assertTrue(body.allow_select)
+            await pilot.mouse_down(body, offset=(0, 1))
+            await pilot.hover(layer, offset=(body.region.x + 12, body.region.y + 1))
+            await pilot.mouse_up(layer, offset=(body.region.x + 12, body.region.y + 1))
+            await pilot.pause()
+            self.assertTrue(screen.selections, "a body drag stopped selecting text")
+            self.assertIsNotNone(screen.get_selected_text())
+            self.assertFalse(screen._selecting)
+
+    async def test_a_stuck_drag_yields_to_the_next_press(self):
+        """A press while a drag is still in flight is proof the previous release was lost.
+
+        Measured on 8.2.8: `Screen._forward_event` routes a `MouseDown` to the *capturing*
+        widget rather than to whatever is under the pointer, so a stuck capture cannot be handed
+        over to the window the user is now aiming at — the press that finds it can only end it.
+        What this pins is the part the desktop owns: after that press the stuck window holds no
+        drag, nobody holds the mouse, and pointer motion moves nothing again.
+
+        Deliberately no geometry assertions here: a moved window's place in the compositor is
+        refreshed on the next layout pass, so which widget a synthetic press lands on right after
+        a drag is Textual's business, not the desktop's, and the house rule in this file's
+        docstring (aim at the layer, not at a widget that has just moved) exists for that reason.
+        """
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            layer = screen.query_one(WindowLayer)
+            record = await open_window(app, pilot, "a")
+            await pilot.mouse_down(layer, offset=(record.x + 3, record.y + 1))
+            await pilot.hover(layer, offset=(record.x + 20, record.y + 8))
+            await pilot.pause()
+            self.assertIsNotNone(record.widget._drag, "the first press did not arm a drag")
+            self.assertIs(app.mouse_captured, record.widget)
+
+            await pilot.mouse_down(layer, offset=(record.x + 30, record.y + 14))
+            await pilot.pause()
+            self.assertIsNone(record.widget._drag, "the drag survived the press that replaced it")
+            self.assertIsNone(app.mouse_captured, "the capture survived the press that replaced it")
+            self.assertFalse(screen._selecting, "a press left the selection latch up")
+            settled = record.geometry
+            await pilot.hover(layer, offset=(6, 4))
+            await pilot.hover(layer, offset=(70, 24))
+            await pilot.pause()
+            self.assertEqual(record.geometry, settled, "the pointer still dragged the window")
+
+    async def test_the_release_door_closes_when_the_capture_moves(self):
+        """The `MouseRelease` door itself: 8.2.8 tells the *previous* capturer that it lost.
+
+        A scrollbar drag, an `Input` caret drag or any other widget that captures the mouse
+        replaces a window's stuck capture without that window ever seeing a `MouseUp`; Textual's
+        contract is the `MouseRelease` it posts to the widget it displaced (verified in
+        `App.capture_mouse`, and measured here: the message arrives, the drag is gone, the window
+        stops following the pointer). The door is driven directly because it is a contract, not a
+        gesture: making it depend on where a synthetic press lands would test the compositor.
+        """
+        app = make_app()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            layer = screen.query_one(WindowLayer)
+            record = await open_window(app, pilot, "a")
+            await pilot.mouse_down(layer, offset=(record.x + 3, record.y + 1))
+            await pilot.hover(layer, offset=(record.x + 18, record.y + 6))
+            await pilot.pause()
+            self.assertIsNotNone(record.widget._drag)
+            pinned = record.geometry
+            app.capture_mouse(screen)  # displaced, exactly as another capturer displaces it
+            await pilot.pause()
+            self.assertIsNone(record.widget._drag, "MouseRelease did not end the drag")
+            await pilot.hover(layer, offset=(record.x + 40, record.y + 14))
+            await pilot.pause()
+            self.assertEqual(record.geometry, pinned, "a displaced window went on being dragged")
+
+    async def test_chrome_declares_itself_not_selectable(self):
+        """The declaration is the fix, so the classes are pinned, not just their behaviour."""
+        self.assertFalse(TitleBar.ALLOW_SELECT)
+        self.assertFalse(CloseButton.ALLOW_SELECT)
+        self.assertTrue(Window.ALLOW_SELECT)  # the frame: content may still be swept
+        self.assertTrue(PlaceholderBody("x").allow_select)
+
+
 class KeyboardTest(unittest.IsolatedAsyncioTestCase):
     async def test_tab_cycles_windows(self):
         app = make_app()
@@ -856,12 +1174,13 @@ class TerminalSizeTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             manager = app.screen.window_manager
             records = [await open_window(app, pilot, f"w{n}") for n in range(3)]
-            self.assertEqual(manager.area, (80, 22))
+            # the §7 floor's area: 24 rows minus panel, separator row and taskbar.
+            self.assertEqual(manager.area, (80, 21))
             for record in records:
                 self.assertGreaterEqual(record.content_size[0], 10)
                 self.assertGreaterEqual(record.content_size[1], 3)
                 self.assertLessEqual(record.x + record.cols, 80)
-                self.assertLessEqual(record.y + record.rows, 22)
+                self.assertLessEqual(record.y + record.rows, 21)
             self.assertTrue(app.query("#window-layer"))
             self.assertTrue(app.query(DesktopPanel))
 
@@ -897,13 +1216,16 @@ class TerminalSizeTest(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(record.y, 0)
 
     async def test_desktop_area_is_rows_minus_the_two_strips(self):
+        """§4's arithmetic, with the panel's post-P23 separator row counted: the name keeps
+        the two *strips* it was written for; the third subtracted line is the `margin-bottom`
+        row under the panel (`shell/panel.py`), space rather than a strip."""
         app = make_app()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            self.assertEqual(app.screen.window_manager.area, (100, 28))
+            self.assertEqual(app.screen.window_manager.area, (100, 27))
             await pilot.resize_terminal(110, 35)
             await pilot.pause()
-            self.assertEqual(app.screen.window_manager.area, (110, 33))
+            self.assertEqual(app.screen.window_manager.area, (110, 32))
 
 
 class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):

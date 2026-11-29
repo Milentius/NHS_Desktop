@@ -1,0 +1,29 @@
+{
+  "_note": "Solarized dark (§6 themes-as-files): the canonical base03 ground with base1 ink, accents on the official hue assignments. ANSI downgrade keeps the terminal's own palette, as the house themes do.",
+  "name": "solarized-dark",
+  "dark": true,
+  "colors": {
+    "primary": "#268BD2",
+    "secondary": "#6C71C4",
+    "accent": "#CB4B16",
+    "warning": "#B58900",
+    "error": "#DC322F",
+    "success": "#859900",
+    "foreground": "#93A1A1",
+    "background": "#002B36",
+    "surface": "#073642",
+    "panel": "#0F4B5C"
+  },
+  "ansi": {
+    "primary": "blue",
+    "secondary": "magenta",
+    "accent": "red",
+    "warning": "yellow",
+    "error": "red",
+    "success": "green",
+    "foreground": "default",
+    "background": "default",
+    "surface": "default",
+    "panel": "default"
+  }
+}

@@ -319,6 +319,20 @@ class EditorDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(view.dirty)
         self.assertEqual(view.path, path)
 
+    async def test_a_python_file_stays_plain_text_notepad_has_no_grammar(self) -> None:
+        """The Notepad half of the post-P23 pair: the IDE declares languages, the Editor never
+        does. `language` is a per-instance reactive, nothing in this app ever sets it here,
+        and Textual only tokenizes/colours when it holds — so the contract to pin is that the
+        editor's area keeps *no* language and *no* highlight query, whatever the suffix says."""
+        path = self.root / "script.py"
+        path.write_text("import os\nprint(os.getcwd())\n", encoding="utf-8")
+        view = await self._open_editor()
+        view.open_path(path)
+        self.assertTrue(await wait_until(lambda: view.opens == 1, self.pilot, timeout=10))
+        self.assertEqual(view.area.text, "import os\nprint(os.getcwd())\n")
+        self.assertIsNone(view.area.language, "no language is configured, ever (§10)")
+        self.assertIsNone(view.area._highlight_query, "and nothing is being highlighted")
+
     async def test_typing_marks_dirty_and_the_status_says_so(self) -> None:
         path = self.root / "a.txt"
         path.write_text("abc", encoding="utf-8")
@@ -1280,6 +1294,77 @@ class SearchReplacePerfTest(unittest.IsolatedAsyncioTestCase):
                 f"the control's worst hop was only {max(drift):.0f} ms — the real gate's p95 "
                 "assertion above therefore catches nothing",
             )
+
+
+class EditorFaceConfigTest(unittest.IsolatedAsyncioTestCase):
+    """The Control Panel's Editor category, *consumed*: face and colours reach the text area.
+
+    `test_settings_app.py` proves these keys persist; this class proves they affect the real
+    window — `EditorView.compose` reads them, colours land on the widget's own styles, and the
+    desktop theme (the `nhsd-night` ground, the `$primary` chrome) is untouched by them (§7's
+    rule that a setting must do something, and §4's rule that it must not do *more*).
+    """
+
+    size = (100, 30)
+
+    async def asyncSetUp(self) -> None:
+        from tests.helpers import close_nhsd_handlers
+
+        close_nhsd_handlers()
+        self.addCleanup(close_nhsd_handlers)
+        self._tmp = tempfile.mkdtemp(prefix="nhsd-editor-face-")
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        self.root = Path(self._tmp)
+        self.patches = mock.patch.dict(os.environ, desktop_env(self.root), clear=False)
+        self.patches.start()
+        self.addCleanup(self.patches.stop)
+        from nhsd.settings import Config, EditorSettings
+
+        self.app = NhsdApp(config=Config(editor=EditorSettings(
+            soft_wrap=True, show_line_numbers=True, foreground="green", background="#272822",
+        )))
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.workspace: WorkspaceScreen = self.app.screen
+        self.addAsyncCleanup(self._close)
+
+    async def _close(self) -> None:
+        try:
+            await self._session.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - teardown of a torn-down app
+            pass
+
+    async def _editor_area(self) -> EditorTextArea:
+        await self.workspace.context.open_app("editor")
+        await self.pilot.pause()
+        view = self.workspace.window_manager.record_for_app("editor").content
+        return view.query_one("#editor-area", EditorTextArea)
+
+    async def test_configured_face_lands_in_the_text_area(self) -> None:
+        from textual.color import Color
+
+        area = await self._editor_area()
+        self.assertTrue(area.soft_wrap)
+        self.assertTrue(area.show_line_numbers)
+        # `get_rule` is the set-vs-inherited probe: TextArea's own DEFAULT_CSS writes the
+        # theme's values at mount (measured on 8.2.8), so equality with a theme colour would
+        # prove nothing; these are the *explicit* rules the Control Panel's values produced.
+        self.assertEqual(area.styles.get_rule("color"), Color.parse("green"))
+        self.assertEqual(area.styles.get_rule("background"), Color.parse("#272822"))
+        # The desktop never heard about it: boot theme intact, still nhsd-night.
+        self.assertEqual(self.app.theme, "nhsd-night")
+        self.assertEqual(self.workspace.config.theme.name, "nhsd-night")
+
+    async def test_f2_still_toggles_per_window_over_the_configured_default(self) -> None:
+        view = await self.workspace.context.open_app("editor")
+        await self.pilot.pause()
+        view = self.workspace.window_manager.record_for_app("editor").content
+        area = view.query_one("#editor-area", EditorTextArea)
+        self.assertTrue(area.soft_wrap)  # the configured default, not the old hardcoded False
+        await self.pilot.press("f2")
+        self.assertFalse(area.soft_wrap)  # the flip stays per-window (post-P23 behaviour)
+        self.assertTrue(self.workspace.config.editor.soft_wrap)  # and never writes config
 
 
 if __name__ == "__main__":

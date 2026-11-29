@@ -835,6 +835,20 @@ class RegistryRuleTest(unittest.TestCase):
         self.assertEqual(importers, {"nhsd/shell/workspace.py"},
                          "the start menu grew an import path around the shell")
 
+    def test_the_desktop_tiles_reach_the_desktop_through_the_shell_only(self):
+        """Post-P23 enhancement, same boundary rule as the start menu and the tray view: the
+        tile grid is a shell surface mounted in the window layer, not an application — only
+        the shell imports it, and the entries it paints stay registry/settings *data* (§3)."""
+        importers = set()
+        for path in PACKAGE_ROOT.rglob("*.py"):
+            if "__pycache__" in path.parts:
+                continue
+            targets = absolute_import_targets(path)
+            if any(t.startswith("nhsd.widgets.tiles") for t in targets):
+                importers.add(str(path.relative_to(PROJECT_ROOT)))
+        self.assertEqual(importers, {"nhsd/shell/workspace.py"},
+                         "the desktop tiles grew an import path around the shell")
+
     def test_the_shell_holds_no_app_specific_branching(self):
         """P2's `_build_app` if-chain and id→record map are gone (§11 P3); neither may come back."""
         source = (PACKAGE_ROOT / "shell" / "workspace.py").read_text(encoding="utf-8")

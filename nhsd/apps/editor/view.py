@@ -59,6 +59,7 @@ from textual.worker import NoActiveWorker, get_current_worker
 from nhsd.apps.editor.text_area import EditorTextArea, find_backward, find_forward, plan_replacements
 from nhsd.services.files import DocumentSave, FileService
 from nhsd.services.notify import Severity
+from nhsd.settings import EditorSettings
 from nhsd.util import osc52
 from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit, strip_control
@@ -300,8 +301,50 @@ class EditorView(Vertical):
 
     # -- structure --------------------------------------------------------------------
 
+    def _editor_settings(self) -> EditorSettings:
+        """The editor's own face from the live config (Control Panel: Editor category).
+
+        A desktop without the section — a bare harness, an older stub — gets the shipped
+        defaults, which are exactly the values this file hardcoded before the section existed:
+        wrap off, no line numbers, colours inherited from the desktop theme. Reading the live
+        object at compose time is the whole consumer: the Control Panel's `new window` tag means
+        a window opened after the edit paints with it, and this one keeps what it mounted.
+        """
+        config = getattr(self._desktop, "config", None)
+        settings = getattr(config, "editor", None)
+        return settings if settings is not None else EditorSettings()
+
+    def _apply_face_colour(self, area: EditorTextArea, settings: EditorSettings) -> None:
+        """Editor-only colours, set as styles on this widget — never on the theme (§6).
+
+        `theme.*` owns everything the desktop paints; these two strings own only the text area's
+        ink and ground, so green-on-black notes can live beside an untouched NHS-blue panel. The
+        schema already refused malformed shapes; a name that still does not parse here degrades
+        to the theme's own colours with a note — colour never bricks the editor (§11 P13).
+        """
+        if settings.foreground:
+            try:
+                area.styles.color = settings.foreground
+            except Exception:  # noqa: BLE001 - Textual's parser, not ours to enumerate
+                self._note = _("editor foreground colour ignored")
+        if settings.background:
+            try:
+                area.styles.background = settings.background
+            except Exception:  # noqa: BLE001 - ditto
+                self._note = _("editor background colour ignored")
+
     def compose(self):
-        area = EditorTextArea(soft_wrap=False, show_line_numbers=False, id="editor-area")
+        # Notepad, by name and by construction: `language=None` is stated rather than left to
+        # the default because the IDE next door *does* declare languages — the basic editor is
+        # the plain-text half of the pair, with no syntax highlighting configured or inherited
+        # (the `language` reactive is per-instance, and nothing in this app ever sets it here).
+        # The face — wrap, line numbers, colours — comes from the Control Panel's editor
+        # section; its defaults are exactly what this line hardcoded before that section existed.
+        settings = self._editor_settings()
+        area = EditorTextArea(soft_wrap=settings.soft_wrap,
+                              show_line_numbers=settings.show_line_numbers, language=None,
+                              id="editor-area")
+        self._apply_face_colour(area, settings)
         # §11 P7: the reference is cached because the *session* may ask for `save_state` while
         # the desktop is tearing down — by then the screen's own prune has emptied this view's
         # DOM, and a query would answer None where the buffer (still alive as an object) is

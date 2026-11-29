@@ -154,16 +154,29 @@ class ViewFixture(unittest.IsolatedAsyncioTestCase):
     async def select(self, name: str) -> FileEntry:
         """Put the cursor on a row, the way the keyboard does it.
 
-        Actions read the live cursor (`view.current()`), so a test that wants an entry acted upon has to
-        move the cursor rather than assign an attribute — otherwise the test would be steering the cache
-        instead of the thing the user sees.
+        Actions read the live cursor (`view.current()`), so a test that wants an entry acted
+        upon has to move the cursor rather than assign an attribute — otherwise the test would
+        be steering the cache instead of the thing the user sees.
+
+        The move is re-applied inside a bounded wait, the §11 P6 counting-not-hoping pattern
+        applied to the cursor: the mkdir/watcher round-trip can land a `FileMonitor` refresh
+        *between* `move_cursor` and the highlight's delivery, and `DataTable._clear` resets
+        the cursor to row 0 — measured full-suite (load-widened) the one-shot move then
+        reported the first entry. The page slice is re-read each hop, so a mid-wait repaint
+        that *adds* the wanted row is followed, not raced; the assert stays the real gate.
         """
-        window = self.view.page_slice()
-        index = [entry.name for entry in window].index(name)
-        self.view.query_one(DataTable).move_cursor(row=index)
-        await self.pilot.pause()
-        entry = self.view.current()
-        self.assertEqual(entry.name, name, f"cursor landed on {entry and entry.name!r}")
+        table = self.view.query_one(DataTable)
+        entry = None
+        for _ in range(60):
+            names = [e.name for e in self.view.page_slice()]
+            if name in names:
+                table.move_cursor(row=names.index(name))
+            await self.pilot.pause(0.02)
+            entry = self.view.current()
+            if entry is not None and entry.name == name:
+                break
+        self.assertIsNotNone(entry, f"{name}: the table never held a cursor at all")
+        self.assertEqual(entry.name, name, f"cursor landed on {entry.name!r}")
         return entry
 
     async def clear_selection(self) -> None:

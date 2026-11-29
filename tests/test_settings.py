@@ -136,5 +136,68 @@ class OverridesTest(unittest.TestCase):
         self.assertEqual(warnings, [])
 
 
+class ControlPanelSectionsTest(unittest.TestCase):
+    """The redesign's two new sections: defaults reproduce the pre-panel windows exactly (§6).
+
+    `editor` and `ide` are the Control Panel's answer to "expose the appearance of the
+    applications without touching the desktop": the shipped values are the ones `apps/editor`
+    and `apps/ide` hardcoded before these sections existed, and the colour strings are validated
+    by *shape* here and resolved by the widget that paints them — the same split §6 draws for
+    theme names (§6: degrade, never brick).
+    """
+
+    def test_editor_defaults_match_the_hardcoded_pre_panel_face(self):
+        from nhsd.settings import EditorSettings
+
+        config = default_config()
+        self.assertEqual(config.editor, EditorSettings())
+        self.assertFalse(config.editor.soft_wrap)  # what compose passed literally before
+        self.assertFalse(config.editor.show_line_numbers)
+        self.assertEqual(config.editor.foreground, "")  # empty ⇒ inherit the desktop theme
+        self.assertEqual(config.editor.background, "")
+
+    def test_ide_defaults_match_the_hardcoded_pre_panel_face(self):
+        from nhsd.settings import IdeSettings
+
+        config = default_config()
+        self.assertEqual(config.ide, IdeSettings())
+        self.assertTrue(config.ide.show_file_tree)
+        self.assertTrue(config.ide.show_line_numbers)
+        self.assertTrue(config.ide.soft_wrap)  # Textual's own default, which the IDE had
+        self.assertTrue(config.ide.syntax_highlighting)
+
+    def test_colour_shape_is_validated_and_normalised(self):
+        config, warnings = validate(
+            {"editor": {"foreground": "Green", "background": "#272822"}}
+        )
+        self.assertEqual(warnings, [])
+        self.assertEqual(config.editor.foreground, "green")  # names lower-cased, stored as data
+        self.assertEqual(config.editor.background, "#272822")
+
+    def test_bad_colour_shapes_reset_to_inherit_with_a_warning(self):
+        for bad in ("hsl(120, 100%, 50%)", "##00ff00", "bright green!", "rgb(0,255,0)", "#12345"):
+            config, warnings = validate({"editor": {"background": bad}})
+            self.assertEqual(config.editor.background, "", f"{bad!r} slipped through the shape check")
+            self.assertTrue(any("editor.background" in w for w in warnings), (bad, warnings))
+
+    def test_non_string_colour_is_flagged_not_stored(self):
+        config, warnings = validate({"editor": {"background": 42}})
+        self.assertEqual(config.editor.background, "")
+        self.assertTrue(any("background" in w for w in warnings))
+
+    def test_editor_and_ide_sections_survive_the_override_round_trip(self):
+        config, _ = validate({"editor": {"soft_wrap": True, "background": "#000000"},
+                              "ide": {"show_file_tree": False}})
+        saved = overrides_of(config)
+        self.assertEqual(
+            saved,
+            {"editor": {"soft_wrap": True, "background": "#000000"},
+             "ide": {"show_file_tree": False}},
+        )
+        restored, warnings = validate(saved)
+        self.assertEqual(restored, config)
+        self.assertEqual(warnings, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -63,6 +63,22 @@ class StartupTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.size, Size(80, 24))
             self.assertIsInstance(app.screen, WorkspaceScreen)
 
+    async def test_top_bar_is_separated_from_the_desktop_body(self):
+        """Post-P23 refinement: the panel and the tile grid both wear `$panel`; a full row of
+        screen background between them (`DesktopPanel`'s `margin-bottom`) keeps the top bar
+        reading as a strip. Asserted as regions — layout state, not pixels, the `test_wm.py`
+        convention — and the taskbar's row is the same single row it always was."""
+        app = NhsdApp()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            panel = app.screen.query_one(DesktopPanel)
+            layer = app.screen.query_one(WindowLayer)
+            taskbar = app.screen.query_one(Taskbar)
+            self.assertEqual(panel.region.height, 1, "the strip itself stays one row")
+            self.assertEqual(layer.region.y - (panel.region.y + panel.region.height), 1,
+                             "exactly one separator row under the top bar")
+            self.assertEqual(taskbar.region.height, 1, "the bottom strip took nothing from it")
+
     async def test_smaller_terminal_shows_only_the_too_small_state(self):
         app = NhsdApp()
         async with app.run_test(size=(79, 23)) as pilot:

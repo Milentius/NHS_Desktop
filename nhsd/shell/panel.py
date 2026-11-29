@@ -10,7 +10,10 @@ refactor moved it up here, where the taskbar's right end belongs to the tray and
 line sits flush right whenever it fits and yields its *tail* at the screen edge when it does not
 — the same §7 discipline the strip always kept.
 
-Still one row, one write per change, normal flow, no dock (§4).
+Still one row of content, one write per change, normal flow, no dock (§4) — plus, since the
+desktop-tiles enhancement, one row of *space* under it (`margin-bottom`): the panel and the
+tile grid share `$panel`, and without the separator the top bar and the grid's first row
+painted as one band.
 
 Post-P23 enhancement: the clock left this row for the taskbar's bottom-right
 (`shell/taskbar.py:ClockChip`) — moved, not duplicated. `shell.show_clock` gates the chip
@@ -121,6 +124,12 @@ class DesktopPanel(Horizontal):
     DesktopPanel {
         height: 1;
         padding: 0 1;
+        /* Post-P23 enhancement: one row of screen background between the strip and the
+           desktop body. Both the panel and the tile grid wear `$panel`, so without a gap
+           the top bar and the first tile row painted as one band and the strip stopped
+           reading as a strip. The separator is an empty row — margin is not content, the
+           panel stays one row, and the `1fr` window layer absorbs the cell. */
+        margin-bottom: 1;
         background: $panel;
         color: $text;
     }

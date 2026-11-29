@@ -1,19 +1,41 @@
 # Environment (architecture.md §2: never commit a virtualenv)
 .venv/
+.venv-*/
+venv/
+env/
+
+# Secrets / local config. Values are name-only by design, but never publish the file.
+.env
+.env.*
+*.env
+!.env.example
 
 # Python bytecode
 __pycache__/
 *.py[cod]
+*.so
 
 # Test / coverage artifacts
 .pytest_cache/
+.hypothesis/
 .coverage
+.coverage.*
 htmlcov/
+coverage.xml
+.tox/
+.nox/
+*.perf
+
+# Type / lint caches
+.mypy_cache/
+.ruff_cache/
+.cache/
 
 # Build artifacts
 *.egg-info/
 build/
 dist/
+pip-wheel-metadata/
 
 # P22: debhelper staging + the vendored-wheel build cache (the wheels are a
 # re-fetchable prerequisite pinned by debian/vendor-requirements.txt — binary
@@ -27,7 +49,45 @@ debian/vendor/
 
 # Local scratch
 *.swp
+*.swo
+*~
+*.orig
+*.rej
 .DS_Store
+Thumbs.db
+scratch/
+tmp/
+/tmp_*
+*.pid
+keys.log
+tmp_repro/
 
-# AI workspace / temporary tooling
+# NHSD runtime state (window/session restore, logs written by the desktop)
+*.nhsd-session
+*.nhsd-session.json
+session.json
+*.log
+
+# AI tool working dirs — never the developer's source, always regenerable.
+# opencode.json / AGENTS.md are project config and SHOULD stay tracked.
 .qwen/
+.qoder/
+.opencode/
+.aider*
+.claude/
+.cursor/
+.windsurf/
+.codex/
+.bloop/
+.continue/
+ROSEBUD/
+IFLOW.md
+CLAUDE.local.md
+
+# Editors
+.vscode/
+.idea/
+*.sublime-*
+
+# NOTE: do NOT ignore *.raw — tests/fixtures/term/*.raw are recorded wire
+# captures the conformance suite replays. They are load-bearing.

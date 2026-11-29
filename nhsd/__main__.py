@@ -99,6 +99,16 @@ def main(argv: list[str] | None = None) -> int:
     for warning in service.warnings:
         logger.warning("configuration: %s", warning)
 
+    # §7 post-P23 orphan containment (architecture/development-notes.md, 2026-11-29): a previous
+    # instance exits now only if its identity is proven from nhsd's own private record AND its
+    # terminal is demonstrably destroyed — then this startup records itself for the next one.
+    # Refuses on any doubt, never fatal (§6): hygiene must not gate booting the desktop.
+    from nhsd.services.instance import reap_orphaned_instances, write_instance_record
+
+    for reaped in reap_orphaned_instances():
+        logger.info("reaped orphaned previous desktop instance (pid %s)", reaped)
+    write_instance_record()
+
     if args.debug:
         logger.debug("nhsd starting in debug mode (config: %s)", service.path)
         _note_devtools(logger)

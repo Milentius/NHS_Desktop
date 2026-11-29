@@ -23,6 +23,9 @@ APP_NAME = "nhsd"
 
 CONFIG_FILE_NAME = "config.json"
 SESSION_FILE_NAME = "session.json"
+# §7 post-P23 containment: the startup identity record for the bounded orphan reap
+# (services/instance.py) — state, like the session: safe to delete, never user data.
+INSTANCE_FILE_NAME = "instance.json"
 LOG_FILE_NAME = "nhsd.log"
 TRASH_DIR_NAME = "trash"
 # §11 P15: the path index is cache (§6: disposable, wiping loses nothing user-visible), so it
@@ -108,6 +111,11 @@ def system_config_files() -> list[Path]:
 
 def session_file() -> Path:
     return user_state_dir() / SESSION_FILE_NAME
+
+
+def instance_file() -> Path:
+    """§7 post-P23: the private startup identity record (see services/instance.py)."""
+    return user_state_dir() / INSTANCE_FILE_NAME
 
 
 def log_dir() -> Path:

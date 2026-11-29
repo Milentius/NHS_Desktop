@@ -9,7 +9,8 @@ the screen because a `textual.signal` needs a mounted DOMNode owner (§0, P1 add
 It does not know which apps exist. P2 had an id→record map and an if-chain that built each view by
 hand; P3 replaced both with `apps/registry.py`, so this file reaches the apps layer through registry
 *data* only — `DesktopContext.open_app` for launching, and since the post-P23 enhancement the
-`APPS` tuple handed to `widgets/startmenu.group_apps` for the Start menu's rows — and never names an
+`APPS` tuple handed to `widgets/startmenu.group_apps` for the Start menu's rows and to
+`widgets/tiles.tile_entries` for the desktop grid's — and never names an
 application. P7 keeps that rule while
 adding the things P7 owns: workspaces (mount the current subset, §4), the session file (restore at
 start, save on change and on quit, §11), and the desktop shutdown path (§5: one exit, the guard
@@ -53,7 +54,7 @@ from nhsd.services.notify import NotifyService, Notification, Severity
 from nhsd.services.session import SCHEMA_VERSION, SessionService
 from nhsd.services.system import SystemService
 from nhsd.services.theme import ThemeService
-from nhsd.settings import Config
+from nhsd.settings import Config, tile_shortcuts
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.panel import DesktopPanel
 from nhsd.shell.taskbar import SessionButton, StartButton, Taskbar, TrayButton, WindowButton
@@ -63,9 +64,11 @@ from nhsd.widgets.keyhelp import KeyHelpScreen
 from nhsd.widgets.notifications import NotificationHistoryScreen
 from nhsd.widgets.process import ProcessOutput
 from nhsd.widgets.startmenu import StartMenuScreen, group_apps
+from nhsd.widgets.tiles import DesktopTiles, tile_entries
 from nhsd.wm.geometry import FLOATING, TILED
 from nhsd.wm.manager import WindowManager
 from nhsd.wm.record import WindowRecord, WindowState
+from nhsd.wm.select import drop_vanished_selection, release_dead_capture
 from nhsd.wm.window import WindowLayer
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -343,7 +346,14 @@ class WorkspaceScreen(Screen):
             show_terminal_info=shell.show_terminal_info,
             show_metrics=shell.show_metrics,
         )
-        yield WindowLayer(id="window-layer")
+        # Post-P23 enhancement: the compact desktop tiles live *inside* the window layer, as
+        # its first child, so every window stacks above them in §4's DOM-order z stack. The
+        # grid's rows are registry data (§3) plus the settings' folder shortcuts — this file
+        # hands over the two lists and never names an application or a path itself.
+        yield WindowLayer(
+            DesktopTiles(tile_entries(registry.APPS, tile_shortcuts()), id="desktop-tiles"),
+            id="window-layer",
+        )
         # Post-P23 enhancement: the clock moved with `shell.show_clock` to the taskbar's right
         # end; the panel no longer paints a time.
         yield Taskbar(show_clock=shell.show_clock)
@@ -970,6 +980,13 @@ class WorkspaceScreen(Screen):
         for timer in (self._clock, self._sweep):
             if timer is not None:
                 timer.pause()
+        # Every door the desktop pushes — the palette, the Start menu, the notification history,
+        # a session or confirmation dialog, `TooSmallScreen` — takes the mouse with it: a
+        # `MouseUp` is delivered to the covering screen, never to this one, and 8.2.8 lowers a
+        # drag-select on nothing else. So the latch is broken here, on the one condition that is
+        # exact — `_selecting` is True only while a drag is armed, and a *finished* selection
+        # leaves it False, which is why a highlight the user made and kept is never touched.
+        drop_vanished_selection(self, include_in_flight=True)
 
     def on_screen_resume(self, event) -> None:
         for timer in (self._clock, self._sweep):
@@ -979,6 +996,12 @@ class WorkspaceScreen(Screen):
         if self._manager is not None:
             # The area may have changed underneath us while the desktop was hidden.
             self._manager.clamp_all_to_area()
+        # Coming back is also the moment to find a capture held by something the covered desktop
+        # removed — a window closed from a save prompt is the ordinary route, and no mouse event
+        # can report it any more: with a dead capturer `Screen._forward_event` fails its
+        # `find_widget` and drops the event before any widget is asked.
+        release_dead_capture(self.app)
+        drop_vanished_selection(self)
 
     # -- window messages (broker role) ----------------------------------------------
 
@@ -1214,6 +1237,37 @@ class WorkspaceScreen(Screen):
                 _("Start menu"),
                 _("{app} could not be opened ({error})").format(
                     app=app_id, error=type(error).__name__
+                ),
+                Severity.WARNING,
+                source="shell",
+            )
+
+    # -- desktop tiles (post-P23 enhancement) -------------------------------------------
+
+    def on_desktop_tiles_activated(self, event: DesktopTiles.Activated) -> None:
+        """A tile was activated by double-click or **enter**: launch it through §3's one door.
+
+        The message carries *entry data* (`app_id`, optional `path`), so this file never names
+        an application or branches on one: a folder entry is the same `open_app` call with the
+        P14 `path=` channel added, and the Files window's body answers `request_path`. A sync
+        handler cannot await, so the launch rides a worker — the run prompt's bridge (§8)."""
+        self.run_worker(self._open_from_tile(event.entry), exclusive=False)
+
+    async def _open_from_tile(self, entry) -> None:
+        """Same §6 shape as `_open_from_menu`: a refusal notifies, the desktop stays up."""
+        if self.context is None:
+            return  # the desktop was torn down mid-click; nothing could own a window (§3)
+        try:
+            if entry.path is None:
+                await self.context.open_app(entry.app_id)
+            else:
+                await self.context.open_app(entry.app_id, path=entry.path)
+        except Exception as error:  # noqa: BLE001 - one refused launch must not end the desktop
+            LOG.warning("desktop tiles: cannot open %s: %s", entry.app_id, type(error).__name__)
+            self.notify_service.push(
+                _("Desktop tiles"),
+                _("{app} could not be opened ({error})").format(
+                    app=entry.app_id, error=type(error).__name__
                 ),
                 Severity.WARNING,
                 source="shell",

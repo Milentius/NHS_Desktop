@@ -1,0 +1,29 @@
+{
+  "_note": "Monokai — the familiar editor palette, mapped onto nhsd's semantic roles (§6). The colors map is for 256-colour and truecolour terminals; the ansi map is the explicit 8-colour downgrade, keeping the terminal's own palette like the house themes do.",
+  "name": "monokai",
+  "dark": true,
+  "colors": {
+    "primary": "#66D9EF",
+    "secondary": "#AE81FF",
+    "accent": "#FD971F",
+    "warning": "#FD971F",
+    "error": "#F92672",
+    "success": "#A6E22E",
+    "foreground": "#F8F8F2",
+    "background": "#272822",
+    "surface": "#2E2F30",
+    "panel": "#3E3D35"
+  },
+  "ansi": {
+    "primary": "cyan",
+    "secondary": "magenta",
+    "accent": "yellow",
+    "warning": "yellow",
+    "error": "red",
+    "success": "green",
+    "foreground": "default",
+    "background": "default",
+    "surface": "default",
+    "panel": "default"
+  }
+}

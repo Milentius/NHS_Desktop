@@ -24,6 +24,15 @@ nhsd = "nhsd.__main__:main"
 # stdlib `os.execvp` and the box's own tmux. `tests/test_architecture.py` pins this set exactly.
 nhsd-tmux = "nhsd.tmux_wrapper:main"
 
+# Post-P23 IDE pass (§10): the two RUNTIME dependencies still stand — this is an *optional*
+# extra, never installed by `pip install .` and never imported by nhsd code (Textual's own
+# language loader imports the grammars when the environment has them). It buys what §10 E
+# listed as tree-sitter's trigger — the IDE's Python/Bash highlighting: `textual[syntax]` is
+# Textual's curated wheel set and 8.2.8 ships tree-sitter highlight queries for exactly these
+# languages. Install with `make venv-ide` or `pip install -e '.[syntax]'` inside `.venv` only.
+[project.optional-dependencies]
+syntax = ["textual[syntax]==8.2.8"]
+
 # P1 (§11): discovery replaces the hand-maintained package list, which silently omitted every new
 # subpackage (nhsd.wm, nhsd.widgets, and later nhsd.apps). tests/test_architecture.py verifies the
 # pattern covers every package that actually exists on disk.

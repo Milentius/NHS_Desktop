@@ -1,13 +1,22 @@
-"""Settings app (§11 P6): the primary editor for `config.json` (§6's decision made real).
+"""The Control Panel (§11 P6's Settings app, redesigned): one authoritative settings surface.
 
-The window is built from the config schema itself — `settings.Config`'s dataclasses are the row
-list, `settings.validate()` is the validator, and `ConfigService.save()` is the only writer — so
-this app exposes the settings that exist rather than inventing a second system next to the one §6
-defines. The apply-later honesty (live / new window / new launch / restart, with reasons) is
-documented in `view.py`.
+The registry id stays `settings` — the `ctrl+g` key, session files, the palette and the Start
+menu all name that id, and §6 forbids a second settings system alongside the one the schema
+defines. What changed is the screen: a category rail (General, Appearance, Desktop, Files,
+Search, Editor, IDE, System, AI) instead of one continuous list, driven by the same machinery —
+`settings.Config`'s dataclasses are still the row list (sliced per `categories.py`),
+`settings.validate()` is still the validator, and `ConfigService.save()` is still the only
+writer. Every field the old list showed is still shown, reachable, validated and persisted.
 
-`theme.name` rows are special-cased into a cycle over the *discovered* theme files, because the
-theme list is the one set of values that is data on disk, not a constant in the schema (§6).
+The window declares its own geometry the way the IDE's does: a rail plus grouped panes cannot
+be read inside the WM's 48×12 default, so the parts name `(64, 18)` with a `(40, 12)` floor,
+and the WM's clamp keeps both honest on smaller terminals (`tests/test_registry.py`'s geometry
+audit; §7's "no hard-coded terminal size" — nothing here measures the screen).
+
+`theme.name` is special-cased into a *picker* over the discovered theme files — built-ins plus
+`~/.config/nhsd/themes`, rescanned when the panel opens — because the theme list is data on
+disk, not a constant in the schema (§6), and the capability override is a desktop-tier question;
+editor and IDE colours are separate sections that only their own windows ever read.
 """
 
 from nhsd.apps import AppSpec
@@ -27,6 +36,8 @@ SPEC = AppSpec(
     category="system",
     glyphs=("w", "⚙"),
     factory=create,
+    default_size=(64, 18),  # rail (17) + pane, with room for a heading, the group headers and
+    min_size=(40, 12),      # the longest rows together — the WM clamps both on a smaller box
 )
 
 __all__ = ["SPEC", "TITLE", "SettingsView", "create"]

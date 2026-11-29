@@ -729,6 +729,17 @@ class FilesView(Vertical):
         if isinstance(path, str) and path:
             self.navigate(Path(path))
 
+    def request_path(self, path: str) -> None:
+        """§11 P14's delivery hook, answered for directories too (post-P23 desktop tiles).
+
+        `DesktopContext.open_app(id, path=…)` asks this on the window's body *after* the window
+        exists — so activating a folder tile on an already-open singleton re-navigates it
+        instead of only refocusing (§3's one path channel). The string arrives as data and
+        `navigate` expands it through the service; a vanished or non-directory path meets the
+        view's own honest refusal on the next scan, exactly like `load_state`'s stale path (§6).
+        """
+        self.navigate(path)
+
     def navigate(self, path: Union[Path, str]) -> None:
         """Point the whole view at another directory. Reads are not confined (§9 confines *changes*)."""
         resolved = self._service.expand(path)

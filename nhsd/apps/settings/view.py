@@ -1,22 +1,62 @@
-"""Settings app (§11 P6: the primary editor for `config.json`, §6's own words).
+"""The Control Panel — the redesigned §11 P6 Settings app.
 
-The screen is *driven by the schema*: its rows are built from `settings.Config`'s dataclasses, so a
-later phase that adds a knob with a consumer adds a row here automatically, and no parallel
-settings system can creep in alongside the one §6 defines. Values are validated by the same
-`settings.validate()` that loads the file at boot — the settings app cannot write a config file the
-desktop would refuse to trust later (§6: invalid settings must not corrupt the file), and a rejected
-edit changes nothing at all.
+One authoritative settings application (registry id stays `settings`, the `ctrl+g` key stays
+`ctrl+g`): what changed is the shape of the screen. The old app painted every schema field in one
+continuous list; this paints a **category rail** (left) and a **settings pane** (right). The rail
+is an `OptionList`, the pane a `ListView` — both the framework widgets this project already uses
+(`widgets/startmenu.py`, P5's list rules), so the keyboard behaves like the rest of the desktop
+and nothing here invents a second selection system (§0).
 
-Live application is declared honestly per key (§11 P6: "apply live where practical", and document
-the rest). Each row carries the answer to *who reads this setting and when*:
+The pane is a **table** (the layout pass): one row per setting, columns arithmetically aligned —
+Setting, Value, the applies-tag, and a narrow right-aligned State area. Alignment is cell
+padding, never a widget grid: `GRID_SEP` renders the visible structure and can be turned into a
+plain space without moving a column by a single cell, which is exactly the borderless-grid option
+a later style decision needs (§2 of the brief: the structure must not depend on visible borders).
+Too narrow for every column? The `when`-tag column yields first, then the cells floor — the table
+degrades at the WM's minimum the same way every nhsd surface does, and resizing repaints text
+only, never structure.
 
-* **live** — a consumer re-reads it on every use (`FileService` at each scan, the launcher at each
-  spawn) or the shell re-arms on `config.changed` (clock/sweep intervals, the theme, the size floor).
-* **new** — existing widgets/services built it into their state at construction; the next window
-  or launch gets the new value. That is *not* a restart, but pretending it were instant would be
-  a lie, so it says "new window" / "new launch".
-* **restart** — the panel composes its toggles once, and a bounded history is a `deque` with a
-  fixed `maxlen`; re-wiring either mid-session is the kind of quiet second system §2 forbids.
+The **State** column carries the origin of each value (§3): empty for the schema default, `*`
+when a non-default value *is* one of the setting's included options (a flipped boolean, an enum
+word, a theme whose file ships in the package), `-` when the value was user-authored (a typed
+number, path or colour, or a theme resolved to a file in `~/.config/nhsd/themes` — a user file
+shadowing a built-in name is user-created, and that is precisely what the marker exists to say).
+`+` is reserved by the brief and produced by nothing here. The classification is *derived* from
+the live config against `default_config()` and the theme service's discovered paths — the
+override-diff `ConfigService.save()` already writes is the whole record of what changed, so
+indicators survive closing the panel, restarting the desktop, and hand-edits of the file, with
+no second state store (§3's persistence rule, §7's no-duplication rule).
+
+What did *not* change is the machinery, and that is the point (§6, §11 P6):
+
+* **The schema still writes every row.** `build_rows` projects `settings.Config` into `Row`s —
+  kinds from the dataclass fields, option tables from the schema's enumerations, apply-later tags
+  from `_APPLIES` — and the pane paints the selected category's slice of that projection. The
+  `categories.py` table maps `section.key` → category; the coverage test pins that every field
+  lands in exactly one category, so a future app's settings join by adding a section and one
+  category line, never by rewriting this file (§7's modularity rule).
+* **One path for every change.** `_apply` → `settings.validate()` → live config →
+  `ConfigService.save()` → the `config.changed` Signal — unchanged, still the only writer (§6).
+  A reset is not a second door either: it is `_apply(row, default)` wearing a confirm dialog.
+  An invalid value still changes nothing; a rejected edit still names the schema's own reason.
+* **Appearance is honest.** The theme picker lists *discovered* theme files (built-ins plus
+  `~/.config/nhsd/themes`, §6 "themes as files"), each with a swatch rendered at the terminal's
+  real colour tier, and selecting one drives exactly the same `theme.name` row the old cycling
+  line drove — live repaint included. Editor/IDE colours are separate config sections that only
+  their own windows read; painting the panel can never recolour the desktop.
+* **The AI category is a placeholder, not a fiction.** It renders declared information lines and
+  zero settings, because no AI consumer exists yet; when one lands, `AiSettings` + one category
+  line light it up. Introducing rows that persist nothing is what §7 forbids.
+
+Keyboard and mouse map (the note line; §5's no-legend rule means nothing here explains the
+State symbols): arrows browse the rail and the pane follows; digits **1–9** jump to a category;
+**enter** (or a left-click) edits the row under the cursor — booleans flip, enums cycle,
+numbers/paths/colours prompt, themes select; **f6** switches the keyboard between rail and pane,
+**esc** parks it on the rail; a **right-click** on a row carrying `*` or `-` asks, through the
+house `ConfirmScreen`, whether to restore that one setting's default — right-click on a default
+row, a header or an unselected theme line does nothing at all, and never opens the edit prompt.
+`tab` deliberately stays the WM's window-cycle chord (§14's confirmed keys are not shadowed by
+an application).
 """
 
 from __future__ import annotations
@@ -26,14 +66,30 @@ import dataclasses
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
+from rich.cells import cell_len
 from rich.markup import escape
-from textual.containers import Vertical
-from textual.widgets import ListView, ListItem, Static
+from rich.style import Style
+from rich.text import Text
+from textual import events
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.message import Message
+from textual.widgets import ListView, ListItem, OptionList, Static
+from textual.widgets.option_list import Option
 
-from nhsd.settings import COLOR_SYSTEM_CHOICES, LAYOUT_MODES, TERMINAL_MODES, Config, default_config, validate
+from nhsd.apps.settings.categories import CATEGORIES, Category
+from nhsd.services.theme import builtin_themes_dir, user_themes_dir
+from nhsd.settings import (
+    COLOR_SYSTEM_CHOICES,
+    LAYOUT_MODES,
+    TERMINAL_MODES,
+    Config,
+    default_config,
+    validate,
+)
 from nhsd.util.i18n import _
 from nhsd.util.text import fit
-from nhsd.widgets.dialog import PromptScreen
+from nhsd.widgets.dialog import ConfirmScreen, PromptScreen
 
 #: Apply-later tags, in the row's words. The wording is the §11 P6 requirement: "if a setting cannot
 #: safely be hot-applied, document why and make the behaviour explicit." §11 P21: these constants
@@ -56,6 +112,31 @@ _PROMPT_QUESTIONS: dict[str, str] = {
     RESTART: _("{kind} · applied restart · esc cancels"),
 }
 
+#: The table's grid glyph, in exactly one cell. Every column position in the pane is cell
+#: arithmetic, never decoration: replacing this with `" "` hides the visible structure and
+#: shifts nothing — the borderless table a later style decision wants is a constant change,
+#: not a layout rewrite (§2 of the brief). Do not make it multi-cell.
+GRID_SEP = "│"
+
+#: The State column's vocabulary (§3). `STATE_DEFAULT` renders as empty space — the normal case
+#: wears no symbol. `STATE_OPTION` marks a value that *is* one of the setting's included
+#: alternatives (a flipped boolean, an enum word, a theme whose file ships with nhsd);
+#: `STATE_USER` marks a value the user authored (a typed number/path/colour, or a theme file
+#: living in `~/.config/nhsd/themes`, including one shadowing a built-in name). `"+"` is
+#: reserved for a future convention: no path in this codebase produces it, and
+#: `tests/test_settings_app.py` pins that no row ever renders it.
+STATE_DEFAULT = ""
+STATE_OPTION = "*"
+STATE_USER = "-"
+
+#: Column floors: the header words set them, content raises them up to the cap, the pane width
+#: arbitrates. `when` (the applies-tag) is the first column a narrow pane drops.
+_NAME_CAP = 24
+_VALUE_CAP = 22
+_WHEN_CAP = 10
+_VALUE_MIN = 6
+_NAME_MIN = 8
+
 
 @dataclass(frozen=True)
 class Row:
@@ -74,6 +155,49 @@ class Entry:
 
     label: str
     row: Optional[Row] = None
+
+
+@dataclass(frozen=True)
+class PaneEntry:
+    """One row of the pane, in the selected category: the column header, a group header, a
+    setting row, a theme option (the `theme.name` row rendered as the picker) or an info line
+    (blurb material — disabled, never editable, never persisted)."""
+
+    kind: str  # "grid-head" | "header" | "row" | "theme" | "info"
+    label: str = ""  # "header": plain group name (styled by `_section_head_text`);
+    # "info": prebuilt markup for prose lines (data escaped at composition)
+    row: Optional[Row] = None  # "row"
+    value: str = ""  # "theme": the theme name this line selects
+
+
+class SettingRow(ListItem):
+    """A table row that answers its mouse buttons apart (§4's reset door).
+
+    Measured on 8.2.8: `ListItem._on_click` posts `ChildClicked` for *every* button — an ordinary
+    ListItem would open the edit prompt on a right-click, the exact collision §4 forbids. The
+    subclass claims button 3 for itself (stop the event, post a bubbling `ResetRequested`) and
+    leaves every other button on the framework's own left-click path. This overrides a private
+    handler of a version-pinned framework (§0's rule: measure the API you have) — the smallest
+    supported door that keeps both clicks honest, and `tests/test_settings_app.py` proves each
+    button's route through the real event path (`Pilot.click(button=…)` travels
+    `Screen._forward_event`, the same hit-test a live terminal's mouse reports drive).
+    """
+
+    class ResetRequested(Message):
+        """Right-click on this row. The view decides whether anything is non-default to reset."""
+
+        def __init__(self, item: "SettingRow") -> None:
+            super().__init__()
+            self.item = item
+
+    def _on_click(self, event: events.Click) -> None:
+        # Button 3 is the reset ask; every other button keeps the framework's contract intact.
+        if event.button == 3:
+            event.stop()
+            event.prevent_default()
+            self.post_message(SettingRow.ResetRequested(self))
+            return
+        super()._on_click(event)
 
 
 def _kind_of(annotation: Any) -> type:
@@ -122,11 +246,29 @@ _APPLIES: dict[tuple[str, str], str] = {
     ("notify", "history_limit"): RESTART,  # the history deque's maxlen is fixed at construction
     ("theme", "name"): LIVE,  # §11 P6: a theme change repaints without restarting
     ("theme", "color_system"): LIVE,
+    # Control Panel: the editor's and the IDE's own faces. Every field is read at *window
+    # construction* — `apps/editor/view.py` builds its text area from these, `apps/ide/view.py`
+    # composes its panes and buffers from theirs — so the honest tag is "new window": an open
+    # window keeps what it mounted, the next one gets what was set here. Nothing here repaints
+    # the desktop; the desktop's colours remain `theme.*` alone (§4 of the redesign brief).
+    ("editor", "soft_wrap"): NEW_WINDOW,
+    ("editor", "show_line_numbers"): NEW_WINDOW,
+    ("editor", "foreground"): NEW_WINDOW,
+    ("editor", "background"): NEW_WINDOW,
+    ("ide", "show_file_tree"): NEW_WINDOW,
+    ("ide", "show_line_numbers"): NEW_WINDOW,
+    ("ide", "soft_wrap"): NEW_WINDOW,
+    ("ide", "syntax_highlighting"): NEW_WINDOW,
 }
 
 
 def build_rows(config: Config, *, theme_names: Sequence[str] = ()) -> list[Entry]:
-    """Every editable setting, in schema order, with headers between sections (§6: grouped form)."""
+    """Every editable setting, in schema order, with headers between sections (§6: grouped form).
+
+    The flat projection is kept whole: the pane slices it per category (`categories.py`), the
+    coverage test asserts the slices partition it, and anything that needs the schema in list
+    order — a prompt, a validation, an audit — still calls this one function.
+    """
     entries: list[Entry] = []
     for section_field in dataclasses.fields(Config):
         section_name = section_field.name
@@ -159,68 +301,450 @@ def build_rows(config: Config, *, theme_names: Sequence[str] = ()) -> list[Entry
     return entries
 
 
-class SettingsView(Vertical):
-    """The settings window: read the live config, change a row, persist through the service."""
+class SettingsView(Horizontal):
+    """The Control Panel: rail, table, state column — the schema's own persistence path."""
 
-    window_title = _("Settings")
+    window_title = _("Control Panel")
+
+    #: The keys the window binds for itself — none of them is §14's. `f6` is the classic
+    #: panel-switch chord, free at every layer (the WM binds neither f6 nor a bare digit; a
+    #: focused `ListView`/`OptionList` binds neither either — measured on 8.2.8), and the bare
+    #: digits are the rail's own speed keys, the ChoiceScreen family's convention. `tab` stays
+    #: the WM's window cycle on purpose: an application does not quietly tax a desktop chord.
+    BINDINGS = [
+        Binding("f6", "switch_panel", _("Switch panel")),
+        Binding("escape", "focus_nav", _("Category rail")),
+        *(
+            Binding(str(number), f"goto_category({number})", _("Category {number}").format(number=number))
+            for number in range(1, 10)
+        ),
+    ]
 
     DEFAULT_CSS = """
     SettingsView {
         width: 1fr;
         height: 1fr;
     }
-    SettingsView > #settings-note {
+    SettingsView > #settings-side {
+        width: 17;
+        height: 1fr;
+        background: $panel;
+    }
+    SettingsView > #settings-side > #settings-nav {
+        width: 1fr;
+        height: 1fr;
+        padding: 0 1;
+        border: none;
+        background: $panel;
+    }
+    SettingsView > #settings-pane {
+        width: 1fr;
+        height: 1fr;
+    }
+    SettingsView > #settings-pane > #settings-note {
         width: 1fr;
         height: 1;
         padding: 0 1;
     }
-    SettingsView > ListView {
+    SettingsView > #settings-pane > #settings-heading {
+        width: 1fr;
+        height: auto;
+        padding: 0 1;
+    }
+    SettingsView > #settings-pane > #settings-list {
         width: 1fr;
         height: 1fr;
     }
-    SettingsView > #settings-status {
+    SettingsView > #settings-pane > #settings-status {
         width: 1fr;
         height: 1;
         padding: 0 1;
     }
     """
 
-    NOTE = _("[dim]enter changes · values vs defaults shown · applied as tagged[/dim]")
+    #: The keys and the mouse, in the window's own words — and deliberately no explanation of
+    #: what the State symbols mean: §5 of the brief reserves that for the future Help app.
+    NOTE = _("[dim]enter edit · arrows move · f6 panels · 1-9 jump · right-click resets[/dim]")
 
     def __init__(self, desktop: object) -> None:
         super().__init__()
         self._desktop = desktop
         self._config: Config = desktop.config  # the live, effective config (§6)
+        # The defaults are the whole baseline for the state column, read once: `default_config()`
+        # returns a fresh instance and nothing here ever writes to this one. The state of a key is
+        # `(live value vs default) + (kind of value)` — the same comparison `overrides_of()` makes
+        # when the service saves — so the marker needs no storage of its own (§3, §7).
+        self._defaults: Config = default_config()
         self.changes: list[tuple[str, object, object]] = []  # (section.key, old, new) for tests
         self.rejected: list[str] = []  # refused edits, with the schema's own reason (§11 P6)
         self.last_persist: Optional[bool] = None
         self._torn_down = False
+        # The pane's state: which category is open, what it rendered, where the cursor was in
+        # each category (so navigating away and back lands where the user left it), and the
+        # column plan the current pane paints against.
+        self._category_index = 0
+        self._pane_entries: list[PaneEntry] = []
+        self._cursor_memory: dict[str, Optional[int]] = {}
+        self._grid: dict[str, Any] = {}
+        # The one-shot reset guard: `None`, or the `section.key` currently being asked about.
+        self._reset_question: Optional[str] = None
 
     # -- structure --------------------------------------------------------------------
 
     def compose(self):
-        yield Static(self.NOTE, id="settings-note")
-        yield ListView(*self._items(), id="settings-list")
-        yield Static(self._status_text(), id="settings-status")
+        self._pane_entries = self._build_entries()
+        yield Vertical(
+            OptionList(*self._nav_options(), id="settings-nav"),
+            id="settings-side",
+        )
+        yield Vertical(
+            Static(self.NOTE, id="settings-note"),
+            Static(self._heading_text(), id="settings-heading"),
+            ListView(*self._list_items(), id="settings-list"),
+            Static(self._status_text(), id="settings-status"),
+            id="settings-pane",
+        )
 
-    def _items(self) -> list[ListItem]:
+    @property
+    def current_category(self) -> Category:
+        """The open category — the rail's cursor and this are one fact, never two."""
+        return CATEGORIES[self._category_index]
+
+    def _nav_options(self) -> list[Option]:
+        options: list[Option] = []
+        for number, category in enumerate(CATEGORIES, start=1):
+            # The digits label the speed keys the rail answers; the glyph is the house shape.
+            # Both the label and the blurb are translations — data to the renderer, escaped (§9).
+            options.append(
+                Option(
+                    f"[dim]{number}[/dim] {escape(category.glyph)} {escape(category.label)}",
+                    id=category.id,
+                )
+            )
+        return options
+
+    def _rows_by_key(self) -> dict[str, Row]:
+        return {
+            f"{entry.row.section}.{entry.row.key}": entry.row
+            for entry in build_rows(self._config, theme_names=self._theme_names())
+            if entry.row
+        }
+
+    def _build_entries(self) -> list[PaneEntry]:
+        """The pane's rows for the open category — the schema slice, plus its specials."""
+        category = self.current_category
+        rows = self._rows_by_key()
+        entries: list[PaneEntry] = []
+        show_headers = len(category.groups) > 1
+        for group in category.groups:
+            if show_headers:
+                # The group name as *plain text*: the heading treatment (rule + underline) is
+                # rendered by `_section_head_text`, so no markup is composed here at all.
+                entries.append(PaneEntry("header", group.label))
+            for ref in group.refs:
+                if ref in category.renders and ref == "theme.name":
+                    entries.extend(self._theme_entries())
+                    continue
+                row = rows.get(ref)
+                if row is not None:
+                    entries.append(PaneEntry("row", row=row))
+        if category.id == "appearance":
+            entries.append(PaneEntry("info", self._themes_dir_text()))
+        for line in category.placeholder:
+            entries.append(PaneEntry("info", f"[dim]{escape(line)}[/dim]"))
+        # The column header belongs to a table, not to prose: an AI placeholder pane has no
+        # columns to name, so it carries none.
+        if any(entry.kind in ("row", "theme") for entry in entries):
+            entries.insert(0, PaneEntry("grid-head"))
+        self._pane_entries = entries
+        self._compute_grid()
+        return entries
+
+    def _theme_entries(self) -> list[PaneEntry]:
+        names = self._theme_names()
+        if not names:
+            return [PaneEntry("info", f"[dim]{escape(_('no theme files found'))}[/dim]")]
+        return [PaneEntry("theme", value=name) for name in names]
+
+    def _list_items(self) -> list[ListItem]:
         items: list[ListItem] = []
-        for entry in build_rows(self._config, theme_names=self._theme_names()):
-            if entry.row is None:
-                items.append(ListItem(Static(entry.label), disabled=True))
+        for entry in self._pane_entries:
+            if entry.kind == "row":
+                row = entry.row
+                assert row is not None  # _build_entries guarantees it
+                items.append(
+                    SettingRow(
+                        Static(self._row_text(row)),
+                        id=f"row-{row.section}-{row.key}",
+                    )
+                )
+            elif entry.kind == "theme":
+                items.append(SettingRow(Static(self._theme_text(entry.value))))
+            elif entry.kind == "grid-head":
+                items.append(ListItem(Static(self._head_text()), disabled=True))
+            elif entry.kind == "header":
+                # Group heading: rule above, underlined name below — plain-text label, styled
+                # by construction (§9: the translated name is data, never markup).
+                items.append(ListItem(Static(self._section_head_text(entry.label)), disabled=True))
             else:
-                items.append(ListItem(Static(self._row_text(entry.row)), id=f"row-{entry.row.section}-{entry.row.key}"))
+                items.append(ListItem(Static(entry.label), disabled=True))
         return items
 
-    def _row_text(self, row: Row) -> str:
-        section = getattr(self._config, row.section)
-        value = getattr(section, row.key)
-        default = getattr(getattr(default_config(), row.section), row.key)
-        shown = self._display(row, value)
-        # §6: "settings app shows default vs override per key" — the marker is the whole point of
-        # having an in-app view of a comment-free file.
-        over = "*" if value != default else " "
-        return f"{over} [b]{escape(row.key)}[/b] [cyan]{escape(str(shown))}[/cyan] [dim]{row.applies}[/dim]"
+    def _first_selectable(self) -> Optional[int]:
+        for index, entry in enumerate(self._pane_entries):
+            if entry.kind in ("row", "theme"):
+                return index
+        return None
+
+    # -- the table -----------------------------------------------------------------------
+    #
+    # Column positions are arithmetic, computed once per pane and per width, consumed by every
+    # row's Text. No widget layout does the aligning, so no border, style or theme decision can
+    # shift a column: hiding the grid (`GRID_SEP = " "`) keeps every cell exactly where it is.
+
+    def _pane_width(self) -> int:
+        listing = self.query_one_optional("#settings-list", ListView)
+        if listing is None:  # before compose (harnesses call the render helpers directly)
+            return 48
+        width = listing.content_region.width or listing.container_size.width
+        return width if width > 0 else 48  # not laid out yet: plan, and on_resize will refine
+
+    def _compute_grid(self) -> None:
+        """Plan the current pane's columns against the current width. Pure arithmetic, O(rows).
+
+        The ladder: all four columns with the grid glyphs; then (narrower) the same without the
+        `when`-tag column; then (narrowest) `narrow` mode — same cells, single-space gaps, grid
+        glyphs dropped — which keeps every column inside the WM's minimum window (§2's "works at
+        smaller resolutions": the State column stays on the table's right edge even at 40
+        window columns). Columns are content-width (capped), never pane-stretched: the first cut
+        measured the pane and filled to it, which fed a scrollbar feedback loop (measured on
+        8.2.8: planning against a scrollbar-short width and then filling it wrapped every row to
+        two cells); a table of uniform cells is aligned no matter how much quiet sits to its
+        right. The final trim keeps the whole table inside the pane, so no row can ever wrap.
+        """
+        entries = self._pane_entries
+        row_entries = [entry for entry in entries if entry.row]
+        theme_entries = [entry for entry in entries if entry.kind == "theme"]
+        # Header words are floors too — a table whose header does not fit its columns lies.
+        names = [entry.row.key for entry in row_entries] + [entry.value for entry in theme_entries]
+        name_lengths = [cell_len(name) for name in names] + [cell_len(_("Setting")), _NAME_MIN]
+        tags = [entry.row.applies for entry in row_entries]
+        tag_lengths = [cell_len(tag) for tag in tags] + [cell_len(_("Applies"))]
+        values = [self._display(entry.row, self._value(entry.row)) for entry in row_entries]
+        value_lengths = [cell_len(str(value)) for value in values]
+        if theme_entries:
+            value_lengths.append(11)  # swatch(3) + marker(2) + weight word(≤6), spaced
+        value_lengths.append(cell_len(_("Value")))
+        state_w = max(cell_len(_("State")), 1)
+        width = self._pane_width()
+        name_w = min(max(name_lengths), _NAME_CAP)
+        value_w = min(max(value_lengths), _VALUE_CAP)
+        when_w = min(max(tag_lengths), _WHEN_CAP)
+        # Overheads: grid mode pays 3·n+1 cells (a one-cell separator with a space on each side
+        # of every column); narrow mode pays n+1 (single-space gaps, no glyphs, no edge paint).
+        four = 3 * 4 + 1 + name_w + value_w + when_w + state_w
+        three = 3 * 3 + 1 + name_w + value_w + state_w
+        narrow = False
+        when = width >= four
+        if not when and width < three:
+            # Even three grid columns will not fit: drop the glyphs to single-space gaps, and
+            # let the floors decide — the state column keeps at least its marker's cell (§2).
+            narrow = True
+            when = False
+            name_w = min(name_w, max(_NAME_MIN, width - 4 - _VALUE_MIN - 1))
+            value_w = max(_VALUE_MIN, width - 4 - name_w - 1)
+            state_w = max(1, width - 4 - name_w - value_w)
+
+        # Final guarantee: the table is never wider than the pane — whatever the floors, the
+        # header words, or a late scrollbar decided, no row may wrap to a second cell.
+        def used() -> int:
+            return (4 if narrow else 3 * 3 + 1) + name_w + (when_w if when else 0) + value_w + state_w
+
+        if used() > width:
+            value_w = max(1, value_w - (used() - width))
+        if used() > width:
+            name_w = max(1, name_w - (used() - width))
+        self._grid = {
+            "name_w": name_w,
+            "value_w": value_w,
+            "when_w": when_w,
+            "state_w": state_w,
+            "when": when,
+            "narrow": narrow,
+            "width": width,
+            # The table's own width, at this plan — the section rules span exactly this, so a
+            # heading reads as part of the table in every mode (grid, borderless, narrow).
+            "total": used(),
+        }
+
+    def _grid_line(self, cells: Sequence[tuple[Text, int]]) -> Text:
+        """Join padded cells by the grid separators: the table's only rendering path.
+
+        Cells arrive as `(Text, column width)` and leave truncated-or-padded to exactly that
+        width, so every column in the pane starts at the same cell (§2's alignment rule) whatever
+        the row's content. The separator is one `dim` glyph per boundary — never a border widget
+        — which is what keeps the borderless style a one-constant change; `narrow` mode uses the
+        identical cell arithmetic with single-space gaps, so even there the grid was never what
+        held the alignment.
+        """
+        grid = self._grid or {}
+        narrow = grid.get("narrow", False)
+        sep = GRID_SEP
+        line = Text()
+        if not narrow:
+            line.append(f"{sep} ", style="dim")
+        else:
+            line.append(" ")
+        for index, (cell, width) in enumerate(cells):
+            if index:
+                line.append(f" {sep} " if not narrow else " ")
+            body = cell.copy()
+            if body.cell_len > width:
+                body.truncate(width, overflow="ellipsis", pad=True)
+            elif body.cell_len < width:
+                body.pad_right(width - body.cell_len)
+            line.append(body)
+        line.append(" " if narrow else f" {sep}")
+        return line
+
+    def _state_cells(self, state: str) -> Text:
+        """The State column's cell: right-aligned inside its narrow area (§2's own area)."""
+        marker = Text(state, style="bold")
+        gap = self._grid.get("state_w", 1) - marker.cell_len
+        if gap > 0:
+            marker.pad_left(gap)
+        return marker
+
+    def _section_head_text(self, label: str) -> Text:
+        """One section heading: a subtle rule, and the heading underlined directly below it.
+
+        The heading treatment for the pane's groups — visual integration, no structural change:
+
+        * line 1 is a `dim` horizontal rule spanning the table's own width from the current
+          grid plan — so the rule starts and ends with the table in grid mode, in the
+          borderless style (`GRID_SEP = " "`), and in `narrow` mode alike; the separator belongs
+          to the heading, never to the column grid, and hiding the grid does not hide it;
+        * line 2 is the group name in **bold underline** — one distinction above the bold
+          setting keys, without colour, heavier chrome, or an extra blank line: the first
+          setting follows immediately, so heading-to-setting spacing stays one row everywhere;
+        * the label enters as plain text: a translated group name is data, and building the
+          `Text` directly means no markup can ever be parsed out of it (§9, the P21 order).
+
+        Underline is SGR 4 — classic, carried by every terminal tier this project supports
+        (§7); on a monochrome console it degrades to the plain label exactly as every other
+        decoration here does, and the rule plus the position still separate the section.
+        """
+        total = self._grid.get("total", 0)
+        out = Text()
+        out.append("─" * total, style="dim")
+        out.append("\n")
+        out.append(label, style="bold underline")
+        return out
+
+    def _head_text(self) -> Text:
+        grid = self._grid or {"name_w": 12, "value_w": 12, "when_w": 8, "state_w": 5, "when": True}
+        cells: list[tuple[Text, int]] = [
+            (Text(_("Setting"), style="bold dim"), grid["name_w"]),
+            (Text(_("Value"), style="bold dim"), grid["value_w"]),
+        ]
+        if grid["when"]:
+            cells.append((Text(_("Applies"), style="bold dim"), grid["when_w"]))
+        state_word = _("State")
+        if grid["state_w"] < cell_len(state_word):
+            # A one-cell state area cannot show the word honestly; an empty header cell still
+            # marks the column — and the row markers below it need no legend (§5).
+            state_word = ""
+        cells.append((Text(state_word, style="bold dim"), grid["state_w"]))
+        return self._grid_line(cells)
+
+    # -- state: the origin of every value (§3) ---------------------------------------------
+
+    def _state_of(self, row: Row) -> str:
+        """Where this value came from, derived from the config the desktop already keeps.
+
+        The classification is the brief's table, and the *derivation* is the point: the file
+        `ConfigService.save()` writes contains exactly the keys whose live value differs from
+        `default_config()` — that diff is the record of user intent, so the marker survives
+        closing the panel, restarting the desktop and switching categories without any new
+        state store (§3's persistence rule). The kind of the *value* decides between the two
+        non-default markers:
+
+        * a non-default value that IS one of the setting's included alternatives — a boolean
+          (both words ship), an enum word, a theme whose file is in the package — reads
+          `STATE_OPTION`;
+        * a value no included list authored — a typed number, path or colour, free text — reads
+          `STATE_USER`, as does a theme name resolving to a file in the user's config directory
+          (a user file shadowing a built-in name is a *user-created* value, and the path says
+          so — that is the origin-the-value-comparison-cannot-see case the brief names);
+        * the reserved `"+"` is produced by nothing.
+        """
+        value = self._value(row)
+        default = getattr(getattr(self._defaults, row.section), row.key)
+        if row.section == "theme" and row.key == "name":
+            # Origin first: a user file answering even the *default* name is a user-created
+            # value — §3's "state/origin, not value comparison", in its sharpest case.
+            if self._is_user_theme(str(value)):
+                return STATE_USER
+            return STATE_DEFAULT if value == default else STATE_OPTION
+        if value == default:
+            return STATE_DEFAULT
+        if (row.section, row.key) == ("launcher", "terminal_mode"):
+            # P11's mirror row: not an editor enum, but its words are the shipped pair.
+            return STATE_OPTION if str(value) in TERMINAL_MODES else STATE_USER
+        if row.kind is bool:
+            return STATE_OPTION
+        if row.options:
+            return STATE_OPTION if str(value) in row.options else STATE_USER
+        return STATE_USER
+
+    def _is_user_theme(self, name: str) -> bool:
+        """True unless the theme answering this name is a file that ships with nhsd (§6 paths).
+
+        `ThemeService.discover()` already knows where every definition was read from; a user
+        theme wins by path (same-name shadowing), and a name with no definition behind it (its
+        file was removed since the config named it) is *not* an included option either way —
+        "user-modified" is the honest reading.
+        """
+        service = getattr(self._desktop, "theme", None)
+        definition = service.get(name) if service is not None else None
+        if definition is None or definition.path is None:
+            return True
+        try:
+            return not definition.path.resolve().is_relative_to(builtin_themes_dir().resolve())
+        except OSError:  # pragma: no cover - an unreadable package dir is not a user file
+            return False
+
+    # -- painting rows ----------------------------------------------------------------------
+
+    def _heading_text(self) -> str:
+        category = self.current_category
+        return (
+            f"[b]{escape(category.glyph)} {escape(category.title)}[/b]\n"
+            f"[dim]{escape(category.blurb)}[/dim]"
+        )
+
+    def _themes_dir_text(self) -> str:
+        # §11 P21 order again: translate the template, escape the machine data, then paint.
+        return (
+            "[dim]"
+            + _("user themes: {dir} · this list rescans when the panel opens").format(
+                dir=escape(fit(str(user_themes_dir()), 40))
+            )
+            + "[/dim]"
+        )
+
+    def _row_text(self, row: Row) -> Text:
+        """One setting: name cell, value cell, the applies-tag (while it fits), the state cell."""
+        grid = self._grid or {"name_w": 14, "value_w": 14, "when_w": 10, "state_w": 5, "when": True}
+        shown = str(self._display(row, self._value(row)))
+        cells: list[tuple[Text, int]] = [
+            (Text(row.key, style="bold"), grid["name_w"]),
+            (Text(shown, style="cyan"), grid["value_w"]),
+        ]
+        if grid["when"]:
+            cells.append((Text(row.applies, style="dim"), grid["when_w"]))
+        cells.append((self._state_cells(self._state_of(row)), grid["state_w"]))
+        return self._grid_line(cells)
 
     def _display(self, row: Row, value: object) -> str:
         if row.kind is bool:
@@ -229,6 +753,55 @@ class SettingsView(Vertical):
         if row.kind is str and len(text) > 34:
             return fit(text, 34)
         return text
+
+    def _theme_text(self, name: str) -> Text:
+        """One theme as a table line: name cell, swatch+weight cell, the state of `theme.name`.
+
+        The swatch is built from the *same* `ThemeDefinition.theme_for(capability)` path the
+        desktop paints with (§6: one downgrade table, never a second), so what the picker shows
+        is what the desktop will do — and on a terminal that cannot show a colour, it honestly
+        shows nothing but the name. The selected marker is a shape (●), not a hue (§14); the
+        State column mirrors the `theme.name` setting itself — `*` for a built-in choice, `-`
+        for a file from the user's themes directory — and shows beside the line that *is* the
+        current value, because that line, not the setting row, is where a picker's choice lives.
+        """
+        grid = self._grid or {"name_w": 14, "value_w": 14, "when_w": 10, "state_w": 5, "when": True}
+        selected = name == self._config.theme.name
+        service = getattr(self._desktop, "theme", None)
+        definition = service.get(name) if service is not None else None
+        swatch: Optional[Text] = None
+        if definition is not None:
+            try:
+                generated = definition.theme_for(service.capability).to_color_system().generate()
+                swatch = Text.assemble(
+                    (" ", Style(bgcolor=generated.get("background") or "grey15")),
+                    (" ", Style(bgcolor=generated.get("foreground") or "grey70")),
+                    (" ", Style(bgcolor=generated.get("accent") or generated.get("primary") or "grey50")),
+                )
+            except Exception:  # noqa: BLE001 - a colour decision must not break a panel (§6)
+                swatch = None
+        value = Text()
+        value.append(swatch if swatch is not None else Text("   "))
+        value.append(" ")
+        value.append("●" if selected else " ", "bold" if selected else "")
+        if definition is not None:
+            value.append(" ")
+            value.append(_("dark") if definition.dark else _("light"), Style(dim=True))
+        state = ""
+        if selected:
+            row = self._rows_by_key().get("theme.name")
+            state = self._state_of(row) if row is not None else ""
+        cells: list[tuple[Text, int]] = [
+            (Text(name, "bold" if selected else ""), grid["name_w"]),
+            (value, grid["value_w"]),
+        ]
+        # The applies-tag column shows the theme row's tag (every theme line is one answer to
+        # `theme.name`, and `theme.name` is live), so the column keeps its meaning across rows.
+        if grid["when"]:
+            row = self._rows_by_key().get("theme.name")
+            cells.append((Text(row.applies if row is not None else "", style="dim"), grid["when_w"]))
+        cells.append((self._state_cells(state), grid["state_w"]))
+        return self._grid_line(cells)
 
     def _theme_names(self) -> tuple[str, ...]:
         theme = getattr(self._desktop, "theme", None)
@@ -261,17 +834,97 @@ class SettingsView(Vertical):
         service = getattr(self._desktop, "config_service", None)
         return service.path if service is not None else "?"
 
-    # -- editing ------------------------------------------------------------------------
+    # -- navigation ---------------------------------------------------------------------
 
     def initial_focus(self):
-        return self.query_one_optional(ListView)
+        # Keys start in the pane — the old app's muscle memory (arrows/enter edit rows) — and
+        # `f6`/digits move the keyboard, never the mouse requirement.
+        return self.query_one_optional("#settings-list", ListView)
 
-    def on_list_view_selected(self, event: ListView.Selected) -> None:
-        index = event.index
-        rows = [entry for entry in build_rows(self._config, theme_names=self._theme_names())]
-        if index >= len(rows) or rows[index].row is None:
+    async def _show_category(self, index: int) -> None:
+        """Open one category: remember where the old one was, restore the new one's cursor."""
+        if index == self._category_index or not 0 <= index < len(CATEGORIES):
             return
-        self.edit(rows[index].row)
+        listing = self.query_one_optional("#settings-list", ListView)
+        if listing is not None:
+            self._cursor_memory[self.current_category.id] = listing.index
+        self._category_index = index
+        self._pane_entries = self._build_entries()
+        if listing is None:  # pragma: no cover - composed before any switch can run
+            return
+        heading = self.query_one_optional("#settings-heading", Static)
+        if heading is not None:
+            heading.update(self._heading_text())
+        await listing.clear()
+        await listing.extend(self._list_items())
+        restore = self._cursor_memory.get(CATEGORIES[index].id)
+        if restore is None:
+            restore = self._first_selectable()
+        if restore is not None:
+            listing.index = restore
+
+    async def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        # The rail *is* the navigation: arrows browse categories like a desktop's own list —
+        # the pane follows the cursor, so nothing needs an extra keystroke to look around.
+        await self._show_category(event.option_index)
+
+    async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        await self._show_category(event.option_index)
+        rows = self.query_one_optional("#settings-list", ListView)
+        if rows is not None:
+            rows.focus()  # enter a category and the keyboard arrives inside it
+
+    async def select_category(self, category_id: str) -> None:
+        """The named door for tests and callers: open a category by its stable id."""
+        for index, category in enumerate(CATEGORIES):
+            if category.id == category_id:
+                nav = self.query_one_optional("#settings-nav", OptionList)
+                if nav is not None:
+                    nav.highlighted = index
+                await self._show_category(index)
+                return
+
+    def action_switch_panel(self) -> None:
+        nav = self.query_one_optional("#settings-nav", OptionList)
+        rows = self.query_one_optional("#settings-list", ListView)
+        if nav is None or rows is None:  # pragma: no cover - before compose
+            return
+        if self.app.focused is nav:
+            rows.focus()
+        else:
+            nav.focus()
+
+    def action_focus_nav(self) -> None:
+        nav = self.query_one_optional("#settings-nav", OptionList)
+        if nav is not None:
+            nav.focus()
+
+    def action_goto_category(self, number: int) -> None:
+        nav = self.query_one_optional("#settings-nav", OptionList)
+        if nav is None:  # pragma: no cover - before compose
+            return
+        index = number - 1
+        if 0 <= index < len(CATEGORIES):
+            nav.highlighted = index  # the highlight handler does the rest — one path (§1)
+
+    def on_resize(self, event: events.Resize) -> None:
+        # The table is arithmetic on the pane's width, so a resize re-plans columns and repaints
+        # text — the cursor, the focus, the category and the DOM all hold their places (§7: no
+        # rebuild, no timer, nothing polled; this handler runs only when the size really moved).
+        if not self._torn_down:
+            self._paint()
+
+    # -- editing ------------------------------------------------------------------------
+
+    async def on_list_view_selected(self, event: ListView.Selected) -> None:
+        index = event.index
+        if index is None or index >= len(self._pane_entries):
+            return
+        entry = self._pane_entries[index]
+        if entry.kind == "row" and entry.row is not None:
+            self.edit(entry.row)
+        elif entry.kind == "theme":
+            self.select_theme(entry.value)
 
     def edit(self, row: Row) -> None:
         """Bool and enum rows act in place; numbers and paths go through the existing prompt."""
@@ -304,6 +957,15 @@ class SettingsView(Vertical):
             ),
             lambda text: self._prompt_applied(row, text),
         )
+
+    def select_theme(self, name: str) -> None:
+        """Pick one discovered theme — the same row the old cycling line edited (§6)."""
+        if name == self._config.theme.name:
+            return  # already live; re-applying would rewrite the file for nothing
+        row = self._rows_by_key().get("theme.name")
+        if row is None:  # pragma: no cover - the schema always carries the row
+            return
+        self._apply(row, name)
 
     def _prompt_applied(self, row: Row, text: str) -> None:
         if not text.strip():
@@ -385,9 +1047,74 @@ class SettingsView(Vertical):
             self._report(
                 _("saved nowhere — the file was not written; live values still apply until restart"),
                 severity="error",
-                title=_("Settings"),
+                title=_("Control Panel"),
             )
         self._paint()
+
+    # -- right-click reset (§4) ------------------------------------------------------------
+
+    def on_setting_row_reset_requested(self, event: SettingRow.ResetRequested) -> None:
+        """The row's button-3 message, answered by the pane's index — one mapping, no duplicates.
+
+        Inert unless the setting under that line carries a marker: defaults have nothing to
+        restore (§4's second rule), headers and info lines are not settings, and an unselected
+        theme line marks nothing — only the line *showing* the current value answers.
+        """
+        listing = self.query_one_optional("#settings-list", ListView)
+        if listing is None:  # pragma: no cover - a click needs a mounted list
+            return
+        children = list(listing.children)
+        if event.item not in children:  # a row removed mid-gesture (category switch): drop it
+            return
+        index = children.index(event.item)
+        if index >= len(self._pane_entries):  # pragma: no cover - lists and entries are aligned
+            return
+        entry = self._pane_entries[index]
+        if entry.kind == "row" and entry.row is not None:
+            row = entry.row
+        elif entry.kind == "theme" and entry.value == self._config.theme.name:
+            row = self._rows_by_key().get("theme.name")
+        else:
+            return
+        if row is None or not self._state_of(row):
+            return  # a default setting right-clicked is inert — nothing to reset, nothing said
+        self._confirm_reset(row)
+
+    def _confirm_reset(self, row: Row) -> None:
+        """Ask the house confirm dialog about exactly one setting, then take the one change path.
+
+        `ConfirmScreen` is the desktop's own named-decision dialog (P2/P4): `y`/`enter` answers
+        yes, `n`/`esc` no, the box sits above everything, and the question names what it will
+        touch. Confirming is `self._apply(row, default)` — the same validate → live → save →
+        `config.changed` route every edit takes, which is why the indicator lands empty: the
+        reset key drops out of `overrides_of()` and reads as the default it is (§3's derivation,
+        again proving no marker needs its own storage). Cancelling dismisses with `False` and
+        this code path touches nothing at all.
+        """
+        default = getattr(getattr(self._defaults, row.section), row.key)
+        value = self._value(row)
+        key = f"{row.section}.{row.key}"
+        # One question in flight, ever — the StartMenuScreen one-shot pattern. The pilot posts
+        # MouseDown/MouseUp *and* a Click, and `App.on_event` also synthesizes a Click from the
+        # pair (measured on 8.2.8), so one right-click can arrive twice; a live terminal delivers
+        # only the synthesized one, and either way this guard keeps exactly one dialog per
+        # gesture. The dismiss callback clears it, so the next right-click asks fresh.
+        if self._reset_question is not None:
+            return
+        self._reset_question = key
+        question = _("{key} · currently {value} · reset to default {default}?").format(
+            key=key, value=str(value), default=str(default)
+        )
+
+        def answer(yes: bool) -> None:
+            self._reset_question = None
+            if yes:
+                self._apply(row, default)
+
+        self.app.push_screen(
+            ConfirmScreen(_("Reset setting"), question, hint=_("y/enter reset · n/esc keep")),
+            answer,
+        )
 
     # -- painting -----------------------------------------------------------------------
 
@@ -395,26 +1122,50 @@ class SettingsView(Vertical):
         if self._torn_down:
             return
         try:
-            listing = self.query_one(ListView)
+            listing = self.query_one("#settings-list", ListView)
         except Exception:  # pragma: no cover - not composed yet
             return
+        # Re-plan columns against the current width (§2/§7: the plan is arithmetic over the
+        # pane's rows, cheap, and only *text* is then re-set on the existing Statics).
         # Updating a row's Static leaves the ListView cursor exactly where it was — no index
-        # dance needed, and P5 proved disabled headers are skipped by the cursor anyway.
-        entries = build_rows(self._config, theme_names=self._theme_names())
-        # `children` is indexable (DOMNodeList); there is no `get_child_at` in textual 8.2.8
-        # (the P2 lesson again: query the API you have, not the one you remember).
+        # dance needed, and P5 proved disabled headers are skipped by the cursor anyway. The
+        # pane's entries and the list's children are index-aligned by construction (§1: one list).
+        self._compute_grid()
         children = list(listing.children)
-        for index, entry in enumerate(entries):
-            if entry.row is None or index >= len(children):
+        for index, entry in enumerate(self._pane_entries):
+            if index >= len(children):
                 continue
             child = children[index]
-            if isinstance(child, ListItem):
-                child.query_one(Static).update(self._row_text(entry.row))
+            if not isinstance(child, ListItem):
+                continue
+            static = child.query_one(Static)
+            if entry.kind == "row" and entry.row is not None:
+                static.update(self._row_text(entry.row))
+            elif entry.kind == "theme":
+                # A change to `theme.name` moves the ● marker and the state column; a change to
+                # `theme.color_system` repaints every swatch at the new tier. Text-only — the
+                # cursor, the focus and the category stay exactly where the user left them.
+                static.update(self._theme_text(entry.value))
+            elif entry.kind == "grid-head":
+                static.update(self._head_text())
+            elif entry.kind == "header":
+                # Section headings repaint with the plan: their rules span the table's current
+                # width, so a resize (or a late scrollbar) re-measures them like every column.
+                static.update(self._section_head_text(entry.label))
         status = self.query_one_optional("#settings-status", Static)
         if status is not None:
             status.update(self._status_text())
 
     def on_mount(self) -> None:
+        # §6: themes are files, discovered at run time — rescan so a theme dropped in since the
+        # desktop booted lands in the picker the moment the panel opens. A failure here is the
+        # unreadable-config-dir case the service already degrades on; the panel keeps its old list.
+        service = getattr(self._desktop, "theme", None)
+        if service is not None:
+            try:
+                service.discover(refresh=True)
+            except Exception:  # noqa: BLE001 - discovery is data, never a crash (§6)
+                pass
         self._paint()
 
     def on_unmount(self) -> None:
@@ -422,7 +1173,7 @@ class SettingsView(Vertical):
 
     # -- reporting ------------------------------------------------------------------------
 
-    def _report(self, message: str, *, severity: str = "info", title: str = _("Settings")) -> None:
+    def _report(self, message: str, *, severity: str = "info", title: str = _("Control Panel")) -> None:
         notify = getattr(self._desktop, "notify", None)
         if notify is not None:
             notify.push(title, message, severity, source="settings")
@@ -430,14 +1181,31 @@ class SettingsView(Vertical):
     def selected_row(self) -> Optional[Row]:
         """The row under the cursor — for tests and for any UI that must ask, never assume."""
         try:
-            listing = self.query_one(ListView)
+            listing = self.query_one("#settings-list", ListView)
         except Exception:  # pragma: no cover - before compose
             return None
         index = listing.index
-        if index is None:
+        if index is None or index >= len(self._pane_entries):
             return None
-        entries = build_rows(self._config, theme_names=self._theme_names())
-        return entries[index].row if index < len(entries) else None
+        return self._pane_entries[index].row
+
+    def pane_entries(self) -> tuple[PaneEntry, ...]:
+        """What the pane currently shows — the fact the coverage tests read."""
+        return tuple(self._pane_entries)
 
 
-__all__ = ["Entry", "LIVE", "NEW_LAUNCH", "NEW_WINDOW", "RESTART", "Row", "SettingsView", "build_rows"]
+__all__ = [
+    "Entry",
+    "LIVE",
+    "NEW_LAUNCH",
+    "NEW_WINDOW",
+    "PaneEntry",
+    "RESTART",
+    "Row",
+    "STATE_DEFAULT",
+    "STATE_OPTION",
+    "STATE_USER",
+    "SettingRow",
+    "SettingsView",
+    "build_rows",
+]

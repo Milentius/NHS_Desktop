@@ -152,16 +152,25 @@ class RegistryShapeTest(unittest.TestCase):
 
         The pin in full: no spec may *restate* the confirmed defaults (those numbers belong to
         the WM), and the only legitimate override is a window whose own parts cannot work inside
-        the default frame. `ide` is the one app in that class: at 48 columns the 26-cell tree
-        leaves the editor pane about a dozen usable text cells, and the bar's four chips crowd
-        the title off the row — so the parts declare `(66, 18)`, the size at which all three are
-        usable on the §7 80-column desktop (measured, in `tests/test_ide.py`'s floor case), with
-        the WM's clamp still having the last word on smaller terminals. The override is named
-        here, in the test: one an audit forgot is how §14's single source drifts. Every other
-        spec keeps the WM's decision."""
+        the default frame. Two apps are in that class: `ide` — at 48 columns the 26-cell tree
+        leaves the editor pane about a dozen usable text cells, and the framed toolbar's six
+        buttons need a row of their own — declares `(76, 22)`, the size at which the separation
+        row, the toolbar, the tabs, the tree, the dock and the shortcut sheet are all
+        usable on the §7 80-column desktop (measured, in `tests/test_ide.py`'s floor case);
+        and `settings` — the Control Panel — declares `(64, 18)` with a `(40, 12)` floor, the
+        size at which a 17-cell category rail, the heading, a group's rows and the status line
+        read together (measured, in `tests/test_settings_app.py`'s 80×24 desktop test and bare
+        mounts down to 46×13). The WM's clamp still has the last word on smaller terminals. The
+        overrides are named here, in the test: one an audit forgot is how §14's single source
+        drifts. Every other spec keeps the WM's decision."""
         from nhsd.wm.geometry import DEFAULT_SIZE, MINIMUM_SIZE
 
-        audited_overrides = {"ide": (66, 18)}
+        audited_overrides = {"ide": (76, 22), "settings": (64, 18)}
+        # The Control Panel's own override: a category rail (17 cells) plus grouped rows cannot
+        # be read inside the WM's 48×12 default — the same audited rule the IDE's parts earned.
+        # `(64, 18)` shows rail, heading, a group's rows and the status line together; the WM's
+        # clamp keeps both numbers honest on smaller terminals (§7: no hard-coded screen size).
+        audited_minimums = {"settings": (40, 12)}
         for app_spec in registry.APPS:
             with self.subTest(app=app_spec.id):
                 self.assertNotEqual(
@@ -171,6 +180,7 @@ class RegistryShapeTest(unittest.TestCase):
                 self.assertNotEqual(app_spec.min_size, MINIMUM_SIZE)
                 if app_spec.id in audited_overrides:
                     self.assertEqual(app_spec.default_size, audited_overrides[app_spec.id])
+                    self.assertEqual(app_spec.min_size, audited_minimums.get(app_spec.id))
                 else:
                     self.assertIsNone(app_spec.default_size)
                     self.assertIsNone(app_spec.min_size)

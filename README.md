@@ -9,8 +9,10 @@ path that never touches the tty, and the `run_interactive` service whose suspend
 machinery while removing it from the desktop's doors),
 P6: `ctrl+l` opens the text editor (a real `TextArea`: open, edit, atomic save, an unsaved-changes
 decision when closing a dirty buffer, and a 5 MB file that loads while the UI keeps painting),
-`ctrl+g` opens Settings (every schema field in one grouped screen, validated and saved through the
-config service, live where a live consumer exists, honest about the rest), and themes are files:
+`ctrl+g` opens the Control Panel (the schema's fields grouped into categories — General,
+Appearance, Desktop, Files, Search, Editor, IDE, System, and a reserved AI section — validated and
+saved through the config service, live where a live consumer exists, honest about the rest), and
+themes are files:
 `nhsd/themes/*.json` plus `~/.config/nhsd/themes/*.json`, with an explicit ANSI map so an 8-colour
 `TERM=xterm` session gets a correct 8-colour desktop instead of an RGB approximation — and P7:
 the desktop survives your workflow. `ctrl+t` is a real shell *in a window* now, not a suspend the
@@ -37,7 +39,10 @@ python -m pip install textual rich
 ```
 
 Runtime dependencies are exactly `textual` and `rich`, pinned in `pyproject.toml` to the versions
-`architecture.md` §0 was verified against. `.venv/` is gitignored; never commit it.
+`architecture.md` §0 was verified against. `.venv/` is gitignored; never commit it. One **optional**
+extra exists — `make venv-ide` (`pip install 'textual[syntax]'`) adds the tree-sitter wheels the
+NHS IDE highlights with; the desktop runs and the IDE opens plain text without it, and it is not a
+declared runtime dependency (§10).
 
 The P22 `.deb` runs the desktop on the **same pinned pair**, but from its own prefix under
 `/opt/nhsd` rather than from this venv — never from Debian's system `python3-textual` (2.1.2 in
@@ -89,8 +94,13 @@ separate; the workspace screen is the broker between them.
 | Open any registered app | — | `ctrl+p`, type a name, `enter` (`esc` cancels) |
 | Browse the apps by category | click `◆ start` in the taskbar, then `↑↓`/`enter`/`esc` in the menu | — (post-P23: the menu is the mouse door onto the same registry) |
 | Open About / System / Files / Terminal | — | `ctrl+a` / `ctrl+s` / `ctrl+f` / `ctrl+t` |
-| Open Editor / Settings | — | `ctrl+l` / `ctrl+g` |
-| Open NHS IDE (tree + editor) | `◆ start` → *NHS IDE* | `ctrl+p`, type `NHS IDE` (no chord of its own — post-P23) |
+| Open Editor / Control Panel | — | `ctrl+l` / `ctrl+g` |
+| Open NHS IDE (tree + tabs) | `◆ start` → *NHS IDE* | `ctrl+p`, type `NHS IDE` (no chord of its own — post-P23) |
+| IDE: new / open / save / save as | click the toolbar chips | `ctrl+s` / `ctrl+j` while the IDE text is focused (`Open` focuses the tree; `enter` opens) |
+| IDE: buffers in tabs | click a tab | `ctrl+w` closes the current buffer (the window, with the last one) · `f4` cycles buffers |
+| IDE: run / check / hide output | toolbar chips `Run` / `Check`, dock `x close` | `f8` run · `f9` check (python/bash) · `f10` hide the output dock (stops a live child) |
+| IDE: the key list | click `Shortcuts` in the window's bottom row (again, or anywhere outside the panel, closes it) | — (the panel's entries run the same actions as their chords) |
+| IDE: find · replace · goto · wrap | — | `ctrl+/` find · `f3` or `ctrl+]` next · `ctrl+^` previous · `ctrl+end` replace · `ctrl+home` goto · `f2` wrap (literal, case-sensitive, no regex — same as the editor) |
 | Editor: open / save / save as | — | `ctrl+o` / `ctrl+s` / `ctrl+j` (all while the editor is focused; elsewhere these are desktop keys) |
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
 | Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+^` / `ctrl+]` · `ctrl+end` (classic control bytes; literal search, no regex) |
@@ -120,6 +130,11 @@ Notes:
 - Z-order is DOM child order — raising uses `move_child(window, after=...)` (§4: keyword-only).
 - Windows are clamped inside the desktop area on drag, resize and terminal resize, so a title bar can
   never be dragged out of reach.
+- **Chrome is not content**: dragging a title bar or the corner moves the window and never drags a text
+  selection along with it (the title and the `x` declare `ALLOW_SELECT = False`). A drag whose release
+  never arrived — a dialog that took the pointer, a dropped byte on the SSH line, a window closed or
+  minimised mid-drag — ends at the next press instead of following the mouse for the rest of the
+  session, and a window that goes away takes its selection with it (see the 2026-11-23 CHANGELOG line).
 - The taskbar lists windows in the order they were opened, not by z-order: click targets must not
   move. `tab` / `shift+tab` walk that same stable order in both directions (§11 P23 — the walk is
   deliberately not the raising z-order, or the backwards leg would ping-pong).
@@ -328,29 +343,72 @@ reactive — no second wrapping engine, and the adapter's height cache invalidat
 status line carries a `· wrap` marker while it is on, and a flip is not an edit: it never dirties the
 buffer (§6).
 
-**Settings** (`ctrl+g`) is the config schema wearing a UI (§6: "the settings app is the primary
-editor"). One row per field, grouped by section, `*` marking each value that differs from its default.
-Integers/floats/paths get the existing prompt dialog; booleans and enumerated rows (the theme name, the
-colour-system override) act directly. A value is validated by the same `settings.validate()` that guards
-boot, so a refused edit changes nothing and the config file can never hold what the loader would reject;
-writes go only through `ConfigService.save()` — overrides only, atomic, `0600`. Each row is tagged with
-when its change takes effect: **live** (clock/sweep intervals re-arm and the theme repaints on
-`config.changed`; the files/launcher/system cadences and the size floor are re-read per use),
-**new window** / **new launch** (an existing object holds its old value — Files page size, per-launch
-output caps), or **restart** (panel show-* toggles are composed once; the notification history is a
-fixed-length deque). The status line names the detected terminal capability and the config path.
+**Settings — the Control Panel** (`ctrl+g`, registry id `settings`) is the config schema wearing a
+UI (§6: "the settings app is the primary editor"). Post-P23 it is a panel, not a list: a category
+rail on the left — **General**, **Appearance**, **Desktop**, **Files**, **Search**, **Editor**,
+**IDE**, **System**, and a reserved **AI** section — and one category's slice of the schema on the
+right, arrows browsing categories with the pane following, digits 1–9 jumping, `f6` moving the
+keyboard between rail and rows, `tab` deliberately left to the window manager's cycle. The panel
+opens on General; leaving a category mid-list and returning restores the cursor. `categories.py`
+maps `section.key` → category, and a test pins the partition: every schema field appears in exactly
+one category (mirrored `launcher.terminal_mode` included), so nothing was lost to the redesign and
+nothing shows twice — a future application adds one config section and one category line. Each
+category's pane is an aligned **table** — `Setting │ Value │ Applies │ State` — where every column
+is cell arithmetic: names, values and the narrow right-aligned State area sit at fixed positions,
+values truncate to their cells, and a pane too narrow for the tag column drops it and goes
+glyph-free before anything wraps (the grid separator is one module constant, so the future
+borderless style — separators the colour of the background — moves no column by a cell). Each
+group heads itself with a subtle `dim` rule spanning the table and its underlined name directly
+below — heading chrome, not grid chrome: hide the grid and the rules stay. The
+State marker reads a value's *origin*: empty for the schema default, `*` when the current value
+*is* one of the setting's included alternatives (a flipped boolean, an enum word like `tiled` or
+`line`, a theme whose file ships in `nhsd/themes/`), and `-` when it is user-authored — a typed
+number, path, colour, or a theme answered by a file in `~/.config/nhsd/themes/`; a user file
+shadowing even the default name reads `-`, because origin outranks comparison. The markers are
+derived from the live config against the defaults (the same diff `ConfigService.save()` writes),
+so no second store exists and the indicators survive closing the panel, restarting the desktop,
+and hand-edits of the file. The panel itself carries no legend for these symbols — that belongs
+to the future Help application. `enter` (or a left-click) edits: booleans flip, enumerations
+cycle, integers/floats/paths/colours get the existing prompt dialog, theme lines select. A
+**right-click** on a `*` or `-` row opens the house `ConfirmScreen` naming the key, the current
+value and the default it would restore: `y`/`enter` resets through the one apply path (the marker
+clears and the key leaves the config file), `n`/`esc` changes nothing, and right-clicking a
+default row, a header, or an unselected theme line does nothing at all. A value
+is validated by the same `settings.validate()` that guards boot, so a refused edit changes nothing and
+the config file can never hold what the loader would reject; writes go only through
+`ConfigService.save()` — overrides only, atomic, `0600`. Each row is tagged with when its change
+takes effect: **live** (clock/sweep intervals re-arm and the theme repaints on `config.changed`; the
+files/launcher/system cadences and the size floor are re-read per use), **new window** / **new
+launch** (an existing object holds its old value — Files page size, per-launch output caps, and the
+editor/IDE faces, which those windows read when they build), or **restart** (panel show-* toggles
+are composed once; the notification history is a fixed-length deque). The status line names the
+detected terminal capability and the config path. The `editor` and `ide` sections are the panel's
+own application defaults — the text area's wrap, line numbers and ink/ground, the IDE's tree, wrap,
+line numbers and highlighting — read by their windows at construction and *never* by the desktop:
+green-on-black in the editor is not a theme change, and no editor colour can repaint a panel (§4 of
+the redesign). The **AI** category is a declared placeholder: information lines about what will land
+there — providers (local Ollama, network LM Studio), models per task, connection status — and no
+controls, because no AI consumer exists to honour them yet.
 
 **Themes are files.** The service (`services/theme.py`) discovers `nhsd/themes/*.json` (built-ins) and
 `~/.config/nhsd/themes/*.json` (yours; same name wins), each a flat JSON map of semantic colour names —
 Textual's own roles (`primary`, `surface`, `panel`, `foreground`, …), the same names the desktop's CSS
-already reads through `$variables` — with a second `ansi` map for the downgrade. Capability comes from
+already reads through `$variables` — with a second `ansi` map for the downgrade. Five built-ins ship:
+the house pair (`nhsd-night`, `nhsd-day`) plus `monokai`, `solarized-dark` and `solarized-light`, each
+written with the same ANSI-map discipline so an 8-colour session keeps the terminal's own palette.
+Capability comes from
 Rich's detection (`TERM` *and* `COLORTERM`, never `TERM`'s name alone): at 256 colours or truecolour the
 `colors` map is used; below that the theme is rebuilt `ansi=True` from the ANSI table — so a plain
 `TERM=xterm` session gets the terminal's own eight colours by name, and no raw RGB escape sequence ever
 reaches it (the pty harness asserts exactly that, at both required `TERM`s). `theme.name` switches live
 (no restart, no polling); `theme.color_system` forces a tier when a terminal lies. A malformed theme
 file is skipped with a notification, and an unknown configured name falls back to `nhsd-night` — a bad
-file never bricks the only UI (§6).
+file never bricks the only UI (§6). The Control Panel's Appearance category is the door to all of this:
+it lists every discovered file with a swatch built from the theme's *own* `theme_for(capability)` answer
+(so what the picker shows is what the desktop paints — hex at full colour, ANSI names at 8-colour, plain
+text where colour cannot be promised), rescans the directories when the panel opens — so a custom theme
+is one JSON file in `~/.config/nhsd/themes/` deep, visible the moment the panel reopens — and names that
+directory at the bottom of the pane.
 
 ## Workspaces, sessions and the terminal (P7)
 
@@ -435,6 +493,25 @@ session and every window on it end with it…" — and when polkit refuses, the 
 the exact command for you to run yourself. No retry loop, no crash, desktop stays up and keeps
 taking keys. (P9 shipped the clipboard seam the command was promised to; copying a printed
 command out of a toast needed the notification history to grow an action — P13 shipped that history and its `▲ n` tray; wiring a copy-from-history gesture is a later phase's, not here.)
+
+## Orphan containment (post-P23, 2026-11-28/29)
+
+§7's rule — the terminal dies, the desktop exits with its last state saved — is now enforced at
+every layer it failed in the field. **In-process:** `nhsd/driver.py` corrects two Textual 8.2.8
+behaviours: stdin EOF ends the driver's input loop (a destroyed terminal used to burn one core
+per input thread forever), and an unbalanced `SIGCONT` — any second start, even one that
+followed no stop — can no longer leak a duplicate writer+input thread pair. A terminal that
+dies without delivering SIGHUP now routes nhsd through its own single shutdown path: session
+saved, terminal restored, exit 0. **At the kernel:** every child the launcher spawns carries
+`PR_SET_PDEATHSIG`, so even a desktop killed outright (SIGKILL, OOM) leaves no `sleep`, no
+shell, no `htop` behind. **At startup:** a previous instance whose identity nhsd can *prove*
+from its own private record — and whose pts is verifiably destroyed — is sent one SIGTERM as
+part of the next boot's housekeeping; a second desktop on a live terminal is never touched, and
+nothing is ever matched by name. This is hygiene, not survival: **over SSH the answer stays
+`nhsd-tmux`** — under the wrapper a dropped link costs the client, and none of the above has to
+fire. (The driver seam retires when upstream Textual ships both fixes — §14's exact pin makes
+that visible at the upgrade, not after it; the lifecycle tests stay either way: they pin nhsd's
+contract, not 8.2.8's.)
 
 ## Notification tray & audit (P13)
 
@@ -1121,49 +1198,103 @@ The two bars each took one job off the other, so each reads as one thing:
   the panel's `[info, gap, hints]` — so the next thing that wants a bar still arrives through a
   record rather than drift.
 
-## NHS IDE (post-P23, 2026-10-19)
+## NHS IDE (post-P23, 2026-10-19; IDE pass 2026-11-24)
 
 `apps/ide/` registers `ide` — **"NHS IDE"**, `category="tools"`, so it appears in the palette, in
 the Start menu's **Utilities** bucket and in `DesktopContext.open_app`, all of which read the one
-registry list; the two-places rule holds (the app's own `SPEC` plus one line in `APPS`). It is the
-lightweight shape only: no LSP, no integrated terminal, no project model, no refactoring.
+registry list; the two-places rule holds (the app's own `SPEC` plus one line in `APPS`). It is
+the lightweight shape on purpose: **no LSP, no integrated terminal, no project model, no
+refactoring.** What the 2026-11-24 pass added is the rest of what the name promises: buffers in
+tabs, real tree-sitter highlighting, find/replace/goto, auto-indent, and **Run/Check for Python
+and Bash** — the two languages this window is built around.
 
-The window is a `Vertical` with a **two-row header bar** (`#ide-bar`: the title and the four chips
-`New · Open · Save · Close`) above a `Horizontal` body — a native `DirectoryTree` 26 cells wide on
-the left and a native `TextArea` (line numbers on) on the right, with the view's own status line
-under it. The tree is rooted at the `FileService` boundary, so what it can name is exactly what the
-service can write; no content reaches disk or screen except through `read_document` /
-`save_document` — bounded, strict-UTF-8, atomic and §9-confined, the Editor's doors unchanged.
+The window is a `Vertical`: an **empty separation row**, the **toolbar** (`#ide-bar`: the six
+chips `New · Open · Save · Run · Check · Close`, wrapping onto further rows when the
+window is dragged narrow), a `Horizontal` body — native `DirectoryTree` 26 cells wide on the left,
+a `TabbedContent` on the right (one pane per open file, each a full `TextArea` with line numbers,
+its own undo history, wrap state and language), the status line under it, an output dock (hidden
+until first run) and the `Shortcuts` strip. Every control is a `BarChip`: one row of clickable text
+in the taskbar's own shape — a subtle ground, brighter under the pointer, the NHS accent when it
+carries a state — not a framed desktop button, and every one of them runs the same `action_*`
+method its keyboard chord runs; the window's own title bar is the WM's, so the header no longer
+repeats it. The tree is rooted at the `FileService`
+boundary, so what it can name is exactly what the service can write; no content reaches disk or
+screen except through `read_document` / `save_document` — bounded, strict-UTF-8, atomic and
+§9-confined, the Editor's doors unchanged.
 
 Behaviour, stated as the rules it honours:
 
-- **Open** is the tree: selecting a row loads it (no dialog, no path typing). A file already
-  dirty asks first — Save first / Discard / Cancel — and Cancel or a failed save changes nothing.
-- **Save** writes through the service; an unnamed buffer asks for the name (the same three-way
-  honesty as the Editor's save-as), and the §7 floor's `New` prompt answers it in advance.
-- **New** clears the buffer after the keep/discard question if it was dirty, and asks the name it
-  will save under; Escape starts it unnamed instead.
-- **Close** is one door: the chip, `ctrl+w` and the title-bar `x` all enter `close_requested()`,
-  the workspace's single hook, and post the window's own `CloseRequested` — a dirty buffer cannot
-  be closed quietly, and Save-then-close lands the bytes on disk before the window dies.
-- **Language is a declaration.** `.py` → python, `.lua`/`.sh`/`.bash` → lua/bash,
-  `.c`/`.h` → c, `.cpp`/`.cc`/`.cxx`/`.hpp` → cpp, anything else plain; `TextArea.language`
-  stores what the suffix says and the status names it. Highlighting would need a tree-sitter
-  grammar (§10: it is not one of the two declared dependencies, so nothing ships or fetches one),
-  and the view never fails because one is absent.
-- **No new anything.** No dependency, settings key, interval, signal, session-file field or
-  privilege surface; the workspace's two shipped intervals and the launcher's monopoly on
-  subprocesses are untouched. I/O runs on workers and the document hand-over is chunked at the
-  Editor's measured 128 KB, so opening a large file stays inside Textual's slow boundary.
-- **Wired for the dirty-state law.** The feed counts the `Changed` messages its own operations
-  post, so a load or a clear is never mistaken for a user edit — an ordering fact the §11 P6
-  editor measured and this view closes by counting rather than by trusting queue order.
+- **Buffers, not a buffer.** Selecting a file in the tree opens a tab: an already-open file
+  *activates* (a clean tab re-reads from disk — the file is the truth; a dirty tab keeps its
+  bytes and says so), an untouched starter buffer is *filled* rather than stacked behind, and
+  past `MAX_BUFFERS = 10` the window refuses with words, not a silent drop (§6). `f4` cycles
+  buffers; a tab label carries the same `● modified` marker the status line uses.
+- **Open is the tree** (no dialog, no path typing), and **`ctrl+w` closes the current buffer**
+  — with the last buffer standing, that is the window closing, unchanged from the old promise.
+  A dirty buffer cannot be closed quietly: its tab asks (Save first / Discard / Cancel), and the
+  *window* close door (`#ide-close`, the title-bar `x`, the taskbar) asks once about **every**
+  dirty buffer; "Save first" runs the saves in sequence through the atomic service call, and a
+  failed save leaves the window standing (§11 P14's rule).
+- **Save** writes through the service; an unnamed buffer asks for the name (§7 floor's Save-as
+  prompt), `ctrl+j` asks even for a named one.
+- **Highlighting is Textual's own door.** `TextArea` colours via **tree-sitter** (not Rich/
+  Pygments): Textual 8.2.8's optional `textual[syntax]` extra ships the grammar wheels — python
+  and bash among the fifteen — and its bundled `.scm` highlight queries. The project declares it
+  as an *optional extra* (`make venv-ide`; §10's two runtime dependencies stand, and the Debian
+  package installs only the two). The suffix table names only languages that set can actually
+  paint — `.py`/`.pyi` python, `.sh`/`.bash` bash, `.json`, `.yaml/.yml`, `.toml`, `.md`,
+  `.html`, `.css`, `.js`, `.go`, `.java`, `.rs`, `.sql`, `.xml` — and without the wheels every
+  file opens honestly plain, never a crash (§6). `c`/`cpp`/`lua` are no longer declared: Textual
+  ships no query for them, so the honest answer is plain text.
+- **Run and Check ride the one execution door.** `f8`/`f9` (or the chips) build a **fixed argv**
+  — `python3 file`, `python3 -m py_compile file`, `bash file`, `bash -n file` — and hand it to
+  the desktop's `LauncherService` (§5: no second spawn seam, no shell, §9: nothing typed).
+  Output streams live into the window's own dock — the shared `ProcessOutput` widget, bounded,
+  signal-fed, exit line included — and the dock's bar carries the verdict: **Running…** while the
+  child lives, then **Passed**, **Failed**, **Error** (a program that never started) or **Stopped**.
+  Those words come from the launcher's own reaping task, not from a timer, and from a generation
+  token, so a check that finishes after a newer one started — or after the panel was hidden —
+  paints nothing. Running over a dirty buffer asks first, and "Run the disk copy" means exactly
+  that: the buffer keeps its unsaved bytes. `f10` (or the dock's `x close` chip, which is on
+  screen and clickable — it used to be laid out past the window's edge) hides the dock **and
+  stops a still-running child** — the dock is the ownership window, so no unwatched process
+  outlives it, and no verdict is left reading `Running…`.
+- **Editing face.** `IdeTextArea` is Textual's `TextArea` plus the Editor's two measured
+  document caches (§11 P6's O(document) paths, copied here per §2) plus auto-indent: Enter keeps
+  the line's indent and, after a `:`-terminated header (`def f():`, a `case` arm), opens one
+  further level — one undoable edit that dirties like a keystroke. Find/replace/go-to/wrap are
+  §11 P18's literal machinery on the same wire-verified chords and the **same directions as the
+  editor's own bindings** (`ctrl+/` find, `f3`/`ctrl+]` next, `ctrl+^` previous, `ctrl+end`
+  replace, `ctrl+home` goto, `f2` wrap); search is literal
+  and case-sensitive, no regex (§9). Tab indents, Escape moves focus, and the status line names
+  the path, dirty state, language, line count and cursor position.
+- **The keys are a popup, not a strip of text.** The hint line outgrew any terminal, so the row it
+  occupied now holds one framed button, `Shortcuts`. It raises a bottom-anchored sheet — real
+  buttons, the action over its chord, in the framework's own auto-column grid — five columns and
+  three rows at the default window, seven and two when it is wide, two columns and a scroll at 44,
+  re-flowed on every layout pass rather than by a count computed here) — and pressing the button
+  again, or clicking anywhere the sheet is not, puts it away. The sheet is an `overlay: screen`
+  child of the pane container: it costs the editor no rows, opening and closing changes no layout,
+  and the click that dismisses it is taken by the backdrop, so it cannot type into, scroll or
+  press anything underneath. The toggle's own look (`variant` + an `on` class) is painted from the
+  same single piece of state as the sheet, so the button can never disagree with what is shown.
+- **The IDE opens files handed from outside.** `accepts_path=True` puts it on the §11 P14
+  opener list: Files' and Search's **O → NHS IDE** land the file in a tab via `request_path`
+  (the Editor remains the *default* opener by registration order).
+- **No new anything.** No settings key, interval, signal, session-file field or privilege
+  surface; no global chord — every key is window-local, free at both layers, and a plain
+  function key or a classic control byte both terminals actually send. The launcher's monopoly
+  on subprocesses and the two declared runtime dependencies are untouched. I/O runs on workers
+  and the document hand-over is chunked at the Editor's measured 128 KB per buffer, with the
+  feed counting its own `Changed` messages, so loads never read as user edits (§11 P6).
 
-`tests/test_ide.py` covers the suffix table pure, and on the live desktop: registry membership
-(Utilities bucket included), a tree selection loading text + language **clean**, a refused read
-reported with the buffer untouched, save through the service clearing the flag, the unnamed-save
-prompt, `New` starting clean and named, the close chip's three answers, and the whole bar/pane
-geometry asserted as regions at the 80×24 floor.
+`tests/test_ide.py` (38 tests) covers all of it: the language table (plus the pin that every
+name it declares has a bundled query), `exec_argv` pure, `apply_language` guard pure and
+simulated through the real widget, auto-indent on the real widget, tabs (open / activate /
+fill / reload / cap / rollback), per-buffer dirty honesty incl. tab labels, `ctrl+w` tab-vs-
+window, the save-all close with bytes on disk, live run/check through the real launcher (a
+script's stdout, a syntax error's exit code), the dirty-run dialog, dock release, find/goto,
+registration + Utilities + opener order, and the bar/pane/button regions at the 80×24 floor.
 
 ## Configuration
 

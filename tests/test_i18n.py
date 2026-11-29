@@ -597,7 +597,9 @@ class FreshProcessEndToEndTest(unittest.TestCase):
                 {
                     MARKED_QUIT: FR_QUIT,
                     "live": FR_LIVE,
-                    "Settings": FR_SETTINGS,
+                    # The window-title msgid: the redesigned panel renamed the *display* string
+                    # ("Control Panel") while id/keys stayed `settings`; the catalogue follows.
+                    "Control Panel": FR_SETTINGS,
                     "close this help or a prompt": "fermer cette aide ou une invite",
                     # §11 P23 item H: the whole-sentence msgids the sweep introduced — the
                     # catalogue answer is keyed by the FULL sentence, which is the point.

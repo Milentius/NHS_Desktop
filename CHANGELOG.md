@@ -7,6 +7,579 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-P23 audit — the orphan containment: parent-death signal, identity reap, and P8's question closed (2026-11-29)
+
+* **Why.** The driver lifecycle seam (entry below, 2026-11-28) answered the field orphan; this
+  pass verified that seam properly, answered the question `architecture/08` left to P23's audit
+  (P23's record carries no orphan item — re-verified 2026-11-29), and shipped what the answer
+  implies. Verdict first, from measurements: P8's harness orphan (mid-exit, hot `R`,
+  SIGTERM-ignoring) and the 2026-11-28 field orphan (`Sl`, two `textual-input` threads,
+  ~147 % CPU, `/dev/pts/0 (deleted)`) are **one failure at two stages** — the same 8.2.8 EOF
+  spin plus the same unguarded application-mode re-entry. Measured again today on this kernel:
+  a pty slave whose master is closed reads `b''` **forever, as EOF, not an exception**, and
+  8.2.8's inner-only `break` turns that into one core per live input thread;
+  `Driver._auto_restart` is True **from the constructor**, so *any* stray SIGCONT re-enters
+  `start_application_mode` and leaks a pair (`disable_input` set-joins-**clears** the shared
+  event — a leaked thread straddling the clear is never signalled again, and non-daemon threads
+  then hold `threading._shutdown` open). Who sent the field SIGCONT remains **unestablished**
+  and is recorded as such — the guard refuses every unbalanced re-entry, which makes the sender
+  moot. SIGCONT had never been written into `architecture/` at all; it now has its record.
+* **Verification, not assertion.** `tests/test_driver_lifecycle.py` 12 tests, 22.0 s green
+  standalone (19.2 s in-suite); the negative control **re-run today** with only the single
+  `driver_class=` kwarg removed from `app.py`: hangup exits never (rc None), two stray SIGCONTs
+  grow the thread inventory **4 → 8**, SIGCONT+hangup orphans, worst per-thread CPU 0.68
+  against the 0.5 limit — then `app.py` restored byte-identically (sha256, real `git diff`
+  back to exactly +2/−1, 190 lines). Two genuine test-side races fixed while auditing — the
+  teardown `IndexError` when a thread vanishes between `/proc/task` listing and its stat read,
+  and the piped-run's unclosed PIPE — no assertion weakened. CPU measurement was audited as
+  asked: it is **already rate-based** (per-tid utime+stime deltas ÷ monotonic windows; `ps`
+  lifetime %CPU appears nowhere), thread accounting reads real kernel tids and fails on any
+  growth. Full suite on the delivered tree, one unattended `setsid nohup` run:
+  **1 863 tests, 3 399.5 s, OK — 0 fail / 0 err / 0 skip** (slowest five: filemanager 796.7 s,
+  editor 322.2 s, settings-app 260.9 s, IDE 247.5 s, WM 197.2 s; vs the P23 baseline 1 652 in
+  3 423.6 s: 211 more tests, slightly less time, no drift). `pty_validate.py` after it:
+  **195 PASS, 7 FAIL, 0 zombies** — all seven classified as stale expectations of the scratch
+  harness against the post-P23 redesigns (five wait on the literal "Settings" the Control Panel
+  renamed; two drag a hardcoded corner coordinate pre-dating the current window geometry — the
+  same run's check 39 proves resize→TIOCSWINSZ live), not product regressions.
+* **Kernel-guaranteed child containment, zero dependencies, zero intervals.** All three
+  LauncherService spawn sites (capture `create_subprocess_exec`, the 5a interactive
+  `subprocess.run`, the terminal's `_exec_on_slave`) now pass one shared `preexec_fn` setting
+  `PR_SET_PDEATHSIG(SIGKILL)` — a desktop that dies *without running anything* (SIGKILLed,
+  OOM-killed, wedged) cannot leave a child behind. Honest limits recorded at the hook: the
+  promise binds to the forking **thread** (proven with a real process: the thread dies, the
+  child dies, the parent process lives), is cleared by the child's own fork (a shell's jobs stay
+  covered the existing way — group signals, then the dying pts), and on credential change — a
+  branch §9's never-elevate rule makes unreachable. An AST pin fails the suite if any future
+  spawn site forgets the hook; removing it from the capture site today made the real-desktop
+  `sleep 120` (stdin DEVNULL — nothing else can reach it) survive a SIGKILLed desktop, exactly
+  as the control requires.
+* **A bounded, identity-based startup reap.** `nhsd/services/instance.py` + two calls in
+  `__main__.main`: every startup records itself (pid, uid, boot id, kernel starttime, full
+  argv — all `/proc` facts, 0600 in the state root, ring of ≤8, the session's atomic
+  temp+fsync+`os.replace` discipline); the next startup may SIGTERM a recorded predecessor
+  **only** with the identity fully proven (same boot, matching starttime against pid reuse,
+  token-for-token cmdline equality — no name or prefix matching anywhere, no process scanning)
+  **and** the orphan fingerprint `/proc/<pid>/fd/0 → /dev/pts/N (deleted)`: the terminal is
+  provably, irrecoverably gone — §7's own exit condition. A second desktop on a live pts can
+  never match; no single-instance policy was invented. One pass, one SIGTERM, no escalation, no
+  wait, no retry. Nine tests: five refusals against live processes (own pid = P8's re-exec, an
+  otherwise-perfect forgery with a wrong cmdline, a reused pid slot, a running second desktop,
+  an empty file), the ring prune/cap, and the acceptance path on the real field fingerprint —
+  stopped desktop, destroyed pts, reaped (TERM observed queued in **ShdPnd**, the shared
+  pending set a multithreaded target really uses), resumed, ended: exit 0 with the session
+  written, or −15 when TERM and the EOF shutdown race past each other — both containment,
+  survival the only forbidden outcome. `nhsd-tmux` stays *the* recommended SSH launch path
+  (the wrapper remains the survival answer; the reaper is hygiene); a `start_nhsd.sh`
+  SSH-without-tmux advisory is **proposed, not applied** (awaiting owner). **No watchdog**:
+  with EOF-exit, re-entry refusal, the parent-death signal and the bounded reap, no
+  accumulation path this project has measured remains — a poller against §8's never-polled
+  rule would cost a loop and P5's frozen-loop finding says it could not fire in precisely the
+  case it would watch; the disposition is recorded, the proposal returns only with a measured
+  orphan that survived all four layers.
+* **Suite after the containment** (all changes in, one unattended run, delivered 2026-11-29):
+  **1 875 tests, 2 812.5 s, OK — 0 fail / 0 err / 0 skip** — the 1 863 of the delivered tree
+  plus the 12 new containment/reap tests (3.1 s and 4.0 s in-suite; the lifecycle file re-verified
+  12 green in 22.4 s standalone afterwards). Slowest five became filemanager 475.0 s,
+  settings-app 245.3 s, IDE 223.4 s, editor 209.2 s, WM 190.1 s; the run-to-run spread
+  (P23's own two logged totals differed by 159 s) stays within this box's thermal range and
+  every timing gate passed in both runs. 12 new tests (`tests/test_orphan_containment.py` 3,
+  `tests/test_instance_reap.py` 9), 372 targeted re-runs over every affected module
+  (architecture guards, CLI, paths, launcher, terminal, survival, packaging, apps,
+  settings-app) green; the dependency count stayed at two, no new interval, setting or poll
+  loop entered the tree.
+
+
+## Post-P23 refinement — the driver lifecycle seam: terminal EOF and driver re-entry (2026-11-28)
+
+* **Why.** An orphaned desktop was investigated end-to-end on 2026-11-28: NHSD survived a closed
+  terminal (`Sl`, PPID 1, two `textual-input` threads, ~147 % CPU, fds to `/dev/pts/0 (deleted)`),
+  and the investigation measured both halves of the cause in Textual 8.2.8 itself. First,
+  `LinuxDriver.run_input_thread` treats an empty read with a `break` that leaves only the *inner*
+  selector loop, so once stdin reaches EOF — a terminal that died without delivering SIGHUP, or a
+  piped stdin — the input thread re-`select`s on the permanently readable fd forever at one core
+  per thread (upstream issue #6737, PR #6690; both open, and 8.2.8 is the newest release). Second,
+  `start_application_mode` has no re-entry guard: a SIGCONT that did not follow a stop re-runs
+  `resume_application_mode`, overwriting `_key_thread`/`_writer_thread` and leaking the previous
+  pair — which is why the orphan had *two* input threads on a single app run, and why
+  `architecture/08`'s measured "signal-ignoring spin, collectable only by SIGKILL" happens (a
+  leaked non-daemon thread outlives `disable_input`'s join of the newest thread alone, and the
+  writer's queue eventually wedges the loop thread in `Queue.put`).
+* **One seam, two corrections, zero dependencies.** `nhsd/driver.py` subclasses 8.2.8's
+  `LinuxDriver` and reaches the app through the constructor argument Textual documents
+  (`App(driver_class=...)`, one import + one kwarg in `app.py`, which stays at its 190-line cap;
+  headless `run_test` never builds a terminal driver, so the suite is untouched). EOF now ends the
+  *outer* loop — the thread exits, and on an interactive terminal the driver posts
+  `messages.ExitApp`, the very message `App.exit()` posts, so a gone terminal routes through nhsd's
+  one shutdown path (session save, child reap, terminal restore, exit 0). Non-interactive EOF
+  (piped, `/dev/null`) is the narrower, documented intent: the thread ends so no core burns, and
+  the app is left to its own lifecycle. A writer-reference identity check makes
+  `start_application_mode` idempotent while application mode is live (and refuses starts once
+  `App._exit` is set, which 8.2.8's own `run_async` already honours), while every designed resume —
+  Ctrl+Z via `suspend_application_mode`, and `App.suspend()`'s handoff window — passes, because
+  each is preceded by `stop_application_mode`, which releases the guard. Nothing in `.venv` is
+  modified; the module docstring records the deletion condition (a Textual release containing
+  #6690: remove `nhsd/driver.py` and the wiring, keep the tests).
+* **Proven with real processes, not mocked exits.** `tests/test_driver_lifecycle.py` runs the real
+  `python -m nhsd` on real ptys in their own sessions — the field condition where no SIGHUP
+  arrives — and reads the kernel's answers (`/proc/<pid>/task` inventory, per-thread jiffies,
+  exit codes, master bytes): hangup-exit-0-without-a-spinner, two stray SIGCONTs with an unchanged
+  thread inventory, SIGCONT-then-hangup (the exact field fingerprint), piped stdin idle-but-
+  signalable, a SIGTSTP/SIGCONT round-trip that must still stop, re-paint and accept `q` (the
+  guard's tripwire against swallowing a legitimate restart), and `q` restoring alt-screen, cursor
+  and cooked mode while still writing the session file. Standalone unit checks pin the loop and
+  guard semantics on pipe fds. The same scenarios reproduced the bug on the unfixed 8.2.8 driver
+  during the investigation, so each check is known to discriminate.
+
+## Post-P23 refinement — the Control Panel's section headings get rule + underline (2026-11-28)
+
+* **Why.** The pane's group headings were still the old list's line: `[b]Taskbar & clock[/b]`,
+  a bare bold word among bold keys — the last remnant of the flat list inside the new panel.
+  The owner's ask: the two proposed treatments together — a subtle horizontal separator above
+  each heading, the heading text underlined — understated, theme-driven, nothing else moved.
+* **One builder, two cells, zero new structure.** `_section_head_text(label)` renders each group
+  heading as one disabled `ListItem` over two lines: line 1 a `dim` rule of `─` spanning exactly
+  the table's planned width (`_compute_grid` gained one `"total"` fact), line 2 the group name in
+  `bold underline`. The heading label enters as plain text (the `PaneEntry("header")` label is now
+  the name, not prebuilt markup — a translated group name is data, and the `Text` cannot parse
+  markup out of it), and `_paint` repaints heading lines with the plan, so a resize re-measures
+  the rule like every column. The underline is the heading's one distinction above the bold
+  setting keys — no colour, no heavier chrome, no extra blank line: the first setting follows
+  immediately, so heading-to-row spacing stays uniform.
+* **The rule survives the style's future disappearance.** The separator belongs to the *heading*,
+  never to the column grid: it spans the table's width in grid mode, in the borderless style
+  (`GRID_SEP = " "`) and in `narrow` mode alike — hiding the grid moves no column and hides no
+  rule. Underline is SGR 4, classic and terminal-universal; on a tier that cannot draw it the
+  heading degrades to the plain bold label and the rule + position still separate the section
+  (§14's colour-is-never-the-only-cue rule, applied to decoration).
+* **Evidence.** `SectionHeadingUnitTest` (+6: every category's headings are rule-over-name, the
+  rule spans the plan and carries only `dim` / the name only `bold underline`, rules stay within
+  the 24/21/18-cell panes, the heading outranks a key with no colour anywhere in either line,
+  the first heading follows the column header directly, the AI pane renders no headings) and a
+  live `_paint` sweep of all nine categories through the real desktop (two-cell rules verified
+  on the mounted widgets; search and AI correctly render none). One honest layout consequence:
+  the general pane's content now exceeds the 80×24-fold by one cell — the click-path tests park
+  the cursor first (`watch_index` → `scroll_to_widget`), exactly what a keyboard user's arrow
+  does, and the right-click routes re-pass. `test_settings_app` 52 → 58, `test_i18n` still green
+  on the pinned ids/keys. Full suite on the delivered tree: **1 845 → 1 851 tests, 1 failure** —
+  the same wall-clock `test_searchperf.ColdIndexGate` budget under the same ~2.6 load average
+  this box has carried for days (the unrelated long-running desktop still at ~147 % CPU);
+  re-failed identically from pristine `HEAD` in the previous pass's controlled check, and this
+  pass touches no search, settings-persistence, or timing path. Everything else green.
+
+
+## Post-P23 refinement — the Control Panel becomes a table with state markers (2026-11-27)
+
+* **Why.** The rail-and-pane redesign worked, but the pane rows were still the old list's
+  free-text lines — keys, values and tags at ragged columns, one `*` glued to the row's start.
+  The owner's ask: a consistently aligned table with a narrow right-aligned State area, the
+  `*`/`-`/reserved-`+` origin markers, and a right-click reset behind a confirm — the final visual
+  pass before the AI phase. Overall design untouched: rail, categories, ids, keys, machinery.
+* **The table is arithmetic, not widgets.** Each row is one padded `Text` joined by a single
+  module constant (`GRID_SEP = "│"`): Setting / Value / Applies / State columns computed once per
+  pane and per width from content (header words as floors, caps as ceilings), a `when`-column-drop
+  and a glyph-free `narrow` mode as the ladder, and a final trim that guarantees no row can wrap.
+  Measured on 8.2.8: the first cut *filled to the measured pane width* and fed a scrollbar
+  feedback loop (planning against a scrollbar-short width, then filling it, wrapped every row to
+  two cells) — content-width columns with the quiet kept to the table's right is the stable shape.
+  Hiding the grid (`GRID_SEP = " "`) moves no column by a cell; a test proves it by string
+  equality. Controls stay typed: booleans flip, enums cycle, numbers/paths/colours prompt, theme
+  lines select — no setting became a text field to fit the table.
+* **State = origin, derived, stored nowhere.** Empty for the default; `*` for a non-default value
+  that *is* one of the setting's included alternatives (both boolean words, enum words, and —
+  through the theme service's discovered paths — a theme shipped in `nhsd/themes/`); `-` for
+  user-authored content (typed numbers, paths, colours, and any theme answered by a file under
+  `~/.config/nhsd/themes/`, *including* a user file shadowing the default name — origin outranks
+  comparison). `ConfigService.save()` already writes exactly the keys that differ from the
+  defaults, so the config file is the whole record: indicators survive change, close/reopen,
+  restart and hand-edit with no new state store (§3's request not to duplicate). `"+"` is
+  reserved by the brief and produced by nothing — a test sweeps every non-default class to prove
+  no row renders it. No legend: the panel explains no symbols (§5); the note line lost its old
+  `* means not the default` clause and the README carries the convention instead.
+* **Right-click reset, through the one path.** `SettingRow(ListItem)` splits the mouse buttons —
+  measured: the framework's `ListItem._on_click` answers *every* button with a `ChildClicked`, so
+  an ordinary row would open the edit prompt on a right-click, the exact collision the brief
+  forbids. Button 3 stops there and posts a bubbling `ResetRequested`; the view maps it back to
+  its pane entry and opens the house `ConfirmScreen` naming `section.key · currently X · reset to
+  default Y`; `y`/`enter` runs `self._apply(row, default)` — the same validate → live → save →
+  `config.changed` route as any edit, which is why the marker clears and the key leaves the file;
+  `n`/`esc` changes nothing; defaults, headers and unselected theme lines are inert. One question
+  in flight (the Start-menu one-shot pattern): measured on 8.2.8, the pilot posts an explicit
+  Click *and* `App.on_event` synthesizes one from the press/release pair, so a test gesture
+  delivers twice — a live terminal delivers the synthesized click once — and the guard keeps
+  exactly one dialog per gesture either way.
+* **Evidence.** `tests/test_settings_app.py` 35 → 52: origin-classification sweeps (bool/enum →
+  `*`; numbers/paths/colours → `-`; built-in vs user-file vs default-shadowing themes; the
+  reserved `+` produced by nothing), reopen and fresh-service-restart persistence, column
+  alignment swept at 62/48/44/36/24/21 cells with the separator-count invariant, the borderless
+  parity test, the every-category floor-width gate, and the five click routes (default inert,
+  ask-without-editing, cancel-nothing, confirm-restores-and-clears-the-file, theme lines answer
+  only when selected, left-click still edits) through `Pilot.click(button=…)` — the same
+  hit-test path a live terminal's mouse reports drive. `test_i18n`'s pinned ids/keys still hold
+  (`SettingItem`→`SettingRow` keeps the `row-` ids; the ListView/ListItem surface is unchanged);
+  `test_registry`, `test_architecture`, `test_theme`, `test_editor`, `test_ide` re-passed.
+  Full suite on the delivered tree: **1 845 tests, 1 failure** — the wall-clock
+  `test_searchperf.ColdIndexGate` budget (100k paths inside 30 s), which failed *identically*
+  (37.2 s, same assertion) minutes later from a pristine `HEAD` worktree under the same load:
+  the box has carried an unrelated 42-hour `python -m nhsd` desktop at ~147 % CPU throughout, and
+  the same gate measured 11.65–23.39 s on this very tree while the machine was quieter earlier
+  the same day. The search service is byte-identical to HEAD — the failure is the box, recorded
+  as such rather than papered over. No new dependency, service, signal, interval, setting, or
+  stored key.
+
+
+## Post-P23 refinement — Settings becomes the Control Panel (2026-11-27)
+
+* **Why.** P6's settings screen is one continuous `ListView` of every schema field; the schema has
+  since grown past forty keys and the AI phase will grow it further. The owner's ask: a proper,
+  expandable control panel — organised, not a long list — while §6's rules (one schema, one
+  validator, one writer, one app) stay exactly where they were. Still one authoritative settings
+  application: registry id `settings`, key `ctrl+g`, session-safe.
+* **Rail and pane, both the framework's own.** The window is now `General · Appearance · Desktop ·
+  Files · Search · Editor · IDE · System · AI`: a left `OptionList` (the `startmenu.py` widget, the
+  startmenu's disabled-header/cursor rules reused) drives a right `ListView` of the selected
+  category's rows. The rail cursor switches categories live (arrows browse the panel like the rest
+  of the desktop does); digits **1–9** jump; **f6** moves the keyboard between rail and rows;
+  **esc** parks it on the rail; `enter` edits exactly the way P6 taught — bool flips, enum cycles,
+  number/path/colour prompts through `PromptScreen`. `tab` stays the WM's window cycle on purpose:
+  an application must not quietly tax a §14 chord. The cursor is remembered per category, so
+  leaving a pane mid-list and returning lands where the user left it. Opens on General (pinned by
+  data and by screen test).
+* **Categories are a table, not a rewrite.** `apps/settings/categories.py` (the third file of the
+  §2 three-file cap) is pure data: `section.key` references, resolved against the same
+  `build_rows`/`Row` projection P6 shipped — kinds, option tables, default markers and applies
+  tags unchanged. `test_categories_partition_the_schema_exactly_once` is the coverage seam: every
+  schema field lands in exactly one category (the mirrored `launcher.terminal_mode` row included,
+  because the old list showed it), a field shown twice fails as loudly as a field lost, and a
+  future application joins the panel with one config section plus one `Category` line. The window
+  title became `Control Panel` (the i18n e2e fixture follows the renamed msgid); ids, keys and the
+  machine-facing half did not move.
+* **Two new schema sections, both with real consumers.** `EditorSettings` (`soft_wrap`,
+  `show_line_numbers`, `foreground`, `background`) and `IdeSettings` (`show_file_tree`,
+  `show_line_numbers`, `soft_wrap`, `syntax_highlighting`). The shipped defaults are *literally*
+  the values those views hardcoded before (editor wrap/numbers off, IDE tree on, numbers on,
+  Textual's own wrap default, per-file language declaration), so the pre-panel window reproduces
+  byte-for-byte. Consumers: `EditorView.compose` builds the text area from its section — colours
+  are set as **widget styles** on the area and nowhere else, so green-on-black notes never repaint
+  the desktop, asserted from both sides (`editor_colours_persist_reach_the_editor_and_never_touch_
+  the_desktop`, and the schema reload proving the theme keys stayed defaults); `IdeView` composes
+  its tree (absent when configured off — the Open chip then prompts for a path, the editor's own
+  door), buffers, and the `apply_language` declaration from its section. Every new row is tagged
+  `new window`, honestly: the next window reads the values, the open one keeps what it mounted.
+  Colour strings validate by *shape* in the schema (`#rgb/#rgba/#rrggbb/#rrggbbaa` hex or one
+  bare name, lower-cased; `settings.py` stays textual-free) and resolve-or-skip at the widget —
+  the same split §6 draws for theme names.
+* **Appearance is a picker over discovered files.** The `theme.name` row renders as a list of
+  every installed theme — name, dark/light word, and a three-cell swatch built from
+  `ThemeDefinition.theme_for(capability)` itself, the same build path the desktop paints with, so
+  the swatch is honest at truecolour, 256, ANSI-name and monochrome alike (measured on 8.2.8; no
+  second colour path exists). Selecting applies through the untouched `_apply → validate →
+  ConfigService.save → config.changed` route — live repaint, override-only file, cursor and
+  category preserved. The panel rescans the theme directories on mount, so **custom themes are
+  one JSON file deep**: drop a file in `~/.config/nhsd/themes/`, open the panel, pick it — the
+  user-theme file `test_a_user_theme_file_rescans_into_the_picker_when_the_panel_opens` paints
+  the desktop with. Three new built-ins ship as ordinary theme files, `monokai`,
+  `solarized-dark`, `solarized-light`, each with its explicit ANSI downgrade map like the house
+  pair; `BuiltinThemeFilesTest` proves every built-in builds at every tier. No theme *editor*
+  was built (the brief says the foundation, not the cathedral), and `theme.color_system` keeps
+  its cycling row and its live effect on the swatches.
+* **The AI category is honest.** A rail entry, four marked information lines (providers local and
+  network, models per task, connection state, and what its arrival will take), zero controls and
+  zero config — `test_the_ai_category_carries_no_settings_and_no_fake_section` refuses an `ai`
+  section in the schema, and `test_the_ai_category_is_present_configures_nothing` proves visiting
+  the pane writes nothing. When the AI phase lands, `AiSettings` plus one table line lights it;
+  the rail, pane, prompts, tags and coverage test are already built for it.
+* **Preserved, and re-pinned where the shape moved.** Every old key, default, applies tag, and the
+  whole persistence path: `build_rows`' flat projection is untouched (the pane slices it), the
+  note/status/config-path surfaces keep their ids (`#settings-note`, `#settings-list`,
+  `#settings-status`, `row-<section>-<key>`), the numeric/bool/path/rejection/live-re-arm/restart
+  tests all survived into the rewritten `test_settings_app.py`, and `test_i18n.py`'s
+  catalogue-surface test still finds its ids and keys. The status line's template is byte-identical.
+  `AppSpec` now declares `default_size=(64, 18)` / `min_size=(40, 12)` for the panel — the second
+  audited override in `test_registry.py`'s geometry pin, after the IDE's; the WM's clamp still
+  has the last word, and a desktop test at exactly **80×24** opens every category and persists an
+  edit there, so the SSH floor is behaviour-tested, not assumed.
+* **Evidence.** `tests/test_settings_app.py` 16 → 35 (schema-partition, AI-honesty, opens-on-
+  General, navigation/cursor-memory, keys, picker select + live repaint + persist, row-API
+  cycling still works, user-theme rescan paints the desktop, colour-shape refusal, editor/IDE
+  separation both directions, 80×24 whole-desktop floor, bare-mount 46×13 and 80×24 resilience,
+  every §11 P6 gate kept); `tests/test_settings.py` 19 → 25 (new-section defaults, colour shapes,
+  override round trip); `tests/test_editor.py` +2, `tests/test_ide.py` +4 (configured face
+  reaches real windows); `tests/test_theme.py`/`tests/test_registry.py`/`tests/test_i18n.py`
+  updated where the shape legitimately moved (three new built-ins, the audited geometry entry,
+  the renamed title msgid); full suite on the delivered tree **1 828 tests** — every functional
+  gate green across three complete runs; the two wall-clock budget gates (`test_filemanager`
+  copy-p95, `test_searchperf` cold-index) each flaked *in-suite* while the box carried an
+  unrelated 38-hour `python -m nhsd` desktop at ~147 % CPU, and both pass standalone on the
+  delivered tree (cold index measured 11.65 / 12.27 / 23.39 s against its 30 s budget, p95
+  overshoot ≤ 41 ms against 500 ms, with its paired control passing — the sampler still bites).
+  No new dependency, no new service, no new signal, no new interval, no new keybinding on
+  the desktop's own board, and no second settings system anywhere.
+
+
+## Post-P23 refinement — the IDE's controls return to chips (2026-11-27)
+
+* **Why.** The framed-toolbar pass left `Textual` `Button`s — three rows, borders, a 16-cell
+  width floor — in a window whose every other control is one row of clickable text. The owner's
+  ask: keep the compact terminal aesthetic, keep every control clickable, take the desktop
+  buttons out. One file changed (`apps/ide/view.py`, plus the SPEC's comment and the tests); no
+  action, chord, door or lifecycle was rewritten.
+* **`BarChip` is the whole change.** The taskbar's own control shape (`StartButton`,
+  `WindowButton`): a `Static` at `height: 1`, `padding: 0 1`, `ALLOW_SELECT = False`, posting one
+  bubbling `Clicked` on the synthesised `Click` — the exact `Button._on_click` contract the
+  popup's dismissal was built against, so the backdrop/panel/toggle event plumbing is untouched.
+  The toolbar's six chips, the `Shortcuts` toggle, the sheet's fourteen entries and the dock's
+  `x close` are all chips now; `Button` no longer appears in the window at all (a test counts
+  them: 22 chips, zero buttons). Styling is the theme's own vocabulary: rest `$surface`, hover
+  `$panel-lighten-1` (measured: `$boost` is *transparent* in both house themes, so it is a hole,
+  not a lift — its direction depends on the ground behind it), active `$primary` with bold —
+  the NHS accent, and the one state cue an 8-colour SSH terminal still answers (§14).
+* **The rows framing cost came back.** Toolbar 3 → 1, shortcut strip 3 → 1, each sheet entry
+  4 → 1: fourteen entries now lay as five columns and three rows at the intended width (and the
+  sheet re-flows and scrolls like before, so one more `SHORTCUTS` line is still a line in one
+  table). `default_size` stays 76×22 — the reclaimed rows are the editor's gain. The toolbar grid
+  gained a `max_column_width` so six chips stay a row at any width instead of floating a dozen
+  cells apart, and the chips' floors re-derived: `label + 4` (toolbar) and `widest entry + 2`
+  (entries) — one-row `width: auto` chips cannot clip inside cells the grid guarantees are at
+  least the floor.
+* **Check status lifecycle — reviewed, kept.** The previous pass's process-driven verdicts
+  (`Launch.watch` + `exec_verdict` + generation token; **Running… / Passed / Failed / Error /
+  Stopped**, no timer anywhere) already satisfy the lifecycle, staleness and cancel/stop
+  requirements; this pass re-verified them by test and changed only the close control's skin.
+* **Evidence.** `tests/test_ide.py` 74 → 76: a paint-level pin of the three chip states via
+  `screen.get_style_at` on a forced-`truecolor` desktop (the standard-tier answer is surfaces
+  transparent by design), the no-`Button` count, and floors rewritten for one-row chips; every
+  functional contract from the previous pass — toggle round-trip, outside-click dismissal with
+  the toggle following, inside-click survival, entry-runs-action, no widget growth, verdict
+  lifecycles on real children, dock cycles without drift, narrow-toolbar wrap — re-asserted
+  green. See `architecture/development-notes.md` (2026-11-27) for the measured Textual facts.
+
+
+## Post-P23 — The NHS IDE's interface: shortcut popup, check verdicts, framed toolbar (2026-11-26)
+
+* **Why.** The owner's three-part ask on the IDE window: (1) the permanent hint line had grown
+  past any terminal — fourteen chords did not fit even maximised, and the row they occupied was
+  wasted space when nobody was reading them; (2) after `f9` the results panel could not be
+  dismissed and its status stayed `Running…` forever; (3) the header was a two-row bar that
+  repeated the window title and then painted an empty line under it. Smallest clean changes in
+  `apps/ide/view.py` (+ one SPEC geometry line); no new dependency, no new binding, no second
+  implementation of any action.
+* **A real bug hunt first.** The dock's `hide` chip *existed* and was wired — it was laid out at
+  `x=65` of a bar that ended at column 64, because a `Static` is `1fr` and in a one-row
+  `Horizontal` it took the whole width and pushed the button out of the window. That is the
+  entire reason "there is no way to close it": the control was unreachable by mouse, and the hit
+  test at its own centre answered the desktop tiles underneath. `#ide-output-bar > Static` is
+  `width: auto` now, and the chip reads `x close`, sits inside the bar, and is what
+  `get_widget_at` answers. `tests/test_ide.py` pins the region *and* the hit test, because a
+  layout assertion alone is what let this through.
+* **Verdicts come from the process, not from a clock.** `_exec_worker` now awaits the launcher's
+  own reaper task (`Launch.watch`, shielded so cancelling the worker can never cancel the
+  reaping) and repaints when it lands; `exec_verdict(launch)` is the whole lifecycle in one pure
+  function — **Running…** while the child lives, **Passed** on a zero exit, **Failed** on a
+  non-zero one, **Error** for a program that never started (and for an exit that carried no
+  status), **Stopped** for a child this window put down. A generation token (`_exec_token`,
+  bumped by both a new run and a hide) means an older launch can never paint over a newer one,
+  and hiding the dock clears the verdict instead of leaving it hanging.
+* **The popup replaced the hint line.** One `SHORTCUTS` table (action, word, chord) drives the
+  grid, the ids and the dispatch; the entries are `Button`s in the framework's own `ItemGrid`
+  (`min_column_width` re-flows on every layout pass, nothing hard-coded: five columns and three
+  rows at the default window, seven and two when it is wide, two columns and a scroll at 44), and
+  pressing one runs the *same* `action_*` method its chord
+  runs, after putting the sheet away. `BAR_ACTIONS` is the one dispatch table for the toolbar,
+  the dock chip and the toggle.
+* **How the overlay was actually made to float (measured on 8.2.8).** `position: absolute` alone
+  is not an overlay here: an absolute child still takes part in its parent's height budget, and
+  `resolve_box_models` only skips children whose `overlay` is `screen` — measured, opening the
+  panel shrank the editor from twelve rows to one. With `overlay: screen` the sheet costs the
+  editor nothing, and `left`/`top`/`bottom` do not exist as Textual properties at all (the parser
+  rejects them: "Invalid CSS property 'left'") — bottom-anchoring is the backdrop's own
+  `align: center bottom`, the same mechanism `StartMenuScreen` uses.
+* **Dismissal cannot act.** The backdrop is the deepest hit-tested widget everywhere the panel is
+  not, so an outside click closes the sheet without moving the cursor, arming a selection or
+  pressing a chip (the test asserts the cursor position is unchanged afterwards); the panel stops
+  presses and clicks inside itself, so its border and padding are not "outside"; and the toggle's
+  look is painted from the one piece of state (`show-shortcuts`) by every door that changes it.
+  Repeated opening adds no widgets and no handlers — the sheet is composed once and only
+  `display` flips.
+* **The header.** The window's title bar is the WM's and is untouched; the duplicate title
+  `Static` is gone, replaced by one empty separation row, and the toolbar is stock framed
+  `Button`s in a wrapping grid. `default_size` moved 66×18 → 76×22: the framed toolbar and the
+  shortcut strip cost four rows over the old bar, and 19 content rows are what leaves the editor
+  twelve rows with the dock shut and two with it open — the exact space the pre-toolbar window
+  had. The registry's audited-override pin moved with it.
+* **Evidence.** `tests/test_ide.py` grows 38 → 74 tests: the verdict table (six pure cases), the
+  shortcut table (chords advertised must be chords bound, unique ids, the column floor derived
+  from the labels), open/close/reopen with the toggle's state asserted, outside click versus
+  inside click, zero cost to the editor's rows, an entry running its own action, no widget
+  accumulation over five cycles, `f9`→Failed / `f9`→Passed / `f8`→Passed / cannot-spawn→Error,
+  hide-mid-run leaving no stale verdict, a newer run owning the panel, the close chip's region
+  *and* its hit test, three dock open/close cycles with no drift, the toolbar's actions still
+  theirs, and the floor: separation row, framed buttons, wrapped narrow toolbar, popup inside the
+  window, and no entry splitting a word at four different widths. Full suite: **1795 tests**, the
+  only three failures being the pre-existing timing gates (`test_editor`'s 5 MB key latency,
+  `test_filemanager`'s copy-refresh, `test_searchperf`'s warm-query p95) that a packed run
+  overshoots: those classes re-run alone are **7 tests, 0 failures** (median 62 ms, p95 250 ms
+  against the 400 ms budget) — the same disposition §11 P23/P24 recorded for the same gates. The
+  IDE and its neighbours — `test_architecture`, `test_registry`, `test_wm`, `test_workspace`,
+  `test_apps`, `test_tiles`, `test_session`, `test_editor` — ran clean: **400 tests, 0 failures**,
+  and `tests/test_ide.py` on its own is **74 tests, 0 failures**.
+
+
+## Post-P23 — The NHS IDE grows up: tabs, real highlighting, run/check (2026-11-24)
+
+* **Why.** The owner's ask: the IDE opened fine but was "just a notepad"; expand it toward a
+  real IDE focused on **Python and Bash** — the two languages used with it most. One correction
+  to the premise written into `apps/ide/editing.py`'s docstring: `TextArea` highlighting is
+  *tree-sitter*, not Rich/Pygments (Pygments colours the `Syntax`/`Markdown` renderables; the
+  editable area loads a `tree_sitter_<name>` wheel and Textual's own bundled `.scm` queries).
+  Textual 8.2.8's `syntax` extra includes both `tree-sitter-python` and `tree-sitter-bash`, and
+  ships highlight queries for exactly fifteen languages — bash and python among them, c/cpp and
+  lua **not**. Python/Bash are therefore the best-supported pair the framework can give.
+* **Buffers in tabs.** `TabbedContent` (one pane per file, each with its own `TextArea`, undo
+  history and wrap state); opening the same file activates its tab (clean tabs reload from
+  disk — the Editor's rule), the starter buffer is *filled* rather than stacked behind, the
+  cap is `MAX_BUFFERS = 10` and refuses with words. `ctrl+w` closes the current buffer and,
+  on the last one, the window — the grown-up form of the same close door. Tab labels carry the
+  one house dirty marker; the window-close question now names **all** dirty buffers and
+  "Save first" saves them in sequence through the same atomic service call, a failed save
+  abandoning the close (§11 P14's rule). An interrupted exclusive-worker read rolls its own
+  tab back, and an interrupted *reload* marks the half-buffer dirty rather than lying clean
+  (§6). 8.2.8 fact (`_tabbed_content.py::TabbedContent.__init__`): the constructor takes title
+  strings only — a `TabPane` handed positionally dies in `render_str` — so panes enter via
+  `await add_pane`, seeded from `on_mount` ahead of the WM's queued `focus_content`.
+* **Highlighting earned its keep.** `pyproject.toml` gains an **optional extra**,
+  `[project.optional-dependencies] syntax = ["textual[syntax]==8.2.8"]` — §10's *two declared
+  runtime dependencies are unchanged*, nothing in `nhsd` imports tree-sitter, and the Debian
+  vendor manifest still ships only the two pinned wheels. With the extra installed (`make
+  venv-ide`, `.venv` only per §0) the IDE colours real code; without it, `apply_language`'s
+  guard lands plain text and the status says "plain text", as before (§6). `LANGUAGE_BY_SUFFIX`
+  now names only languages Textual bundles queries for (python, bash + the config family
+  json/yaml/toml/markdown/html/css/javascript/…); the old `c`/`cpp`/`lua` rows are dropped —
+  they could never paint, and honest plain text says the same thing.
+* **Run and Check ride the one door.** `f8`/`f9` (or bar chips) build a **fixed argv** —
+  `python3 file`, `python3 -m py_compile file`, `bash file`, `bash -n file` — and hand it to
+  `LauncherService.launch`, the desktop's single spawn seam (§5, §9: no shell, no typed
+  command, nothing new executed anywhere else); output streams into the window's own dock via
+  the shared `ProcessOutput` widget (live signal, bounded log, exit line). f10 (or the dock's
+  chip) hides the dock, and hiding **stops** a still-running child: the dock is the ownership
+  window, so a closed dock leaves no unwatched process. Running over a dirty buffer asks first
+  (Save first / Run the disk copy / Cancel) and the disk answer runs the disk bytes without
+  touching the buffer.
+* **Editing face.** `IdeTextArea` carries the Editor's two measured document caches (copied per
+  §2's no-crossing rule, same proof test) and **auto-indent on Enter**: a newline keeps the
+  line's indent, and a `:`-terminated header (`def f():`, `if x:`, a bash `case` arm) opens one
+  further level — one `_replace_via_keyboard` edit, so undo is one step and dirtiness is a real
+  keystroke. Find/replace/go-to/word-wrap move over from the editor on the editor's own
+  wire-verified chords (`ctrl+/`, `ctrl+]`, `ctrl+^`, `ctrl+end`, `ctrl+home`, `f2`) plus `f3`
+  find-next; `f4` cycles buffers. The five new keys are **plain function keys** — measured
+  against `textual/_ansi_sequences.py`: `f3`/`f4`/`f8`/`f9`/`f10` each have one unmodified
+  SS3/CSI sequence, while modified families collide with xterm's legacy encodings (`ESC [ 1 ; 2 S`
+  is F16, not shift+f4), so no modified key is bound. No global chord is invented (§14); all are
+  window-local and bubble from the text area, which owns none of them.
+* **The IDE opens files from outside.** `accepts_path=True` on the SPEC: "Open with… → NHS IDE"
+  from Files (and the Search app's `O`) lands the file in a tab through the §11 P14 `request_path`
+  hook; registration order keeps the Editor the *default* opener, so both openers-list tests
+  (they build their expectation from `registry.openers()`) pass untouched.
+* **Evidence.** `tests/test_ide.py` grows 13 → 38 tests: language table + bundled-query pin,
+  `exec_argv` pure, apply-guard/prompt-shape tests carried over, auto-indent on the real widget
+  ×2, tabs (open/activate/fill/reload/cap/rollback), per-buffer dirty honesty, `ctrl+w`
+  tab-vs-window, save-all close, find/goto, live run (`echo hello` lands), live check (a real
+  syntax error exits non-zero), the dirty-run dialog, dock hide, and `request_path`. The 80×24
+  floor test re-pins bar/pane/button regions around the tab strip. Full suite (1759 tests,
+  syntax extra installed): 1757 pass in the run itself; the two failures — `test_searchperf`'s
+  warm-query p95 (548 ms against the 400 ms budget) and one pty line-mode read in
+  `test_terminal` — are load flakes of the packed run, each proven passing on a quiet
+  re-run (warm gate: median 52 ms, **p95 227 ms under the 400 ms budget**; the pty module
+  whole, OK). No new settings key, interval, signal, session field or privilege
+  surface; the launcher's monopoly and the two runtime dependencies are untouched.
+
+## Post-P23 — Window drags stopped dragging selections (2026-11-23)
+
+* **Symptom, in the owner's words.** Dragging a window (and sometimes merely opening one) "starts a
+  drag-select but never releases it, so as I move the mouse around it selecting things"; and "if I
+  close a window that has text selected, it seems to crash the app, likely because it got a selection
+  that has effectively vanished". Both are one gap in how the desktop uses Textual's mouse machinery,
+  and both reproduce headless.
+* **The four 8.2.8 facts behind it, each measured on this tree.**
+  1. A `MouseDown` whose widget allows selection arms a **screen-wide** drag-select, and only a
+     `MouseUp` that reaches *that same screen* lowers it. Every dialog, the palette, the Start menu,
+     the notification history and `TooSmallScreen` push a screen over the desktop: the release is
+     delivered to the top one (measured), and the desktop's latch stayed armed forever — every later
+     pointer move re-selected whatever it swept.
+  2. The window chrome is a `Static`, so grabbing a title bar armed a selection on the spot: one
+     title-bar drag put **16 entries** in `screen.selections` while the window moved.
+  3. `Screen.selections` (and the `_select_state` behind it) are pruned by nobody when the widgets
+     they name are removed. Closing a window that held text left a detached widget as a highlight key
+     — measured: 8 entries, several detached, after one close — and `Widget.text_selection` *is*
+     `self.screen.selections.get(self)`, which on a detached widget raises
+     `NoScreen: node has no screen`. That read happens in Textual's own render path
+     (`visual.get_strips`), so a vanished selection was an unhandled exception waiting for a repaint:
+     exactly the owner's guess about the crash.
+  4. `App.capture_mouse` holds a reference to the capturing widget, and this window released it only
+     from `on_mouse_up`. A window removed (or minimised, or workspace-hidden) while it held the
+     capture kept it: measured, after closing a window mid-drag, `app.mouse_captured` still named
+     that dead `Window` across six further clicks. With a dead capturer, `Screen._forward_event`
+     fails its `find_widget`, answers `set_focus(None)` and **drops every later mouse event** — the
+     mouse stops working for the rest of the session.
+* **The fix.** `nhsd/wm/window.py`: `TitleBar` and `CloseButton` declare `ALLOW_SELECT = False`
+  (chrome is not content, so a chrome press never arms a text drag); every drag ends through one
+  `_end_drag`, reached from the `MouseUp`, from the `MouseRelease` Textual sends a *replaced*
+  capturer, from `set_minimised`/`set_offscreen` and from `on_unmount`; a press that finds a drag
+  already in flight is proof the previous release never arrived — the SGR protocol reports one press
+  per release — and ends it; `_begin_drag` drops the in-flight select the *corner* press still arms
+  (the grip covers the border, which is the `Window`, which is selectable); and `on_unmount` prunes
+  the selection its own widgets were part of, so a closed window can never leave a detached
+  highlight key behind.
+  `nhsd/shell/workspace.py`: `on_screen_suspend` breaks the drag latch — the covering screen owns
+  the release now and this one will never see it — and `on_screen_resume` hands the mouse back
+  whenever a removed widget still holds it. Both live on screen transitions deliberately: the first
+  attempt put these rules in `WorkspaceScreen.on_mouse_down`/`on_mouse_up` instead, and that broke
+  §11 P12's `test_mouse_drag_over_the_terminal_selects_without_raising`, because a screen-level
+  handler runs twice for one press on that door (the posted event, then the bubble back from
+  `_forward_event`) and cleared the selection the press had just made. The desktop's event flow is
+  therefore unchanged; only the transitions act.
+  `nhsd/wm/select.py` is new and holds the two shared rules (`drop_vanished_selection`,
+  `release_dead_capture`) — §2's second-consumer rule: the window view and the desktop screen both
+  need them. Neither assigns a Textual internal; `clear_selection`, `capture_mouse` and the public
+  `selections` var are the only doors used, and the sole private *read* is the `_selecting` latch,
+  guarded so the helpers degrade instead of crashing if 8.2.8's successor renames it.
+* **What is deliberately *not* changed.** Selecting text in a window body still works exactly as
+  before (`test_the_body_is_still_selectable_content`, green on the old code too — it exists to keep
+  the fix from becoming a feature removal), `ctrl+c` still copies through P9's seam, and a finished
+  selection is left alone when the user merely grabs the title bar: `drop_vanished_selection`'s
+  `include_in_flight` flag is the only thing allowed to end a running drag, and it is passed only
+  where the release provably cannot arrive.
+* **Guards.** `tests/test_wm.MouseHygieneTest`, twelve tests: title-bar drag selects nothing, corner
+  drag selects nothing, a chrome grab leaves a finished selection untouched but never extends it,
+  closing a window drops the selection it held (and no detached key survives in the map), closing a
+  window mid-drag gives the mouse back, minimising mid-drag gives the mouse back, a press that finds
+  an unreleased drag ends it, a displaced capturer ends its drag on the `MouseRelease` it is sent,
+  a release delivered to another screen does not latch the desktop, the body is still selectable,
+  and the chrome still declares itself not selectable. **Eleven of the twelve fail on the pre-fix
+  code** (verified by running the new file against a copy of the tree with
+  `wm/window.py` at HEAD and the screen hooks removed); the tenth is the no-regression guard.
+  Behavioural evidence beyond them: a 120-step randomised mouse/keyboard driver over four seeds —
+  random presses, **deliberately missing releases**, screen pushes, opens and closes — recorded
+  **20** drags still latched after the release, **5** captures held by a widget that no longer
+  existed, **7** steps whose highlight map named a detached widget and **34** orphaned window drags on the
+  pre-fix tree, and **none of those four categories** on the fixed tree (the same driver, the same
+  seeds; what is left are the harness's own out-of-bounds coordinate retries). §11 P12's
+  `DragSelectionRegressionTest` — three tests that drive the close-while-selected crash through
+  Textual's real mouse pipeline — passes unmodified, which is the proof that the fix does not simply
+  switch selection off.
+* **The owner's own path, before and after.** Double-click a desktop tile to open Files, drag the
+  window by its title bar, release over the desktop, select text inside it, close it with the `x`,
+  keep moving the mouse — driven headless through the pilot on both trees. Pre-fix the drag held
+  **16** entries in `screen.selections` while the window moved and left **3** stale highlights
+  painted after the release; post-fix the same script reports **0** at both steps, the deliberate
+  text selection inside the window still works (1 entry, then dropped whole when its window
+  closes), and no step leaves the mouse captured or a detached widget in the map.
+
+  Full suite on this tree: **1739 tests, `OK`, zero failures** — 1727 before the fix plus the
+  twelve guards, run alone on the box (the §11 P23 note about the warm-query perf gate flaking
+  under load stands: it failed the pre-fix baseline run while two suites shared the CPU, and it
+  passed here).
+
 ## Post-P23 — Start-menu launch fix (2026-10-18)
 
 * **Symptom and rule.** Selecting a Start-menu row with the mouse closed the menu and launched

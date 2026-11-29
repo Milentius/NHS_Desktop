@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import errno
 import fcntl
 import logging
@@ -58,6 +59,48 @@ if TYPE_CHECKING:  # pragma: no cover - typing only: services stay UI-free at ru
     from nhsd.services.notify import NotifyService
 
 LOG = logging.getLogger("nhsd.launcher")
+
+# -- parent-death signal: kernel-guaranteed orphan containment (§7, post-P23 audit) ----------
+#
+# PR_SET_PDEATHSIG (prctl option 1) asks the kernel to deliver SIGKILL to this child when the
+# thread that forked it exits. It sits on every spawn because the teardown methods below all
+# need the desktop *alive* to run; a desktop that dies without running anything — SIGKILLed by
+# a hand, OOM-killed, wedged mid-shutdown by a leaked driver thread (the 2026-11-28 incident,
+# `architecture/development-notes.md`) — honoured none of them, and its children outlived it.
+# The promise is per-child and kernel-enforced: no poll, no timer, no interval (§8).
+#
+# Honest limits, recorded here because the tests measure them:
+# * it binds to the parent *thread* that forked, not to the process (prctl(2)). Both asyncio
+#   sites fork on the event-loop (main) thread, and `run_interactive`'s worker thread cannot
+#   exit before its child does (subprocess.run waits), so in practice this fires at whole-
+#   process death — and `tests/test_orphan_containment.py` proves the thread semantics directly
+#   rather than trusting them.
+# * the setting is cleared in the child's own fork: grandchildren (a shell's jobs on the pty)
+#   are not covered by it. What covers them is unchanged: group signalling while the desktop
+#   runs, and pts destruction once it does not.
+# * it is cleared on credential change. nhsd never elevates (§9, §14), so this branch is
+#   unreachable here by construction.
+#
+# preexec_fn forces the fork+exec path (CPython skips posix_spawn when one is given — which is
+# exactly why the hook must be proven at runtime, not assumed); it runs in a child forked from
+# a threaded process, so it does ONE syscall through a pointer bound at import time: no import,
+# no allocation, no lock. Failure raises so the spawn surfaces as failed instead of quietly
+# un-contained.
+_PR_SET_PDEATHSIG = 1
+_LIBC = ctypes.CDLL(None, use_errno=True)
+try:
+    _PRCTL = _LIBC.prctl  # Linux: present. macOS (8.2.8 reuses this driver) has no prctl:
+except AttributeError:    # the hook degrades to a no-op there rather than failing every spawn.
+    _PRCTL = None
+
+
+def _set_pdeathsig() -> None:
+    """Child-side hook between fork and exec: SIGKILL me when my forking thread exits."""
+    if _PRCTL is None:
+        return
+    if _PRCTL(_PR_SET_PDEATHSIG, int(signal.SIGKILL), 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
 
 # Bytes read from a pipe per step. Chunked rather than line-by-line: one signal per chunk instead of
 # one per line (§8: never repaint on a tick that changed nothing, and never fan out per byte), and it
@@ -356,6 +399,9 @@ class LauncherService:
                 # Own session, hence own process group: stopping a child must stop its children too,
                 # or a stopped `find` carries on burning the SBC with nothing left to report it.
                 start_new_session=True,
+                # ...and the kernel kills this child outright if the desktop dies *without*
+                # running any teardown at all (see the parent-death block above; §7 audit).
+                preexec_fn=_set_pdeathsig,
             )
         except FileNotFoundError:
             return self._finish_failed(launch, f"{argv_list[0]}: command not found")
@@ -471,7 +517,11 @@ class LauncherService:
             try:
                 with handoff:
                     try:
-                        completed = subprocess.run(argv_list)
+                        # The 5a child shares this tty and is our direct child: the same
+                        # parent-death promise, so a desktop that dies inside the suspend
+                        # window takes its program with it instead of orphaning it onto a
+                        # shredded screen (the hook runs fork-side, one prctl).
+                        completed = subprocess.run(argv_list, preexec_fn=_set_pdeathsig)
                         exit_code = completed.returncode
                     except KeyboardInterrupt:
                         # Termios is restored inside the suspend window, so ISIG is live again and a
@@ -675,6 +725,9 @@ class LauncherService:
                 # Own session → own process group: `close`/shutdown signals the whole tree, the
                 # same rule as the batch path (§5), and the child cannot touch the desktop's tty.
                 start_new_session=True,
+                # Same parent-death promise as the batch path: a sudden desktop death SIGKILLs
+                # the session's shell outright (its own jobs stay covered by the pts dying).
+                preexec_fn=_set_pdeathsig,
                 cwd=str(home) if home.is_dir() else None,
                 env=child_env,
             )

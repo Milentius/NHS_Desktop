@@ -1364,6 +1364,11 @@ class TiledSessionTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_tiled_session_larger_than_the_layer_boots_without_bending_geometry(self):
         # Five windows at the 80×24 floor: the session says tiled, the arithmetic says it cannot be,
         # and the desktop's answer is to boot every window inside the layer and refuse the mode (§6).
+        # The Control Panel era re-counts the fit: `settings` declares its audited `(40, 12)` floor
+        # (test_registry's geometry pin), and P20's rule is that the grid is chosen from the counts
+        # that satisfy *every* window's own minimum — so five visible windows fit two on this layer,
+        # not four. The invariant the gate is about is unchanged: over-capacity refuses the mode,
+        # every record lands inside the area at its own floor, and the refusal names both numbers.
         self._write({
             "version": SCHEMA_VERSION,
             "workspace": 0,
@@ -1384,9 +1389,9 @@ class TiledSessionTest(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(record.y + record.rows, manager.area[1], record.geometry)
             self.assertGreaterEqual(record.cols, record.min_cols)
             self.assertGreaterEqual(record.rows, record.min_rows)
-        self.assertEqual(manager.tiling_fit(), (5, 4), "five visible, four fit — said as data")
+        self.assertEqual(manager.tiling_fit(), (5, 2), "five visible, two fit — said as data")
         notes = [note.body for note in app.screen.notify_service.history]
-        self.assertTrue(any("tiles 4 windows" in note for note in notes), notes)
+        self.assertTrue(any("tiles 2 windows" in note for note in notes), notes)
 
 
 if __name__ == "__main__":
