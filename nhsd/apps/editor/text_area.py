@@ -10,7 +10,8 @@ be O(1), each verified against `.venv` on 2026-10-06:
 * `DocumentBase.get_size` recomputes the maximum line width over every line on every `_refresh_size`
   — another ~0.26 s per keystroke at the same size (`_document.py:238`, `soft_wrap=False` path).
 
-The adapter is exactly those two caches, and nothing else: the height is re-summed *once* per change
+The adapter is exactly those two caches — plus §11 Phase A's spellcheck seam on `EditorTextArea`
+(`get_line` stylizing, below) — and nothing else: the height is re-summed *once* per change
 instead of once per rendered line, and document widths are tracked incrementally (a multiset of line
 widths updated by the rows an edit actually touches). Everything about editing — the document, the
 history, the cursor, wrapping, the API — remains Textual's. `type(...) is` guards mean that if a later
@@ -30,10 +31,19 @@ bounded `replace_range` hops — so the two caches stay exactly consistent while
 
 from __future__ import annotations
 
+from rich.style import Style
+from rich.text import Text
 from textual.document._document import Document
 from textual.document._wrapped_document import WrappedDocument
 from textual.geometry import Size
 from textual.widgets import TextArea
+
+
+#: §11 Phase A: the one colour the spellcheck seam paints. A straight underline (Rich 8.2.8 has no
+#: curly) in a colour that survives both the dark and light faces; the *underline* is the cue a
+#: monochrome terminal still sees (§14: colour is never the only signal — the shape carries it, and
+#: `EditorView`'s status line names the count in words).
+SPELL_STYLE = Style(underline=True, color="red")
 
 
 class _CachedHeightWrapped(WrappedDocument):
@@ -117,10 +127,49 @@ class _CachedSizeDocument(Document):
 class EditorTextArea(TextArea):
     """`TextArea` + the two caches above, installed by upgrading the instances `_set_document` makes.
 
-    No behaviour is added or overridden: keys, editing, scrolling, the undo history and the message
-    set all remain Textual's. The instances keep their identity (`navigator` included, since it holds
-    the wrapped document), so there is no new wiring to drift.
+    Nothing about *editing* is added or overridden: keys, editing, scrolling, the undo history and
+    the message set all remain Textual's. The instances keep their identity (`navigator` included,
+    since it holds the wrapped document), so there is no new wiring to drift.
+
+    §11 Phase A adds exactly one render seam on top: the spellcheck spans. `get_line` is Textual's
+    *documented* stylizing door (8.2.8's own docstring: "You can stylize the Text object returned
+    here to apply additional styling to TextArea content"), and `_render_line` layers its cursor,
+    selection and bracket styles over whatever it returns — so an underline span composed here can
+    neither fight nor replace the widget's styling, it joins it. `render_line` memoises strips in
+    `_line_cache` under keys that (measured, 8.2.8) do not include external style state, so every
+    span change clears that cache; `refresh_lines` alone would serve stale strips back.
     """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # row -> character spans (start, end) to underline; empty dict = no squiggles. Owned by
+        # `EditorView`'s worker (the same revision gate as the search snapshot), never by disk state.
+        self._nhsd_spell_spans: dict[int, tuple[tuple[int, int], ...]] = {}
+
+    def nhsd_set_spell_spans(self, spans: dict[int, tuple[tuple[int, int], ...]]) -> None:
+        """Replace all underlined spans at once and repaint — the whole spellcheck render surface."""
+        self._nhsd_spell_spans = spans
+        self._line_cache.clear()
+        self.refresh()
+
+    def nhsd_spell_span_at(self, row: int, column: int) -> "tuple[int, int] | None":
+        """The underlined span containing, or ending immediately at, `(row, column)`."""
+        for start, end in self._nhsd_spell_spans.get(row, ()):
+            if start <= column <= end:
+                return (start, end)
+        return None
+
+    def get_line(self, line_index: int) -> Text:
+        line = super().get_line(line_index)
+        # getattr: `TextArea.__init__` itself must never reach this method before the instance
+        # attribute exists (the §0 P1 lesson about init/compose order in this widget family).
+        spans = getattr(self, "_nhsd_spell_spans", {}).get(line_index)
+        if spans:
+            length = len(line.plain)
+            for start, end in spans:
+                if start < length:  # stale spans clamped, never index-shifted: a missed
+                    line.stylize(SPELL_STYLE, start, min(end, length))  # underline beats a wrong one
+        return line
 
     def _set_document(self, text: str, language: str | None) -> None:
         super()._set_document(text, language)
@@ -229,6 +278,7 @@ def plan_replacements(lines, query: str, repl: str, window: int) -> "list[tuple[
 
 __all__ = [
     "EditorTextArea",
+    "SPELL_STYLE",
     "find_backward",
     "find_forward",
     "plan_replacements",

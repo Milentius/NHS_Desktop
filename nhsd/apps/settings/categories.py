@@ -14,11 +14,12 @@ lives here or in `view.py`:
   application that grows a config section cannot silently vanish from the panel, and a field
   cannot appear twice with two answers. A later app's settings join the panel by adding one
   `Category` line here plus its section in `settings.py`: no rewrite (§7's modularity rule).
-* **Nothing fake.** A category with no consumer behind it is not created. That is why `ai` ships
-  as an honest placeholder (declared lines, no rows, no config section): the AI phase adds its
-  `AiSettings` section and converts this line — the table, the rail, the pane machinery and the
-  coverage test are already built for it, which is precisely the "accommodate later without
-  redesigning" requirement.
+* **Nothing fake.** A category with no consumer behind it is not created. `ai` *shipped* as an
+  honest placeholder (declared lines, no rows, no config section) exactly so the AI phase could
+  convert it with one line — which §11 Phase A did: `AiSettings` joined the schema, the Spelling
+  group below points at real controls, and the remaining lines still name what is *not* wired
+  yet (providers, models, connection). The table, the rail, the pane machinery and the coverage
+  test needed no redesign — precisely the "accommodate later without redesigning" requirement.
 
 Labels are translation msgids (`_`), machine ids never are (§11 P21's split, the whole app's
 rule). `glyph` follows the taskbar/start-menu convention: one cell, present in console fonts.
@@ -205,12 +206,20 @@ CATEGORIES: tuple[Category, ...] = (
         label=_("AI"),
         glyph="✦",
         title=_("AI"),
-        blurb=_("Reserved for AI providers and models; the wiring arrives with that phase."),
+        blurb=_("Spelling runs the system hunspell, live in the editor; providers arrive with later phases."),
+        groups=(
+            # §11 Phase A: the placeholder's promised conversion — `AiSettings` joined the schema
+            # and this line became a real group. The options on `spellcheck_language` are
+            # discovered from the dictionaries installed on the box (plus "auto"), the same
+            # data-on-disk rule as the theme picker — never a hardcoded list.
+            Group(_("Spelling"), ("ai.spellcheck_enabled", "ai.spellcheck_language")),
+        ),
         placeholder=(
+            _("Spelling: misspelled words are underlined in the editor; f8 asks suggestions. Disable here."),
             _("Providers — local (e.g. Ollama) and network (e.g. LM Studio on another machine)."),
             _("Models — several per provider, with capabilities and a choice per task."),
             _("Connection — availability checked and shown before anything is asked."),
-            _("Nothing here is wired yet: no model, provider, prompt or connection exists to configure. When AI lands, its settings section joins this panel as one category line — not a redesign."),
+            _("Only spelling is wired today: no model, provider, prompt or connection exists to configure."),
         ),
     ),
 )

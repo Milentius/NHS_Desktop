@@ -104,6 +104,7 @@ separate; the workspace screen is the broker between them.
 | Editor: open / save / save as | — | `ctrl+o` / `ctrl+s` / `ctrl+j` (all while the editor is focused; elsewhere these are desktop keys) |
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
 | Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+^` / `ctrl+]` · `ctrl+end` (classic control bytes; literal search, no regex) |
+| Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → AI; dictionaries from the machine); `f8` on an underlined word asks suggestions |
 | Switch workspace | — | `ctrl+pageup` / `ctrl+pagedown`; `alt+1..9` on kitty-protocol clients |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
 | Terminal: run a line (line face) | — | type, `enter`; `ctrl+d`/`exit` ends the shell and the window |
@@ -343,10 +344,27 @@ reactive — no second wrapping engine, and the adapter's height cache invalidat
 status line carries a `· wrap` marker while it is on, and a flip is not an edit: it never dirties the
 buffer (§6).
 
+Post-P23 also added **live spellcheck** (Phase A of the AI integration, designed in
+`docs/ai-integration.md`): with the system `hunspell` installed (a debian `Recommends`, like tmux —
+the desktop runs fine without it), every settled pause in the editor runs one bounded one-shot
+`hunspell -l` against a tmpfs snapshot of the **current buffer** — unsaved edits included — through
+`LauncherService`, and misspellings come back as straight red underlines painted at
+`TextArea.get_line`, Textual's documented styling seam. Nothing waits on the check: it is debounced,
+exclusive (one in flight per buffer), size-capped, timeout-killed, and every failure mode — missing
+binary, missing dictionary, no tmpfs, stalled child, oversized file — degrades to no squiggles plus
+one status line. `f8` on an underlined word asks hunspell for suggestions (proper-noun and
+multi-word artefacts filtered) and replaces through the same edit door as typing, so it dirties and
+undoes normally. The controls live in the Control Panel's **AI** category, whose placeholder became
+real with this phase: enable/disable (live — the toggle removes squiggles from open windows without
+a restart) and the dictionary, cycled over `auto` plus the dictionaries actually installed on the
+box, discovered the same way theme files are (§6). No LLM, no network, no new dependency in the
+Python sense — hunspell is the machine's own.
+
 **Settings — the Control Panel** (`ctrl+g`, registry id `settings`) is the config schema wearing a
 UI (§6: "the settings app is the primary editor"). Post-P23 it is a panel, not a list: a category
 rail on the left — **General**, **Appearance**, **Desktop**, **Files**, **Search**, **Editor**,
-**IDE**, **System**, and a reserved **AI** section — and one category's slice of the schema on the
+**IDE**, **System**, and an **AI** section (spelling controls since Phase A; the rest reserved for
+providers) — and one category's slice of the schema on the
 right, arrows browsing categories with the pane following, digits 1–9 jumping, `f6` moving the
 keyboard between rail and rows, `tab` deliberately left to the window manager's cycle. The panel
 opens on General; leaving a category mid-list and returning restores the cursor. `categories.py`
@@ -1549,3 +1567,5 @@ process (the restart re-exec, the tmux wrap) and creates no child to track or re
 remains the only process parent and `tests/test_architecture.py` pins the exemption per name;
 `settings.py` and `util/` import neither Textual nor Rich; no app imports another app; nothing
 outside `apps/registry.py` names an application. `tests/test_architecture.py` enforces all of it.
+
+Licensed under the GNU General Public License version 3 only (GPL-3.0-only).

@@ -199,5 +199,54 @@ class ControlPanelSectionsTest(unittest.TestCase):
         self.assertEqual(warnings, [])
 
 
+class AiSectionTest(unittest.TestCase):
+    """§11 Phase A: `ai` is the first real section of the AI category; validated like every other."""
+
+    def test_defaults(self):
+        config = default_config()
+        self.assertTrue(hasattr(config, "ai"), "the section exists because its consumer does")
+        self.assertTrue(config.ai.spellcheck_enabled)
+        self.assertEqual(config.ai.spellcheck_language, "auto")
+
+    def test_bad_language_shape_resets_never_raises(self):
+        config, warnings = validate({"ai": {"spellcheck_language": "two words!"}})
+        self.assertEqual(config.ai.spellcheck_language, "auto")
+        self.assertTrue(any("ai.spellcheck_language" in w for w in warnings))
+        config, warnings = validate({"ai": {"spellcheck_language": 42}})
+        self.assertEqual(config.ai.spellcheck_language, "auto")
+
+    def test_good_language_shapes_are_kept(self):
+        for name in ("auto", "en", "en_AU", "en-GB-oxendict"):
+            config, warnings = validate({"ai": {"spellcheck_language": name}})
+            self.assertEqual(config.ai.spellcheck_language, name, name)
+            self.assertEqual([w for w in warnings if "spellcheck" in w], [])
+
+    def test_shape_rule_matches_the_services_spelling(self):
+        """settings.py and services/spellcheck.py each carry the dictionary-name shape rule (the
+        schema must not see the filesystem; the service is not the schema). Pinned equal here —
+        the LAYOUT_MODES precedent — so the duplication cannot drift."""
+        from nhsd.services import spellcheck
+        from nhsd.settings import _language_shape_ok
+
+        for probe in ("en", "en_AU", "en-GB-oxendict", "a_1", "bad name", "-lead", "trail-",
+                      "a__b", "x" * 33, "9lives", "", "e.n"):
+            self.assertEqual(
+                _language_shape_ok(probe),
+                spellcheck.is_language_token(probe),
+                f"the two shape rules drifted on {probe!r}",
+            )
+        from nhsd.settings import AI_LANGUAGE_SPECIAL
+        self.assertEqual(AI_LANGUAGE_SPECIAL, (spellcheck.AUTO_LANGUAGE,),
+                         "the one shared word stays spelled the same on both sides")
+
+    def test_ai_override_round_trip(self):
+        config, _ = validate({"ai": {"spellcheck_enabled": False, "spellcheck_language": "en_GB"}})
+        saved = overrides_of(config)
+        self.assertEqual(saved, {"ai": {"spellcheck_enabled": False, "spellcheck_language": "en_GB"}})
+        restored, warnings = validate(saved)
+        self.assertEqual(restored, config)
+        self.assertEqual(warnings, [])
+
+
 if __name__ == "__main__":
     unittest.main()

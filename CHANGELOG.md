@@ -7,6 +7,89 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-P23 enhancement — the editor's live spellcheck: AI Phase A on the system hunspell (2026-11-29)
+
+* **Why.** The Control Panel shipped the AI category as an honest placeholder with the recorded
+  promise that its settings section would "join this panel as one category line — not a redesign".
+  Phase A of that design (`docs/ai-integration.md`, written from the pre-implementation inspection
+  of the editor, the settings schema, the categories table, the launcher and the AST guard) is that
+  line landing, with one real consumer behind it: word-level spellcheck in the editor. Scope stayed
+  deliberately tiny — no LLM, no Ollama, no HTTP, no context-error detection, no IDE wiring, no new
+  app, no fourth editor file (§2), no desktop-level keybinding.
+* **What.** `services/spellcheck.py` (new; never spawns — argv builders, dictionary discovery, the
+  tmpfs rule, pure parsers), `settings.AiSettings` (`spellcheck_enabled`, `spellcheck_language`,
+  shape-validated like `theme.name`), the converted AI category (a Spelling group; the dictionary
+  cycles over `auto` + the dictionaries actually installed, the `theme_names` mechanism reused), and
+  the editor drive: one debounced (0.30 s) one-shot `hunspell -l` per settled buffer revision
+  through `LauncherService.launch()` against a tmpfs snapshot of the **current buffer**, results
+  painted through `TextArea.get_line` — Textual 8.2.8's documented styling seam (measured: this
+  version has no `DocumentMatch`/`update_matches` API, and the strip cache key excludes external
+  style state, so the seam clears `_line_cache` on change) — straight red underline (Rich has no
+  curly; the shape carries the §14 non-colour cue, the status line names the count in words). `f8`
+  asks suggestions for the word under the cursor — a per-view binding like the editor's own `f2`,
+  free at both layers (verified against 8.2.8's `TextArea.BINDINGS` and the desktop table), one
+  word through the existing `ChoiceScreen` family, the artefacts measured on real output (`Luik`,
+  `jump d`, `t eh`, `Neh`) filtered out of the list, and the replacement running through the same
+  edit door as typing. Bounded every way: 512 KiB document cap, 3.0 s child timeout, one check in
+  flight per buffer (exclusive group), revision gate so a verdict only ever paints for the exact
+  text it was computed from. `config.changed` makes the toggle live in open windows — squiggles off
+  without a restart — through the unchanged apply path (validate → _apply → save → changed), no new
+  signal, no session field, no second settings list.
+* **Measured, not assumed.** The locale finding that shaped the protocol: hunspell 1.7.2's `-a`
+  offsets are **byte offsets under `LANG=C` and character offsets under a UTF-8 locale** (measured:
+  `quik` at 5 vs 4 in `Thé quik café jumpd`; the C run also splits `café` into garbage), and nhsd's
+  SSH children inherit a C locale — so every spawn passes `-i utf8` (the alias table wants
+  lower-case; `-i UTF-8` errors) and the live check reads **words (`-l`), not offsets**: positions
+  come from this project's own character-indexed token scan, exact-text membership making any
+  tokeniser disagreement miss-safe (a missed underline, never a misplaced one). `-a` per-word was
+  also *provably* unusable through the batch path regardless of locales: it prints one line per
+  word and `Launch.stdout` is a 500-line ring (silent head-loss). Exit codes measured (`-l` exits
+  0 clean/dirty/empty; missing dictionary exits 1). `/tmp` verified tmpfs on this box, decided at
+  run time from `/proc/mounts` (no `findmnt` spawn — §5's AST guard), `/dev/shm` fallback, no tmpfs
+  → no spawn. hunspell joins `tmux` as a debian `Recommends` (`hunspell`, plus an `hunspell-en-* |`
+  set), never a hard Dep: without it the editor simply shows no squiggles.
+* **Lifecycle.** No new process mechanism: the child rides the existing batch path (own session,
+  `PR_SET_PDEATHSIG`, group-kill), completion awaited through the service's public `await_exit`,
+  stalls killed through `kill()`, and the worker's `finally` re-runs the kill *shielded* so a
+  cancelled worker — the window closing mid-check — still stops its child (tested with a real
+  60-second stall binary: after `close_window` the pid is gone and no snapshot file remains). The
+  desktop-quit backstop is the launcher's existing `shutdown`/`shutdown_now` sweep.
+* **Tests.** `tests/test_spellcheck.py` — 24 tests, real hunspell processes at all three layers
+  (service argv/parsers, the binary through the real `LauncherService` under a C locale, and the
+  editor through the real desktop: flag/clean, multibyte-before-misspelling spans, single in-flight
+  child, no-survivor-on-close, stalled-child-can't-block-the-loop, missing binary/dictionary/tmpfs
+  degradations (one attempt, one note; a stale-dictionary fallback notifies *once*, not per pause),
+  empty/oversized caps, live toggle off→on via the real `save() → config.changed` path, and the `f8`
+  dialog replacing `quik`→`quick`), green in 31.4 s standalone. `tests/test_settings.py`:
+  `AiSectionTest` (defaults, shape resets, override round trip, the schema/service shape-rule drift
+  pin). `tests/test_settings_app.py`: the four assertions that pinned the AI *placeholder* updated
+  to the converted category — the schema-partition invariant, the apply tags (both `live`), the
+  discovered-dictionary options, the pane kinds at 80×24 and 46×13, and the desktop pane now
+  asserting rows-present-but-viewing-writes-nothing; no assertion deleted, no guard weakened.
+* **On `f8` (the brief's keybinding constraint).** No *desktop-level* keybinding was added — the
+  brief forbids those unless unavoidable, and it is avoidable. `f8` is an app-local binding on
+  `EditorView` only, the identical mechanism and precedent as the editor's `f2` word-wrap toggle
+  and the five `ctrl` search chords: none is a desktop key, none is in `KEY_HELP`, and none touches
+  §14's confirmed bindings. Its discoverability is the same three doors the editor already uses for
+  its local keys — the hint line (`… · f8 spell`), the README key table (a dedicated Editor
+  spellcheck row), and the Control Panel AI pane's first info line. Verified `f8` is bound at
+  neither `TextArea` (owns f5/f6/f7) nor the workspace, so it bubbles from the focused text area
+  like every other editor chord; the IDE's own `f8` lives in the IDE view, a different window, so
+  the two never compete.
+* **Numbers.** Focused on the delivered tree: `tests/test_spellcheck.py` 24 tests / 34.9 s OK
+  (zero skips — hunspell is present here); `tests.test_editor` + `tests.test_architecture`
+  128 tests / 291.0 s OK; the rewritten settings-app classes (`SchemaDrivenRowsTest`,
+  `SettingsDesktopTest`, `PaneResilienceTest`) 43 tests / 221.3 s OK. Full suite, one unattended
+  run on the final tree: **1 905 tests in 2 868.6 s — OK, 0 failures / 0 errors / 0 skips**
+  (baseline on this same tree before the work: 1 875 in 3 110.9 s; the delta is exactly the 30
+  tests added: spellcheck 24, `AiSectionTest` 5, the discovered-dictionaries row test 1).
+  An intermediate full run (1 905, 2 767.3 s) carried a single ERROR from the no-survivor test —
+  root-caused to the test predicate, not the product: the launcher publishes a `Launch` as
+  RUNNING *before* its spawn `await` completes, so `alive` is briefly true with `pid is None`;
+  the test now gates on `pid` (the field's declared Optional shape), reproduced green 6/6 on a
+  CPU-saturated box, and the fact is recorded in `docs/ai-integration.md` §0. No hunspell module
+  entered `.venv` — the declared dependencies remain exactly `textual` and `rich` (§10).
+
 ## Post-P23 audit — the orphan containment: parent-death signal, identity reap, and P8's question closed (2026-11-29)
 
 * **Why.** The driver lifecycle seam (entry below, 2026-11-28) answered the field orphan; this

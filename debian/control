@@ -9,7 +9,7 @@ Standards-Version: 4.7.0
 Package: nhsd
 Architecture: all
 Depends: python3 (>= 3.13~), python3 (<< 3.14~), ${misc:Depends}
-Recommends: tmux
+Recommends: tmux, hunspell, hunspell-en-gb | hunspell-en-us | hunspell-en-au
 Description: terminal-native desktop environment for a small Linux SBC
  nhsd (NHS Desktop) turns an ordinary SSH session into a windowed desktop:
  a free-floating window manager with workspaces, a real embedded terminal,
@@ -27,3 +27,9 @@ Description: terminal-native desktop environment for a small Linux SBC
  per key, and `nhsd --config PATH` replaces both layers. Run it under
  tmux (Recommends) and a dropped link costs you the client, not the
  desktop.
+ .
+ With the system hunspell (Recommends, plus any hunspell-en-* dictionary) the
+ editor underlines misspelled words and offers suggestions from the
+ dictionaries actually installed on the machine. Without it the editor simply
+ shows no squiggles: spellcheck is a degradation, never a dependency of
+ anything else the desktop does.

@@ -18,6 +18,20 @@ Rules this file exists to satisfy, each with its mechanism named:
   mangled and re-saved broken), and a CRLF file is normalised for editing and restored on save —
   round-trip tested.
 
+§11 Phase A adds live spellcheck on the same rules — the design lives in
+`docs/ai-integration.md`. Every edit schedules one debounced, bounded, one-shot `hunspell -l`
+through `LauncherService` (the desktop's only process parent, §5); misspellings come back as
+character spans and render through `EditorTextArea.get_line`, Textual 8.2.8's documented
+stylizing seam (no render-path patch, no new widget). `f8` asks suggestions for a misspelling at
+the cursor — free at both layers (checked against 8.2.8's `TextArea.BINDINGS`, which take
+f6/f7 but not f2/f8, and no desktop chord owns f8; the IDE's f8 lives inside the IDE view only,
+so the two apps' windows never compete) — and rides the existing `ChoiceScreen` dialog family.
+The controls are the Control Panel's `ai` category (`settings.AiSettings`), read live: toggling
+`spellcheck_enabled` off removes the squiggles from an *open* window through `config.changed`, no
+restart. No hunspell, no dictionaries, no tmpfs, a wrong dictionary name, a stalled child — every
+one degrades to no squiggles plus one status word, never an exception, never a dialog, never a
+blocked loop (§8).
+
 Keys (also on the hint line): `ctrl+o` open, `ctrl+s` save, `ctrl+j` save as
 (`ctrl+shift+s` also answers on kitty-protocol terminals; classic control bytes cannot express
 Ctrl+Shift+letter — §0 P6 addendum). `ctrl+s` is the
@@ -45,6 +59,8 @@ expression to evaluate (§9). Search reads the adapter's line store, never the w
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Union
@@ -57,9 +73,10 @@ from textual.widgets import Static
 from textual.worker import NoActiveWorker, get_current_worker
 
 from nhsd.apps.editor.text_area import EditorTextArea, find_backward, find_forward, plan_replacements
+from nhsd.services import spellcheck
 from nhsd.services.files import DocumentSave, FileService
 from nhsd.services.notify import Severity
-from nhsd.settings import EditorSettings
+from nhsd.settings import AiSettings, EditorSettings
 from nhsd.util import osc52
 from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit, strip_control
@@ -67,6 +84,10 @@ from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from nhsd.wm.window import Window
+
+#: Spellcheck's failure paths are §6 degradations, not crashes — but a degraded editor should say
+#: *why* to anyone reading the log, the same way `services/spellcheck.py` records snapshot faults.
+LOG = logging.getLogger("nhsd.editor")
 
 #: Bytes handed to the document per worker hop. Measured on the §11 P6 gate file (5 MB, 314k lines):
 #: a hop costs roughly its byte share of the ~2.4 s build, so 128 KB keeps every single stall far
@@ -100,6 +121,29 @@ REPLACE_CHOICES: tuple[tuple[str, str, str], ...] = (
 #: session. `save_state` bounds the *measurement* the same way: the document's cached size product
 #: is the gate that decides whether reading the text is cheap enough to be worth asking.
 SESSION_TEXT_CAP = 64 * 1024
+
+# -- §11 Phase A: spellcheck cadence and bounds ---------------------------------------------------
+#
+# The design (docs/ai-integration.md) is a *one-shot* `hunspell -l` per settled pause, run through
+# the launcher's batch path (stdin=DEVNULL — hence the tmpfs snapshot file as the argument). Nothing
+# here blocks the loop: the check lives in a worker, debounced, bounded, and it always degrades to
+# "no squiggles" — never a freeze, never an exception (§8).
+
+#: How long the view waits after the last edit before checking, so a typing burst is one spawn and
+#: not one per keystroke. A worker `exclusive=True` on a named group gives "latest wins" for free.
+SPELL_DEBOUNCE_SECONDS = 0.30
+
+#: Hard ceiling on a check's character count. hunspell over a 20 MB all-misspelled file is ~5.8 s
+#: (measured 2026-11-29, ≈ 3.4 MB/s worst case), so a 512 KB snapshot bounds even the pathological
+#: child at well under a second's work off-loop; real prose runs far faster. Past this size the
+#: editor checks nothing and says so in one status word — bounded work (§8), and a few hundred KB
+#: of prose is what a human actually wants squiggle-checked. Ceiling, not a promise.
+SPELL_MAX_CHARS = 512 * 1024
+
+#: A child that has not finished by now is killed and the check yields nothing. The measured worst
+#: case at SPELL_MAX_CHARS is a fraction of this; the timeout is purely the stall guard (§8: a
+#: stalled process must never touch the UI). The launcher's SIGKILL-on-parent-death is the backstop.
+SPELL_TIMEOUT_SECONDS = 3.0
 
 #: One dirty marker, one colour, in every window of every size (§14: colour is never the *only* cue,
 #: so the word "modified" is written out, not just a dot).
@@ -156,7 +200,7 @@ HINT = (
     "[dim]"
     + _(
         "ctrl+o open · ctrl+s save · ctrl+j save as · ctrl+c copy · ctrl+x cut · "
-        "ctrl+/ find · ctrl+] prev · ctrl+6 next · ctrl+end replace · ctrl+home goto · f2 wrap"
+        "ctrl+/ find · ctrl+] prev · ctrl+6 next · ctrl+end replace · ctrl+home goto · f2 wrap · f8 spell"
     )
     + "[/dim]"
 )
@@ -233,6 +277,11 @@ class EditorView(Vertical):
         # against 8.2.8's `TextArea.BINDINGS`), and no desktop chord owns it — so it bubbles from
         # the focused text area up to this view exactly like the search chords.
         Binding("f2", "toggle_wrap", _("Word wrap")),
+        # §11 Phase A: spellcheck suggestions for the word at the cursor. f8 is free the same way
+        # f2 is (TextArea binds f5/f6/f7, not f8 — verified against 8.2.8's BINDINGS; no desktop
+        # chord owns it; the IDE's f8 is bound inside the IDE view, a different window), so it
+        # bubbles from the focused text area to this view like the wrap toggle and the search chords.
+        Binding("f8", "spell_suggest", _("Spelling")),
         # Escape parks the one-off status note (busy/errors); keys stay with the TextArea otherwise.
         Binding("escape", "clear_note", _("Clear")),
     ]
@@ -286,6 +335,20 @@ class EditorView(Vertical):
         # The status note carries the last find result (match/wrapped/not-found) and, on the
         # goto line, the position the cursor actually landed on after clamping.
         self.last_find: Optional[str] = None
+        # §11 Phase A spellcheck state (docs/ai-integration.md). The spans themselves live on the
+        # text area (`EditorTextArea._nhsd_spell_spans`); what the view owns is the *drive*: the
+        # debounce timer, a revision counter bumped by every buffer mutation it sees (the gate that
+        # makes "at most one in-flight check, and only ever for the current buffer" provable), the
+        # live config pair, and the one-note degradation latch. Nothing here is persisted: span
+        # state is derived, so no session field and no new signal.
+        self._spell_enabled = True
+        self._spell_lang = spellcheck.AUTO_LANGUAGE
+        self._spell_timer = None
+        self._spell_revision = 0
+        self._spell_issues = 0
+        self._spell_unavailable = False  # no hunspell / no dictionaries: stop spawning, say so once
+        self._spell_noted = False        # degradation reports land in the status line, once each
+        self._spell_config_subscribed = False
 
     def _worker(self):
         """The running worker, or None — the same seam the P4/P5 list views use to spot a cancel.
@@ -356,6 +419,8 @@ class EditorView(Vertical):
 
     def on_mount(self) -> None:
         self._paint_status()
+        self._apply_spell_settings()          # §11 Phase A: read the live `ai` section (defaults if absent)
+        self._subscribe_spell_config()         # and react to config.changed without a restart
         if getattr(self, "_pending_worker", None) is not None:
             work, self._pending_worker = self._pending_worker, None
             self.run_worker(work, exclusive=True, group="editor-io")
@@ -368,6 +433,12 @@ class EditorView(Vertical):
         self._torn_down = True
         for worker in self.workers:
             worker.cancel()
+        # §11 Phase A: no debounce timer outliving the window, and the hunspell child's teardown is
+        # owned the same way the terminal's pty child is — the exclusive-group worker is cancelled
+        # above and its `finally` stops the live child (docs/ai-integration.md §3). The launcher's
+        # own PR_SET_PDEATHSIG + group-kill `shutdown()` is the whole-desktop backstop.
+        self._cancel_spell_timer()
+        self._unsubscribe_spell_config()
 
     def initial_focus(self) -> Optional[EditorTextArea]:
         """The window's keyboard belongs to the text (§4 `Window.focus_content`)."""
@@ -382,12 +453,18 @@ class EditorView(Vertical):
     # -- the dirty flag (§11 P6: visible, and never silently discarded) -----------------
 
     def on_text_area_changed(self, event) -> None:
+        # §11 Phase A: the buffer moved — any in-flight verdict describes text that no longer
+        # exists, ours or a load's. The revision bump (before the loading guard: a chunked feed
+        # mutates too) is the gate the spell worker re-checks before painting spans; typing then
+        # restarts the debounce, so a burst yields one spawn after the pause, not per keystroke.
+        self._spell_revision += 1
         if self._loading:
             return  # the feed is our own doing, not the user's edit
         if not self.dirty:
             self.dirty = True
             self.set_class(True, "dirty")
             self._paint_status()
+        self._schedule_spell_check()
 
     def _mark_saved(self) -> None:
         self.dirty = False
@@ -409,9 +486,18 @@ class EditorView(Vertical):
         # The wrap marker is the state the user just toggled — visible without a second glance
         # when the hint line has clipped (narrow windows), and absent when it is off.
         wrap = _(" · wrap") if area is not None and area.soft_wrap else ""
+        # §11 Phase A: the spelling count in *words* — the underline shape is the in-text cue, but
+        # §14 wants a non-colour signal too, and "3 spelling" says how much without a legend. Only
+        # shown while spellcheck is on and has findings; a degraded/unavailable state shows nothing
+        # here (its one note already went to the status line).
+        spell = ""
+        if self._spell_enabled and self._spell_issues:
+            spell = " " + ngettext(
+                "· {count} spelling mistake", "· {count} spelling mistakes", self._spell_issues
+            ).format(count=self._spell_issues)
         # Path first — it is the fact a user checks before trusting a save (§9: names, not vibes).
         # The Static clips at the window edge, so the order is the priority (§0 P4 lesson).
-        return f"[b]{escape(self.buffer_name())}[/b]  {mark}  [dim]{lines} lines{wrap}[/dim]{note}"
+        return f"[b]{escape(self.buffer_name())}[/b]  {mark}  [dim]{lines} lines{wrap}{spell}[/dim]{note}"
 
     def status_text(self) -> str:
         """The current status line as markup — public because the dirty indication is a contract."""
@@ -582,6 +668,11 @@ class EditorView(Vertical):
         area = self.area
         if area is not None:
             area.focus(scroll_visible=False)
+        # §11 Phase A: a freshly-loaded buffer is a fresh document to check. The feed bumped the
+        # revision on every chunk (guarded out of scheduling while `_loading`); any spans still
+        # held describe the *previous* buffer's rows, so they are cleared before the new check.
+        self._spell_clear()
+        self._schedule_spell_check()
 
     def _apply_restored(self) -> None:
         """§11 P7: after a session restore the buffer comes back as it was — dirty stays dirty.
@@ -978,6 +1069,348 @@ class EditorView(Vertical):
             self._paint_status()
         finally:
             self._replacing = False
+
+    # -- §11 Phase A: spellcheck (docs/ai-integration.md) ------------------------------------
+    #
+    # One debounced, bounded, one-shot `hunspell -l` per settled buffer revision, through the
+    # launcher's batch path (the desktop's only process parent, §5) against a tmpfs snapshot of the
+    # CURRENT BUFFER (decision 2 — unsaved edits are what the user sees). Results are character
+    # spans painted by the `EditorTextArea.get_line` seam; every failure mode degrades to no
+    # squiggles plus at most one status note, never an exception, never a dialog storm, never a
+    # blocked loop. The buffer revision is the single coherence gate: a result is only ever
+    # painted for the exact text it was computed from.
+
+    def _ai_settings(self) -> AiSettings:
+        """The live `ai` section, or the shipped defaults on a desktop that has no section."""
+        config = getattr(self._desktop, "config", None)
+        settings = getattr(config, "ai", None)
+        return settings if settings is not None else AiSettings()
+
+    def _apply_spell_settings(self) -> None:
+        ai = self._ai_settings()
+        self._spell_enabled = bool(ai.spellcheck_enabled)
+        self._spell_lang = ai.spellcheck_language or spellcheck.AUTO_LANGUAGE
+
+    def _subscribe_spell_config(self) -> None:
+        """Live reaction to the Control Panel through the one channel that exists (§6).
+
+        Same door the workspace itself uses: subscribe to `config_service.changed`, re-read on
+        delivery (fan-out lands a loop turn later), unsubscribe on unmount. Not a new signal —
+        the settings app's apply path (`validate → _apply → save → changed`) is unchanged.
+        """
+        service = getattr(self._desktop, "config_service", None)
+        signal = getattr(service, "changed", None)
+        if signal is None or self._spell_config_subscribed:
+            return  # bare harness without a config service: mount-time defaults stand
+        signal.subscribe(self, self._on_config_changed)
+        self._spell_config_subscribed = True
+
+    def _unsubscribe_spell_config(self) -> None:
+        service = getattr(self._desktop, "config_service", None)
+        signal = getattr(service, "changed", None)
+        if signal is not None and self._spell_config_subscribed:
+            signal.unsubscribe(self)
+        self._spell_config_subscribed = False
+
+    def _on_config_changed(self, config) -> None:
+        """`config.changed` consumer: the toggle lands in the *open* window, no restart (§6)."""
+        ai = getattr(config, "ai", None)
+        if ai is None:  # pragma: no cover - a Config without the section predates this feature
+            return
+        was_enabled = self._spell_enabled
+        previous_lang = self._spell_lang
+        self._apply_spell_settings()
+        if not self._spell_enabled:
+            self._cancel_spell_timer()
+            for worker in self.workers:
+                if worker.group == "editor-spell":
+                    worker.cancel()  # the worker's finally stops the live child (§8 ownership)
+            area = self.area
+            if area is not None:
+                area.nhsd_set_spell_spans({})
+            self._spell_issues = 0
+            self._spell_noted = False
+            self._paint_status()
+            return
+        if not was_enabled or ai.spellcheck_language != previous_lang:
+            # Re-enabled, or the dictionary changed: the latch is the window's judgement and a
+            # settings change deserves a fresh attempt — re-arm and re-check the current buffer.
+            # (`_schedule_spell_check` is cheap: debounced, exclusive, gated on the revision.)
+            self._spell_unavailable = False
+            self._spell_noted = False
+            self._schedule_spell_check()
+
+    def _cancel_spell_timer(self) -> None:
+        if self._spell_timer is not None:
+            self._spell_timer.stop()
+            self._spell_timer = None
+
+    def _schedule_spell_check(self) -> None:
+        """Restart the debounce. Typing never waits on spellcheck; only the settled burst spawns."""
+        if self._torn_down or self._loading or not self._spell_enabled or self._spell_unavailable:
+            return
+        self._cancel_spell_timer()
+        self._spell_timer = self.set_timer(SPELL_DEBOUNCE_SECONDS, self._start_spell_check)
+
+    def _start_spell_check(self) -> None:
+        self._spell_timer = None
+        if self._torn_down or self._loading or not self._spell_enabled or self._spell_unavailable:
+            return
+        # Same node, own group: exclusive to spellcheck (at most one check in flight per window —
+        # the brief's "only one in-flight check per buffer"), and latest wins without ever touching
+        # the open/save `editor-io` group the buffer's life depends on (§8).
+        self.run_worker(self._spell_worker(self._spell_revision), exclusive=True, group="editor-spell")
+
+    def _spell_degraded(self, message: str) -> None:
+        """The one note spellcheck is allowed: status line always, notification at most once."""
+        self._note = message
+        if not self._spell_noted:
+            self._spell_noted = True
+            self._report(message, severity="warning", title=_("Spellcheck"))
+        self._paint_status()
+
+    def _spell_clear(self) -> None:
+        """No verdict stands for text that was never (fully) checked — degrade means no squiggles."""
+        area = self.area
+        if area is not None and not self._torn_down:
+            area.nhsd_set_spell_spans({})
+        self._spell_issues = 0
+
+    async def _spell_worker(self, revision: int) -> None:
+        area = self.area
+        if area is None:
+            return
+        launcher = getattr(self._desktop, "launcher", None)
+        if launcher is None:
+            return  # a desktop without the process layer is a harness, not a failure to report
+        path: Optional[str] = None
+        launch = None
+        try:
+            # Size-gate FIRST, off any whole-document join: the adapter's width multiset carries
+            # the exact character count warm (`nhsd_total_length`), and the cold fallback is
+            # exact-or-over (the same `save_state` reasoning) — so an oversized document is
+            # refused without the O(document) work the cap exists to bound (§8, §0 P6's lesson).
+            document = area.document
+            total = document.nhsd_total_length()
+            if total is None:
+                size = document.get_size(area.indent_width)
+                total = size.height * (size.width + 1)
+            if total > SPELL_MAX_CHARS:
+                self._spell_clear()
+                self._spell_degraded(_("document too large for spellcheck"))
+                self._paint_status()
+                return
+            snapshot = await asyncio.to_thread(lambda: area.text)
+            if self._torn_down or revision != self._spell_revision:
+                return  # the buffer moved; whoever moved it owns the next verdict
+            if not snapshot.strip():
+                area.nhsd_set_spell_spans({})  # an emptied buffer must not keep old underlines,
+                self._spell_issues = 0          # and an all-whitespace one has nothing to ask
+                self._paint_status()
+                return
+            if len(snapshot) > SPELL_MAX_CHARS:
+                self._spell_clear()
+                self._spell_degraded(_("document too large for spellcheck"))
+                self._paint_status()
+                return
+            available = await asyncio.to_thread(spellcheck.languages)
+            if not available:
+                self._spell_unavailable = True
+                self._spell_clear()
+                self._spell_degraded(_("spellcheck unavailable — no hunspell dictionaries"))
+                return
+            language = spellcheck.resolve_language(self._spell_lang, available)
+            fell_back = language != self._spell_lang and self._spell_lang != spellcheck.AUTO_LANGUAGE
+            if fell_back:
+                # The configured dictionary stopped existing on this box (uninstalled since the
+                # setting was written): the check continues on the auto choice — honest, degraded,
+                # one note. A persistent state like this must NOT re-arm the once-latch on every
+                # successful check, or the notification channel would repeat it per pause.
+                self._spell_degraded(
+                    _("dictionary {name} not installed — using {used}").format(
+                        name=self._spell_lang, used=language
+                    )
+                )
+            directory = await asyncio.to_thread(spellcheck.temp_dir)
+            if directory is None:
+                self._spell_unavailable = True
+                self._spell_clear()
+                self._spell_degraded(_("spellcheck unavailable — no tmpfs for snapshots"))
+                return
+            path = await asyncio.to_thread(spellcheck.write_snapshot, snapshot, directory)
+            if path is None:
+                self._spell_unavailable = True
+                self._spell_clear()
+                self._spell_degraded(_("spellcheck unavailable — snapshot write failed"))
+                return
+            launch = await launcher.launch(spellcheck.flag_argv(path, language), title="spellcheck")
+            if launch.watch is None:  # never started: the record carries the honest reason
+                error = launch.error or _("failed to start")
+                if "not found" in error:
+                    self._spell_unavailable = True
+                self._spell_clear()
+                self._spell_degraded(_("spellcheck unavailable — {error}").format(error=error))
+                return
+            # `await_exit` is the service's public await door for a child's watch task (shielded,
+            # timeout-bounded): the answer arrives, or the child is killed. Never a per-keystroke
+            # wait, never an unbounded one (§8).
+            if not await launcher.await_exit(launch, timeout=SPELL_TIMEOUT_SECONDS):
+                await launcher.kill(launch)
+                self._spell_clear()
+                self._spell_degraded(_("spellcheck timed out"))
+                return
+            worker = self._worker()
+            if (worker is not None and worker.is_cancelled) or self._torn_down \
+                    or revision != self._spell_revision:
+                return  # the buffer moved while hunspell ran; a newer check owns the truth
+            if launch.exit_code not in (0, None):
+                self._spell_clear()
+                self._spell_degraded(
+                    _("spellcheck failed — {detail}").format(
+                        detail=launch.exit_text if not launch.error else launch.error
+                    )
+                )
+                return
+            flagged = spellcheck.parse_flag_words(launch.stdout)
+            spans = spellcheck.flag_spans(snapshot.split("\n"), flagged)
+            area = self.area  # compose may not have replaced it, but re-read like every path does
+            if area is None or self._torn_down:
+                return
+            area.nhsd_set_spell_spans(spans)
+            self._spell_issues = sum(len(row) for row in spans.values())
+            if launch.dropped:  # the ring filled: later occurrences went unreported — say so
+                self._note = _("spellcheck report truncated")
+            if not fell_back:  # a fully clean check re-arms the once-latch; a persistent fallback
+                self._spell_noted = False  # stays one notification, not one per pause
+            self._paint_status()
+        except asyncio.CancelledError:
+            raise  # teardown/newer-check cancellation: the finally still runs and reaps the child
+        except Exception as error:  # noqa: BLE001 - spellcheck must never crash an editor (§6)
+            LOG.debug("spellcheck worker degraded: %s", error)
+            self._spell_clear()
+            self._spell_degraded(_("spellcheck unavailable"))
+        finally:
+            # Every direction leaves nothing behind: no snapshot file, no live child. The shield
+            # keeps the kill/reap running as the loop's own task even when this worker was the one
+            # being cancelled — the same promise the terminal's close path makes for pty children.
+            if launch is not None and getattr(launch, "alive", False) and launcher is not None:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(launcher.kill(launch))
+            if path is not None:
+                try:
+                    await asyncio.shield(asyncio.to_thread(spellcheck.remove_snapshot, path))
+                except asyncio.CancelledError:
+                    pass
+
+    def action_spell_suggest(self) -> None:
+        """F8 — ask hunspell for candidates for the misspelling at the cursor.
+
+        Suggestions are on request only (Phase A's scope): the live check runs `-l` (words, no
+        per-candidate lines — the batch path's ring cannot hold a whole document's `-a` protocol,
+        docs/ai-integration.md §3); one word's `-a` run is four lines and fits trivially. The
+        answer rides the existing `ChoiceScreen` dialog family (§: no second dialog framework).
+        """
+        area = self._search_area()
+        if area is None or not self._spell_enabled:
+            return
+        if isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
+            return  # one dialog at a time, the editor's own rule for every chain (§6)
+        row, column = area.cursor_location
+        span = area.nhsd_spell_span_at(row, column)
+        if span is None:
+            self._note = _("no misspelling under the cursor")
+            self._paint_status()
+            return
+        start, end = span
+        word = area.document.get_line(row)[start:end]
+        if not word:
+            return
+        self.run_worker(
+            self._suggest_worker(word, row, start, end, self._spell_revision),
+            exclusive=True,
+            group="editor-suggest",
+        )
+
+    async def _suggest_worker(self, word: str, row: int, start: int, end: int, revision: int) -> None:
+        launcher = getattr(self._desktop, "launcher", None)
+        if launcher is None:
+            return
+        path: Optional[str] = None
+        launch = None
+        try:
+            available = await asyncio.to_thread(spellcheck.languages)
+            language = spellcheck.resolve_language(self._spell_lang, available)
+            directory = await asyncio.to_thread(spellcheck.temp_dir)
+            if language is None or directory is None:
+                self._spell_degraded(_("spellcheck unavailable — no dictionaries or tmpfs"))
+                return
+            path = await asyncio.to_thread(spellcheck.write_word, word, directory)
+            if path is None:
+                return
+            launch = await launcher.launch(spellcheck.suggest_argv(path, language), title="spellcheck")
+            if launch.watch is None:
+                self._spell_degraded(
+                    _("spellcheck unavailable — {error}").format(error=launch.error or _("failed to start"))
+                )
+                return
+            if not await launcher.await_exit(launch, timeout=SPELL_TIMEOUT_SECONDS):
+                await launcher.kill(launch)
+                self._spell_degraded(_("spellcheck timed out"))
+                return
+            worker = self._worker()
+            if (worker is not None and worker.is_cancelled) or self._torn_down \
+                    or revision != self._spell_revision:
+                return  # the buffer moved since the keypress; the span (and word) may not exist
+            suggestions = spellcheck.parse_suggestions(launch.stdout, word)
+            if not suggestions:
+                self._note = _("no suggestions for {word}").format(word=fit(strip_control(word), 20))
+                self._paint_status()
+                return
+            choices = tuple(
+                (item, str(number), item) for number, item in enumerate(suggestions, start=1)
+            ) + (("keep", "0", _("Keep word")),)
+            self.app.push_screen(
+                ChoiceScreen(
+                    _("Spelling"),
+                    _("“{word}” is misspelled. Replace with?").format(
+                        word=fit(strip_control(word), 24)
+                    ),
+                    choices,
+                ),
+                lambda value: self._suggest_choice(value, word, row, start, end),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - suggestions must never crash the editor
+            LOG.debug("spellcheck suggestion degraded: %s", error)
+        finally:
+            if launch is not None and getattr(launch, "alive", False) and launcher is not None:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(launcher.kill(launch))
+            if path is not None:
+                try:
+                    await asyncio.shield(asyncio.to_thread(spellcheck.remove_snapshot, path))
+                except asyncio.CancelledError:
+                    pass
+
+    def _suggest_choice(self, value: Optional[str], word: str, row: int, start: int, end: int) -> None:
+        if not value or value == "keep":
+            return  # cancel and keep are both no-ops: every answer ends the exchange (§6)
+        area = self._search_area()
+        if area is None:
+            return
+        # The dialog is modal (no editing while open), but confirm the target still says `word`
+        # before replacing — a config reload or session restore can swap the buffer under a view,
+        # and a replacement written at a stale offset is exactly the corruption §6 forbids.
+        if area.document.get_line(row)[start:end] != word:
+            self._note = _("the word changed — nothing replaced")
+            self._paint_status()
+            return
+        # The replacement is a real `TextArea` edit — same door `replace-one` uses — so it dirties,
+        # undoes and re-checks exactly like typing; the revision bump retires the stale underline.
+        area.replace(value, (row, start), (row, end), maintain_selection_offset=False)
+        self._note = _("replaced with {word}").format(word=fit(strip_control(value), 20))
+        self._paint_status()
 
     # -- clipboard (§11 P9) ---------------------------------------------------------------
 

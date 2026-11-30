@@ -227,6 +227,34 @@ class IdeSettings:
 
 
 @dataclass
+class AiSettings:
+    """§11 Phase A: word-level spellcheck — the first real controls of the AI category.
+
+    The Control Panel's `ai` category was declared as a placeholder (§7: no fake settings);
+    Phase A converts it honestly, one knob-pair at a time: spellchecking runs the *system*
+    hunspell (`services/spellcheck.py` discovers the dictionaries, the launcher runs one-shot
+    checks), and the later AI phases add provider/model fields to this same section — the
+    categories.py note's promised "one line joins the panel, not a redesign".
+
+    `spellcheck_enabled` is read live: an open editor reacts to `config.changed` (squiggles
+    appear/disappear without a restart). `spellcheck_language` names a dictionary; the panel
+    offers only the ones installed on this box plus `auto`, and `validate` checks *shape* —
+    whether a hand-edited name still resolves is the consumer's question (§6's split, same as
+    `theme.name`), answered by degrading to no squiggles with a status note, never an error.
+    """
+
+    spellcheck_enabled: bool = True
+    spellcheck_language: str = "auto"
+
+
+#: The only shape-valid special value of `ai.spellcheck_language` besides a dictionary token;
+#: `services/spellcheck.AUTO_LANGUAGE` is the consumer's spelling of the same word, pinned equal
+#: by `tests/test_settings.py` (the schema must not import services, §6's one-knob rule reversed:
+#: consumers align to the schema, not the other way around).
+AI_LANGUAGE_SPECIAL: tuple[str, ...] = ("auto",)
+
+
+@dataclass
 class Config:
     terminal: TerminalSettings = field(default_factory=TerminalSettings)
     shell: ShellSettings = field(default_factory=ShellSettings)
@@ -238,6 +266,7 @@ class Config:
     theme: ThemeSettings = field(default_factory=ThemeSettings)
     editor: EditorSettings = field(default_factory=EditorSettings)
     ide: IdeSettings = field(default_factory=IdeSettings)
+    ai: AiSettings = field(default_factory=AiSettings)
 
 
 def default_config() -> Config:
@@ -258,6 +287,7 @@ SECTIONS: tuple[type, ...] = (
     ThemeSettings,
     EditorSettings,
     IdeSettings,
+    AiSettings,
 )
 
 
@@ -405,6 +435,56 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     # the widget that paints it, the same split §6 draws for theme names (§6: degrade, never brick).
     _colour_setting(config.editor, "foreground", "editor.foreground", warnings)
     _colour_setting(config.editor, "background", "editor.background", warnings)
+    # §11 Phase A: the AI category's first controls. Shape only — a dictionary name that is not
+    # installed is the consumer's degrading question, never a boot failure (§6's `theme.name` split,
+    # restated for hunspell files discovered at run time by `services/spellcheck.py`). A bad value
+    # resets to "auto" (pick a dictionary that exists), so spellcheck degrades to sensible default
+    # behaviour or to no squiggles, never to an error.
+    _ai_language(config, warnings)
+
+
+def _ai_language(config: "Config", warnings: list[str]) -> None:
+    """`ai.spellcheck_language`: the literal "auto" or one dictionary-shaped name; else reset.
+
+    The shape rule is duplicated in `services/spellcheck.py::is_language_token` (the consumer must
+    not import the schema, and the schema must not see the filesystem — §11 P13's import-cost rule
+    and §6's one-knob rule pull in opposite directions here, the same split `shell.layout` draws
+    against `wm/geometry.py`). `tests/test_settings.py` pins the two spellings agree, so the
+    duplication cannot drift.
+    """
+    value = config.ai.spellcheck_language
+    if not isinstance(value, str):
+        warnings.append("ai.spellcheck_language: expected a string; reset to auto")
+        config.ai.spellcheck_language = "auto"
+        return
+    text = value.strip()
+    if text in AI_LANGUAGE_SPECIAL:
+        config.ai.spellcheck_language = text
+        return
+    if text and _language_shape_ok(text):
+        config.ai.spellcheck_language = text
+        return
+    warnings.append("ai.spellcheck_language must be 'auto' or a dictionary name (e.g. en_AU); reset to auto")
+    config.ai.spellcheck_language = "auto"
+
+
+def _language_shape_ok(text: str) -> bool:
+    """ASCII dictionary-name shape: starts with a letter, alphanumerics with single `_`/`-`."""
+    if not text or len(text) > 32 or not text.isascii():
+        return False
+    if not text[0].isalpha():
+        return False
+    previous_sep = False
+    for char in text:
+        if char in "_-":
+            if previous_sep:
+                return False
+            previous_sep = True
+        elif not char.isalnum():
+            return False
+        else:
+            previous_sep = False
+    return not previous_sep
 
 
 def _colour_setting(section, name: str, path: str, warnings: list[str]) -> None:
