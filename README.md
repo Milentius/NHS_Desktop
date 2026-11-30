@@ -104,7 +104,7 @@ separate; the workspace screen is the broker between them.
 | Editor: open / save / save as | — | `ctrl+o` / `ctrl+s` / `ctrl+j` (all while the editor is focused; elsewhere these are desktop keys) |
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
 | Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+^` / `ctrl+]` · `ctrl+end` (classic control bytes; literal search, no regex) |
-| Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → AI; dictionaries from the machine); `f8` on an underlined word asks suggestions |
+| Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → Editor; dictionaries from the machine); `f8` on an underlined word asks suggestions |
 | Switch workspace | — | `ctrl+pageup` / `ctrl+pagedown`; `alt+1..9` on kitty-protocol clients |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
 | Terminal: run a line (line face) | — | type, `enter`; `ctrl+d`/`exit` ends the shell and the window |
@@ -354,17 +354,18 @@ exclusive (one in flight per buffer), size-capped, timeout-killed, and every fai
 binary, missing dictionary, no tmpfs, stalled child, oversized file — degrades to no squiggles plus
 one status line. `f8` on an underlined word asks hunspell for suggestions (proper-noun and
 multi-word artefacts filtered) and replaces through the same edit door as typing, so it dirties and
-undoes normally. The controls live in the Control Panel's **AI** category, whose placeholder became
-real with this phase: enable/disable (live — the toggle removes squiggles from open windows without
-a restart) and the dictionary, cycled over `auto` plus the dictionaries actually installed on the
-box, discovered the same way theme files are (§6). No LLM, no network, no new dependency in the
+undoes normally. The controls live in the Control Panel's **Editor** category (the spelling pair is
+part of the editor's own defaults — dictionary checks are not AI), read live: enable/disable (the
+toggle removes squiggles from open windows without a restart) and the dictionary, cycled over
+`auto` plus the dictionaries actually installed on the box, discovered the same way theme files
+are (§6). No LLM, no network, no new dependency in the
 Python sense — hunspell is the machine's own.
 
 **Settings — the Control Panel** (`ctrl+g`, registry id `settings`) is the config schema wearing a
 UI (§6: "the settings app is the primary editor"). Post-P23 it is a panel, not a list: a category
 rail on the left — **General**, **Appearance**, **Desktop**, **Files**, **Search**, **Editor**,
-**IDE**, **System**, and an **AI** section (spelling controls since Phase A; the rest reserved for
-providers) — and one category's slice of the schema on the
+**IDE**, **System**, and an **AI** section (reserved for providers/models — spelling lives in the
+**Editor** category) — and one category's slice of the schema on the
 right, arrows browsing categories with the pane following, digits 1–9 jumping, `f6` moving the
 keyboard between rail and rows, `tab` deliberately left to the window manager's cycle. The panel
 opens on General; leaving a category mid-list and returning restores the cursor. `categories.py`
@@ -396,17 +397,21 @@ is validated by the same `settings.validate()` that guards boot, so a refused ed
 the config file can never hold what the loader would reject; writes go only through
 `ConfigService.save()` — overrides only, atomic, `0600`. Each row is tagged with when its change
 takes effect: **live** (clock/sweep intervals re-arm and the theme repaints on `config.changed`; the
-files/launcher/system cadences and the size floor are re-read per use), **new window** / **new
+files/launcher/system cadences and the size floor are re-read per use; the editor's **spelling**
+pair applies to open windows the same way), **new window** / **new
 launch** (an existing object holds its old value — Files page size, per-launch output caps, and the
 editor/IDE faces, which those windows read when they build), or **restart** (panel show-* toggles
 are composed once; the notification history is a fixed-length deque). The status line names the
 detected terminal capability and the config path. The `editor` and `ide` sections are the panel's
-own application defaults — the text area's wrap, line numbers and ink/ground, the IDE's tree, wrap,
-line numbers and highlighting — read by their windows at construction and *never* by the desktop:
+own application defaults — the text area's wrap, line numbers and ink/ground, the editor's
+spellcheck pair, the IDE's tree, wrap,
+line numbers and highlighting — read by their windows (the spelling settings live, via
+`config.changed`; the face settings at construction) and *never* by the desktop:
 green-on-black in the editor is not a theme change, and no editor colour can repaint a panel (§4 of
-the redesign). The **AI** category is a declared placeholder: information lines about what will land
-there — providers (local Ollama, network LM Studio), models per task, connection status — and no
-controls, because no AI consumer exists to honour them yet.
+the redesign). The **AI** category is the declared reserve it was before Phase A and after it:
+information lines about what will land there — providers (local Ollama, network LM Studio), models
+per task, connection status — a pointer that the Phase A spelling controls moved to **Editor**
+(dictionary checks are not AI), and no controls, because no AI consumer exists to honour them yet.
 
 **Themes are files.** The service (`services/theme.py`) discovers `nhsd/themes/*.json` (built-ins) and
 `~/.config/nhsd/themes/*.json` (yours; same name wins), each a flat JSON map of semantic colour names —

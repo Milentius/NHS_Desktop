@@ -26,11 +26,12 @@ stylizing seam (no render-path patch, no new widget). `f8` asks suggestions for 
 the cursor — free at both layers (checked against 8.2.8's `TextArea.BINDINGS`, which take
 f6/f7 but not f2/f8, and no desktop chord owns f8; the IDE's f8 lives inside the IDE view only,
 so the two apps' windows never compete) — and rides the existing `ChoiceScreen` dialog family.
-The controls are the Control Panel's `ai` category (`settings.AiSettings`), read live: toggling
-`spellcheck_enabled` off removes the squiggles from an *open* window through `config.changed`, no
-restart. No hunspell, no dictionaries, no tmpfs, a wrong dictionary name, a stalled child — every
-one degrades to no squiggles plus one status word, never an exception, never a dialog, never a
-blocked loop (§8).
+The controls are the Control Panel's `editor` category (`settings.EditorSettings`: `spellcheck`,
+`spellcheck_dictionary` — the pair moved there from the AI category, because dictionary checking
+is an editor behaviour, not an AI provider), read live: toggling `spellcheck` off removes the
+squiggles from an *open* window through `config.changed`, no restart. No hunspell, no
+dictionaries, no tmpfs, a wrong dictionary name, a stalled child — every one degrades to no
+squiggles plus one status word, never an exception, never a dialog, never a blocked loop (§8).
 
 Keys (also on the hint line): `ctrl+o` open, `ctrl+s` save, `ctrl+j` save as
 (`ctrl+shift+s` also answers on kitty-protocol terminals; classic control bytes cannot express
@@ -76,7 +77,7 @@ from nhsd.apps.editor.text_area import EditorTextArea, find_backward, find_forwa
 from nhsd.services import spellcheck
 from nhsd.services.files import DocumentSave, FileService
 from nhsd.services.notify import Severity
-from nhsd.settings import AiSettings, EditorSettings
+from nhsd.settings import EditorSettings
 from nhsd.util import osc52
 from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit, strip_control
@@ -419,7 +420,7 @@ class EditorView(Vertical):
 
     def on_mount(self) -> None:
         self._paint_status()
-        self._apply_spell_settings()          # §11 Phase A: read the live `ai` section (defaults if absent)
+        self._apply_spell_settings()          # §11 Phase A: the live spelling pair from `editor`
         self._subscribe_spell_config()         # and react to config.changed without a restart
         if getattr(self, "_pending_worker", None) is not None:
             work, self._pending_worker = self._pending_worker, None
@@ -1080,16 +1081,16 @@ class EditorView(Vertical):
     # blocked loop. The buffer revision is the single coherence gate: a result is only ever
     # painted for the exact text it was computed from.
 
-    def _ai_settings(self) -> AiSettings:
-        """The live `ai` section, or the shipped defaults on a desktop that has no section."""
-        config = getattr(self._desktop, "config", None)
-        settings = getattr(config, "ai", None)
-        return settings if settings is not None else AiSettings()
-
     def _apply_spell_settings(self) -> None:
-        ai = self._ai_settings()
-        self._spell_enabled = bool(ai.spellcheck_enabled)
-        self._spell_lang = ai.spellcheck_language or spellcheck.AUTO_LANGUAGE
+        """The spelling pair from the live `editor` section (its home since the settings move).
+
+        Both fields ride `EditorSettings`, whose shape `validate()` already guards; a desktop
+        built without the section (`_editor_settings` falls back to shipped defaults) behaves
+        exactly like a fresh install: checks on, dictionary auto.
+        """
+        settings = self._editor_settings()
+        self._spell_enabled = bool(settings.spellcheck)
+        self._spell_lang = settings.spellcheck_dictionary or spellcheck.AUTO_LANGUAGE
 
     def _subscribe_spell_config(self) -> None:
         """Live reaction to the Control Panel through the one channel that exists (§6).
@@ -1113,9 +1114,14 @@ class EditorView(Vertical):
         self._spell_config_subscribed = False
 
     def _on_config_changed(self, config) -> None:
-        """`config.changed` consumer: the toggle lands in the *open* window, no restart (§6)."""
-        ai = getattr(config, "ai", None)
-        if ai is None:  # pragma: no cover - a Config without the section predates this feature
+        """`config.changed` consumer: the toggle lands in the *open* window, no restart (§6).
+
+        The spelling pair lives in `editor` since the settings move (dictionary checks are an
+        editor behaviour, not an AI provider); the delivered Config is read directly so this
+        path answers the same object the Control Panel just applied.
+        """
+        settings = getattr(config, "editor", None)
+        if settings is None:  # pragma: no cover - a Config without the editor section predates this feature
             return
         was_enabled = self._spell_enabled
         previous_lang = self._spell_lang
@@ -1132,7 +1138,7 @@ class EditorView(Vertical):
             self._spell_noted = False
             self._paint_status()
             return
-        if not was_enabled or ai.spellcheck_language != previous_lang:
+        if not was_enabled or settings.spellcheck_dictionary != previous_lang:
             # Re-enabled, or the dictionary changed: the latch is the window's judgement and a
             # settings change deserves a fresh attempt — re-arm and re-check the current buffer.
             # (`_schedule_spell_check` is cheap: debounced, exclusive, gated on the revision.)

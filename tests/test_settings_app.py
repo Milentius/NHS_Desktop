@@ -23,8 +23,9 @@ The gate list, restated for the panel (and every §11 P6 gate from the old list 
   override); the theme picker selects *discovered* files and repaints without a restart;
 * the editor's and IDE's own appearance sections persist, reach their windows, and never touch
   the desktop theme — the separation the redesign exists to prove;
-* the AI category is present and honest: since §11 Phase A it carries the two real spelling
-  controls (each with its consumer) and no fake ones (§7: no settings that persist nothing);
+* the AI category is present, honest, and carries no settings: §11 Phase A's spelling controls
+  live in the Editor category now (dictionary checks are not AI), and the AI pane is the declared
+  reserve again — pointing at the move rather than going stale (§7: no fake settings);
 * nothing here writes JSON by hand — every write goes through `ConfigService.save()` (§6), into a
   throwaway `$HOME` (§9: tests never touch the user's config).
 """
@@ -121,24 +122,30 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         rendered = {key for c in CATEGORIES for key in c.renders}
         self.assertTrue(rendered <= set(listed), f"renders name non-rows: {rendered - set(listed)}")
 
-    def test_the_ai_category_carries_the_spelling_controls_and_nothing_fake(self):
-        """§7 kept, §11 Phase A applied: the placeholder converted to exactly the controls that
-        have a consumer (the editor's spellcheck), and the honest prose still names what is NOT
-        wired. A changed expectation, not a removed check: the *fake-settings* ban stays."""
+    def test_the_ai_category_holds_no_settings_after_the_spelling_move(self):
+        """§7 as it now reads: the AI pane is a declared reserve again — Phase A's spelling pair
+        moved to `editor` (dictionary checks are not AI), taking its config section with it. The
+        pane says what is not wired and where spelling lives instead; controls that persist
+        nothing remain banned, and the schema carries no empty section for the promise."""
         ai = next(c for c in CATEGORIES if c.id == "ai")
-        self.assertEqual(
-            tuple(ref for g in ai.groups for ref in g.refs),
-            ("ai.spellcheck_enabled", "ai.spellcheck_language"),
-            "the AI pane carries the two Phase A controls, in order, and nothing else",
+        self.assertEqual(ai.groups, (), "the AI tab carries no settings after the move")
+        self.assertEqual(ai.renders, ())
+        self.assertTrue(ai.placeholder, "the pane must still say what will land there")
+        self.assertTrue(
+            any("Editor" in line for line in ai.placeholder),
+            "and it must point at where the spelling controls went, not go stale",
         )
-        self.assertEqual(ai.renders, (), "both rows are plain controls; nothing is painted specially")
-        self.assertTrue(ai.placeholder, "the pane must still say what is not wired yet")
-        cfg = default_config()
-        self.assertTrue(hasattr(cfg, "ai"), "the section exists because its consumer does (§7)")
+        self.assertFalse(hasattr(default_config(), "ai"), "no section without its controls")
+        # The moved controls exist exactly where the pane's line says they do.
+        editor = next(c for c in CATEGORIES if c.id == "editor")
         self.assertEqual(
-            {f.name for f in dataclasses.fields(cfg.ai)},
-            {"spellcheck_enabled", "spellcheck_language"},
-            "no knob without a consumer may ride along with the conversion",
+            tuple(ref for g in editor.groups for ref in g.refs),
+            (
+                "editor.soft_wrap", "editor.show_line_numbers",
+                "editor.foreground", "editor.background",
+                "editor.spellcheck", "editor.spellcheck_dictionary",
+            ),
+            "the Editor category carries the spelling pair, last, nothing else",
         )
 
     def test_general_is_the_first_category(self):
@@ -162,10 +169,11 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         self.assertEqual(entries["editor.background"], NEW_WINDOW)
         self.assertEqual(entries["ide.show_file_tree"], NEW_WINDOW)
         self.assertEqual(entries["ide.syntax_highlighting"], NEW_WINDOW)
-        # ...§11 Phase A: the AI spelling controls, read live by an open editor's config.changed
-        # consumer (`EditorView._on_config_changed`) — the same honesty rule as `theme.name`.
-        self.assertEqual(entries["ai.spellcheck_enabled"], LIVE)
-        self.assertEqual(entries["ai.spellcheck_language"], LIVE)
+        # ...§11 Phase A (re-homed): the editor's spelling controls, read live by an open
+        # editor's config.changed consumer — LIVE even though their section's face rows above
+        # are NEW_WINDOW, because their consumer subscribes (`EditorView._on_config_changed`).
+        self.assertEqual(entries["editor.spellcheck"], LIVE)
+        self.assertEqual(entries["editor.spellcheck_dictionary"], LIVE)
         # ...and restart where re-wiring would mean a second mechanism (§6: say so).
         self.assertEqual(entries["shell.show_clock"], RESTART)
         self.assertEqual(entries["system.history_samples"], RESTART)
@@ -177,18 +185,19 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         self.assertEqual(by_key["theme.name"].options, ("alpha", "beta"))
         self.assertEqual(by_key["theme.color_system"].options, COLOR_SYSTEM_CHOICES)
 
-    def test_the_spelling_language_row_offers_the_discovered_dictionaries(self):
-        """§11 Phase A: dictionaries are data on disk (the theme-picker rule, applied to hunspell),
-        so the row cycles "auto" plus exactly what the caller discovered — never a fixed list."""
+    def test_the_spelling_dictionary_row_offers_the_discovered_dictionaries(self):
+        """§11 Phase A (re-homed): dictionaries are data on disk (the theme-picker rule, applied
+        to hunspell), so the row cycles "auto" plus exactly what the caller discovered — never a
+        fixed list. It lives in the Editor section now; the projection rule is unchanged."""
         with_dts = build_rows(default_config(), spell_languages=("en_AU", "en_GB"))
         by_key = {f"{e.row.section}.{e.row.key}": e.row for e in with_dts if e.row}
-        self.assertEqual(by_key["ai.spellcheck_language"].options, ("auto", "en_AU", "en_GB"))
+        self.assertEqual(by_key["editor.spellcheck_dictionary"].options, ("auto", "en_AU", "en_GB"))
         # With nothing installed, the row is an ordinary string (validate still clamps shape, §6).
         without = build_rows(default_config())
         by_key = {f"{e.row.section}.{e.row.key}": e.row for e in without if e.row}
-        self.assertIsNone(by_key["ai.spellcheck_language"].options)
+        self.assertIsNone(by_key["editor.spellcheck_dictionary"].options)
         # The enable toggle is a bool row — it flips in place, no options needed.
-        self.assertIs(by_key["ai.spellcheck_enabled"].kind, bool)
+        self.assertIs(by_key["editor.spellcheck"].kind, bool)
 
     def test_an_unlisted_field_defaults_to_the_conservative_answer(self):
         from nhsd.apps.settings import view as settings_view
@@ -592,25 +601,54 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(area.show_line_numbers)
         self.assertIsNotNone(view)  # (the panel stays open behind it — one app, no replacement)
 
-    # -- the AI category (§11 Phase A: real spelling controls, honest about the rest) ------
+    # -- the AI category and the moved spelling controls (§11 Phase A, re-homed) -------------
 
-    async def test_the_ai_category_shows_rows_but_viewing_it_writes_nothing(self) -> None:
-        """§11 Phase A: the AI pane now carries real controls, but merely opening it — like the
-        placeholder before it — must not persist a byte (§7: honest, no silent writes)."""
+    async def test_the_ai_category_holds_no_settings_but_still_says_something(self) -> None:
+        """After the move the AI pane is a declared reserve again — and the guarantees that
+        covered it as a placeholder still cover it now: it renders, it explains, and merely
+        opening it persists not a byte (§7: honest reserve, nothing fake)."""
         view = await self._open_settings()
         await view.select_category("ai")
         entries = view.pane_entries()
         self.assertTrue(entries, "the AI pane says something, not a void")
         kinds = {e.kind for e in entries}
-        self.assertIn("row", kinds, "Phase A gave the category its two real controls")
-        self.assertIn("info", kinds, "and kept the honest lines about what is still unwired")
-        # The two spelling rows are present and reachable (the first is now selectable — the
-        # category is no longer a void with nothing to focus).
-        keys = [e.row.key for e in entries if e.row]
-        self.assertEqual(keys, ["spellcheck_enabled", "spellcheck_language"])
-        # But *looking* never writes: the pane is render, not a change (§7, unchanged guarantee).
+        self.assertEqual(kinds, {"info"}, "no rows, no controls: the settings moved to Editor")
+        self.assertIsNone(view.selected_row(), "there is nothing to select, so none is")
         self.assertFalse(self._config_file().exists())
         self.assertEqual(view.changes, [])
+        # The pane points at the moved controls instead of pretending nothing exists there.
+        text = "\n".join(e.label for e in entries)
+        self.assertIn("Editor", text, "the reserve says where spelling went")
+
+    async def test_the_editor_category_carries_the_moved_spelling_rows(self) -> None:
+        """The pair landed in the Editor pane as real, editable rows — the bool first (the same
+        ListView/enter route the panel's own tests use), dictionary cycling discovered options."""
+        view = await self._open_settings()
+        await view.select_category("editor")
+        keys = [e.row.key for e in view.pane_entries() if e.row]
+        self.assertIn("spellcheck", keys)
+        self.assertIn("spellcheck_dictionary", keys)
+        # The toggle acts in place through the one apply path (validate → _apply → save → changed).
+        await self._enter_row(view, "editor", "spellcheck")
+        self.assertTrue(await self._wait_changes(view, 1))
+        latest = view.changes[-1]
+        self.assertEqual(latest[0], "editor.spellcheck")
+        self.assertEqual(latest[1], True, "default was on; one enter flips it off")
+        self.assertEqual(latest[2], False)
+        self.assertTrue(await self._wait_persist(view, True))
+        saved = json.loads(self._config_file().read_text(encoding="utf-8"))
+        self.assertEqual(saved["editor"]["spellcheck"], False)
+        # And the dictionary row cycles over "auto" plus the box's real dictionaries (§6). The
+        # row must come from `_rows_by_key` — the projection the pane itself built, which is the
+        # one that received the discovered `spell_languages`; the flat `_row` helper (no options
+        # table) is not the screen's answer.
+        row = view._rows_by_key()["editor.spellcheck_dictionary"]
+        self.assertIsNotNone(row.options, "this box has hunspell dictionaries; the row cycles them")
+        self.assertEqual(row.options[0], "auto")
+        await self._enter_row(view, "editor", "spellcheck_dictionary")
+        self.assertTrue(await self._wait_changes(view, 2))
+        self.assertEqual(view.changes[-1][0], "editor.spellcheck_dictionary")
+        self.assertEqual(view.changes[-1][2], row.options[1])
 
     # -- the state column (§3 of the layout pass) --------------------------------------------
 
@@ -1195,13 +1233,17 @@ class PaneResilienceTest(unittest.IsolatedAsyncioTestCase):
             view = app.query_one(SettingsView)
             self.assertEqual(view.current_category.id, "general")
             self.assertTrue(view.query_one("#settings-nav", OptionList).options)
-            for category_id in ("general", "appearance", "ai"):
+            for category_id in ("general", "appearance", "editor", "ai"):
                 await view.select_category(category_id)
                 kinds = {e.kind for e in view.pane_entries()}
-                # §11 Phase A: `ai` moved from info-only to real rows, so the resilience check is
-                # the same for all three now — every listed category must show a real control even
-                # at the 46×13 floor and the 80×24 supported size (no width may drop it to prose).
-                self.assertTrue(kinds & {"row", "theme"}, f"{category_id} must show real rows")
+                # Current reality after the spelling move: the three row-carrying categories must
+                # show a real control even at the 46×13 floor, and the reserved AI pane must
+                # still render its declared lines without raising — the empty pane is a state to
+                # prove safe at every width, not one to skip (its rows left; its checks stay).
+                if category_id == "ai":
+                    self.assertEqual(kinds, {"info"}, "the reserve carries no controls and no columns")
+                else:
+                    self.assertTrue(kinds & {"row", "theme"}, f"{category_id} must show real rows")
             # Editing still works at this size — the prompt is a modal, never width-bound.
             row = view._rows_by_key()["notify.history_limit"]
             view.edit(row)

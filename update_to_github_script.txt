@@ -1,0 +1,2 @@
+"$HOME/bin/nhs-push-to-gitea" "$commit_message" \
+    || echo "!! gitea mirror failed - GitHub is up, sort gitea out later."

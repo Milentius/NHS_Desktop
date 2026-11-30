@@ -292,13 +292,13 @@ class SpellcheckEditorTest(unittest.IsolatedAsyncioTestCase):
         view = await self._open_editor("The quik fox.\n")
         self.assertTrue(await self._wait_flags(view, 0))
         context = self.workspace.context
-        context.config.ai.spellcheck_enabled = False
+        context.config.editor.spellcheck = False
         self.assertTrue(await asyncio.to_thread(context.config_service.save))
         self.assertTrue(
             await wait_until(lambda: view.area._nhsd_spell_spans == {}, self.pilot, timeout=10),
             "config.changed must clear the spans on the already-mounted view",
         )
-        context.config.ai.spellcheck_enabled = True
+        context.config.editor.spellcheck = True
         await asyncio.to_thread(context.config_service.save)
         self.assertTrue(
             await self._wait_flags(view, 0),
@@ -409,7 +409,7 @@ class SpellcheckEditorTest(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(HAS_HUNSPELL, "fallback path needs real dictionaries to fall back to")
     async def test_missing_configured_dictionary_falls_back_and_says_so_once(self):
         context = self.workspace.context
-        context.config.ai.spellcheck_language = "xx_ZZ"
+        context.config.editor.spellcheck_dictionary = "xx_ZZ"
         view = await self._open_editor("The quik fox.\n")
         self.assertTrue(
             await wait_until(

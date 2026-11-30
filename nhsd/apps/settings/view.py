@@ -44,12 +44,14 @@ What did *not* change is the machinery, and that is the point (§6, §11 P6):
   real colour tier, and selecting one drives exactly the same `theme.name` row the old cycling
   line drove — live repaint included. Editor/IDE colours are separate config sections that only
   their own windows read; painting the panel can never recolour the desktop.
-* **The AI category is what it says it is.** §11 Phase A converted the declared placeholder: the
-  Spelling group drives the real `AiSettings` rows (enable flips live in every open editor; the
-  dictionary cycles over "auto" plus the hunspell dictionaries *discovered on this box*, the same
-  data-on-disk rule as the theme picker), while the remaining lines state honestly what is *still*
-  not wired — providers, models, connection. Introducing rows that persist nothing is what §7
-  forbids, so each row here has its consumer (`apps/editor/view.py`) before it has a knob.
+* **Categories hold exactly what their sections carry.** The AI pane is a declared reserve again:
+  §11 Phase A briefly hosted the spelling controls there, and the move to the **Editor** category
+  (dictionary checks are an editor behaviour, not an AI provider — §2's per-application rule)
+  transferred both rows without touching the table, rail, pane or coverage machinery, then
+  `validate()` migrated the old `ai.spellcheck_*` config keys so a written file keeps its values.
+  The AI pane's lines state what remains unwired and where spelling lives now; introducing rows
+  that persist nothing is what §7 forbids, and every row the panel shows has its consumer
+  (`apps/editor/view.py` for the spelling pair) before it has a knob.
 
 Keyboard and mouse map (the note line; §5's no-legend rule means nothing here explains the
 State symbols): arrows browse the rail and the pane follows; digits **1–9** jump to a category;
@@ -263,12 +265,14 @@ _APPLIES: dict[tuple[str, str], str] = {
     ("ide", "show_line_numbers"): NEW_WINDOW,
     ("ide", "soft_wrap"): NEW_WINDOW,
     ("ide", "syntax_highlighting"): NEW_WINDOW,
-    # §11 Phase A: spellcheck. Both fields are read live by `apps/editor/view.py` through its
-    # `config.changed` subscription — an open window re-checks (or stops) on the spot, no restart —
-    # so the honest tag is LIVE, the same consumer-decides rule as `theme.name` (the settings view
-    # does not invent the answer; `EditorView._on_config_changed` is the reason it is true).
-    ("ai", "spellcheck_enabled"): LIVE,
-    ("ai", "spellcheck_language"): LIVE,
+    # §11 Phase A (re-homed): spellcheck moved from `ai` to the `editor` section. Both spelling
+    # fields are read live by `apps/editor/view.py` through its `config.changed` subscription —
+    # an open window re-checks (or stops) on the spot, no restart — so the honest tag is LIVE,
+    # the same consumer-decides rule as `theme.name`. This is also the one place where the
+    # editor section deviates from its own "read at window construction" face rule: the face
+    # rows above are NEW_WINDOW, the spelling rows are LIVE, because their consumer subscribes.
+    ("editor", "spellcheck"): LIVE,
+    ("editor", "spellcheck_dictionary"): LIVE,
 }
 
 
@@ -287,7 +291,7 @@ def build_rows(
     `theme_names` and `spell_languages` are the two data-on-disk option tables (§6): the schema
     cannot see the filesystem, so the caller who discovered installed theme files / hunspell
     dictionaries hands the lists in here and the rows gain a cycle control (`Row.options`) instead
-    of a free-text prompt. Empty `spell_languages` leaves `ai.spellcheck_language` a prompt —
+    of a free-text prompt. Empty `spell_languages` leaves `editor.spellcheck_dictionary` a prompt —
     validate() still clamps any typed value to shape or "auto", so a typo cannot persist (§6).
     """
     entries: list[Entry] = []
@@ -307,9 +311,10 @@ def build_rows(
             # words and a prompt for a two-valued setting is how typos get into a config file.
             if (section_name, field.name) == ("shell", "layout"):
                 options = LAYOUT_MODES
-            # §11 Phase A: the dictionary cycles over "auto" plus what is installed on this box —
-            # discovered, never hardcoded, exactly the theme-picker rule applied to hunspell files.
-            if (section_name, field.name) == ("ai", "spellcheck_language") and spell_languages:
+            # §11 Phase A (re-homed): the dictionary cycles over "auto" plus what is installed on
+            # this box — discovered, never hardcoded, exactly the theme-picker rule applied to
+            # hunspell files.
+            if (section_name, field.name) == ("editor", "spellcheck_dictionary") and spell_languages:
                 options = (spellcheck.AUTO_LANGUAGE,) + tuple(spell_languages)
             entries.append(
                 Entry(

@@ -7,6 +7,82 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-P23 refinement — spellcheck settings move home: the AI category yields to Editor (2026-11-30)
+
+* **Why.** Phase A (entry below, 2026-11-29) shipped the spelling controls in the AI category
+  because the category existed and the phase needed a home. The next day's reading was clearer:
+  word spellcheck is *dictionary* checking — hunspell, no model, no network — and §2 defines the
+  `editor`/`ide` sections as per-application defaults read by their windows, which is precisely
+  what `spellcheck_enabled`/`spellcheck_language` are. The controls move to **Editor** (`editor.spellcheck`,
+  `editor.spellcheck_dictionary` — the `_enabled` suffix drops as redundant in context), and the AI
+  tab clears for the provider/model/connection settings that follow.
+* **Behaviour unchanged on purpose.** Same defaults (on / `auto`), same live apply through the one
+  `config.changed` path, same discovered-dictionary options (the `theme_names` mechanism), same
+  `f8` suggestions, same service, debounce, render seam and hunspell argv — none of those files
+  changed. Only the schema, the category table, the panel hooks (`build_rows`'s options entry, the
+  two `LIVE` tags which moved with the keys and stayed `LIVE`), and the view's one settings reader
+  (`_ai_settings` deleted; the pair now rides the existing `_editor_settings()`).
+* **Migration, not reversion.** A config written during the Phase A window can hold
+  `ai.spellcheck_*`; silently defaulting a user's written setting is a bug, so `validate()` grew
+  `_migrate_legacy_spellcheck` — raw-mapping (pre-merge, so user-set defaults are distinguishable),
+  copy-not-mutate, legacy keys rewritten into the `editor` block under the new names, each step
+  reported through the ordinary boot-warning channel. A new-spelling `editor` key in the same file
+  *wins* (the panel writes only new names since the move, so it is the latest statement) and the
+  superseded legacy line says so; an `ai` block still holding other entries stays visible to the
+  normal unknown-key warning; the next `save()` writes the new spelling only, so files self-heal.
+  `AiSettings`/`Config.ai`/`SECTIONS` entry deleted; site-defaults shipped none, verified.
+* **The panel machinery, vindicated.** The categories-table round trip — placeholder → real group
+  → back to reserve — was absorbed with no change to the rail, the pane slicing, the partition
+  coverage test or the apply path: §7's "accommodate later without redesigning" now has a
+  delivered, reverted example, and the AI placeholder lines no longer claim spelling is there
+  (they point at the Editor category instead — a reserve that goes stale is also a lie).
+* **Assertions updated (changed expectations, no removals, no weakening).**
+  `tests/test_settings.py`: `AiSectionTest` → `EditorSpellcheckTest` — the five former methods
+  retargeted to `editor.spellcheck`/`editor.spellcheck_dictionary` (defaults now also pin that no
+  `ai` section exists; the shape resets, keep-list, drift pin and override round trip all survive
+  under new key names) plus **six new** migration tests (values migrate with warnings; new key
+  wins; untouched sibling fields; unrelated `ai` entries still reported; caller dict immutable;
+  legacy bool garbage degrades like the new key). `tests/test_settings_app.py`: the schema-
+  partition test is untouched (it reads the schema, so it re-partitions automatically);
+  `test_the_ai_category_carries_the_spelling_controls_and_nothing_fake` →
+  `test_the_ai_category_holds_no_settings_after_the_spelling_move` (groups empty again, no `ai`
+  section, and *new* assertions that the placeholder names the Editor move and that the Editor
+  category carries exactly the six refs in order); the apply-tags test's two `ai` LIVE lines →
+  `editor.spellcheck`/`editor.spellcheck_dictionary` LIVE (the four face rows stay NEW_WINDOW —
+  the contrast is the point); the discovered-dictionaries options test retargeted to the new key;
+  the desktop AI-pane test rewritten to what-is-now (info-only pane, nothing selectable, nothing
+  written, the pointer line present) and a **new** desktop test
+  `test_the_editor_category_carries_the_moved_spelling_rows` drives the real pane: bool flips in
+  place → `changes` + persisted file contents asserted, dictionary cycles `auto`→discovered;
+  `PaneResilienceTest` now proves rows-present for general/appearance/editor *and* the emptied ai
+  pane still renders its lines at 80×24 and 46×13 without raising. `tests/test_spellcheck.py`:
+  the two live-toggle and one fallback tests retargeted to `config.editor.*` (the assertions
+  themselves — spans cleared without restart, once-note fallback — unchanged).
+* **Numbers.** Focused on the moved tree: settings 36 / 0.03 s OK; spellcheck 24 / 33.9 s OK
+  (real processes, zero skips); architecture 66 / 10.5 s OK; settings-app 60 / 343.3 s OK;
+  editor 62 / 268.4 s OK. Test count vs Phase A's 1 905: **+7 → 1 912** (settings 30→36: five
+  migration tests + one split case; settings-app 59→60: the new Editor-pane desktop test),
+  −0 removed; the AI/desktop pane test was rewritten in place, not deleted. Full suite on the
+  delivered tree: **1 912 tests in 2 722.2 s — OK, 0 failures / 0 errors / 0 skips** (the two
+  intermediate runs' single searchperf-gate failure is the repair described in the next bullet;
+  in the final run the warm gate read median 53 ms / p95 140 ms inside the suite context).
+* **One out-of-scope repair, with evidence and a paired control (revert if the owner prefers).**
+  Two consecutive moved-tree full-suite runs failed
+  `tests/test_searchperf.py::WarmQueryGate::test_query_battery_latency_p95_and_correctness` at
+  p95 **556.7 ms / 558.5 ms** vs the 400 ms budget — while the same file standalone (234 ms) and
+  with its direct neighbour (179 ms) passed. Root-caused, not blamed on environment: the file's
+  OWN sibling test documents this exact mode — a gen-2 collection of the process-wide suite heap
+  costs 400–600 ms on this box (`tests/helpers.py`'s recorded measurement) and lands on whichever
+  query allocates; the sibling was quiesced after failing twice at 397–400 ms, the battery never
+  was. Signature fits: two near-identical p95s (one ~557 ms pause deciding sample 68-of-72),
+  median untouched, and ≥0.5 s loop-starvation notices were as frequent in a GREEN Phase A suite
+  run (86) as in the failing ones (87). Causally unrelated to this move: `test_searchperf` runs
+  alphabetically BEFORE every file this change touched, and the pre-searchperf suite prefix is
+  byte-identical to Phase A's green run. The repair applies the file's established method verbatim
+  (`gc.disable()` around the timing loop; `gc.enable()` + `gc.collect()` in `finally`), changes no
+  budget and no assertion, and is paired-controlled: with a real 450 ms-per-query injection the
+  quiesced gate FAILS (`CONTROL: failures = 1`) — the guard still bites.
+
 ## Post-P23 enhancement — the editor's live spellcheck: AI Phase A on the system hunspell (2026-11-29)
 
 * **Why.** The Control Panel shipped the AI category as an honest placeholder with the recorded

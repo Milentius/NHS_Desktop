@@ -199,26 +199,27 @@ class ControlPanelSectionsTest(unittest.TestCase):
         self.assertEqual(warnings, [])
 
 
-class AiSectionTest(unittest.TestCase):
-    """§11 Phase A: `ai` is the first real section of the AI category; validated like every other."""
+class EditorSpellcheckTest(unittest.TestCase):
+    """§11 Phase A, re-homed: the spelling pair lives in `editor`; the `ai` section is gone;
+    the legacy AI-tab keys migrate instead of dying silently."""
 
     def test_defaults(self):
         config = default_config()
-        self.assertTrue(hasattr(config, "ai"), "the section exists because its consumer does")
-        self.assertTrue(config.ai.spellcheck_enabled)
-        self.assertEqual(config.ai.spellcheck_language, "auto")
+        self.assertFalse(hasattr(config, "ai"), "no section may exist while it carries no consumer")
+        self.assertTrue(config.editor.spellcheck)
+        self.assertEqual(config.editor.spellcheck_dictionary, "auto")
 
-    def test_bad_language_shape_resets_never_raises(self):
-        config, warnings = validate({"ai": {"spellcheck_language": "two words!"}})
-        self.assertEqual(config.ai.spellcheck_language, "auto")
-        self.assertTrue(any("ai.spellcheck_language" in w for w in warnings))
-        config, warnings = validate({"ai": {"spellcheck_language": 42}})
-        self.assertEqual(config.ai.spellcheck_language, "auto")
+    def test_bad_dictionary_shape_resets_never_raises(self):
+        config, warnings = validate({"editor": {"spellcheck_dictionary": "two words!"}})
+        self.assertEqual(config.editor.spellcheck_dictionary, "auto")
+        self.assertTrue(any("editor.spellcheck_dictionary" in w for w in warnings))
+        config, warnings = validate({"editor": {"spellcheck_dictionary": 42}})
+        self.assertEqual(config.editor.spellcheck_dictionary, "auto")
 
-    def test_good_language_shapes_are_kept(self):
+    def test_good_dictionary_shapes_are_kept(self):
         for name in ("auto", "en", "en_AU", "en-GB-oxendict"):
-            config, warnings = validate({"ai": {"spellcheck_language": name}})
-            self.assertEqual(config.ai.spellcheck_language, name, name)
+            config, warnings = validate({"editor": {"spellcheck_dictionary": name}})
+            self.assertEqual(config.editor.spellcheck_dictionary, name, name)
             self.assertEqual([w for w in warnings if "spellcheck" in w], [])
 
     def test_shape_rule_matches_the_services_spelling(self):
@@ -235,17 +236,64 @@ class AiSectionTest(unittest.TestCase):
                 spellcheck.is_language_token(probe),
                 f"the two shape rules drifted on {probe!r}",
             )
-        from nhsd.settings import AI_LANGUAGE_SPECIAL
-        self.assertEqual(AI_LANGUAGE_SPECIAL, (spellcheck.AUTO_LANGUAGE,),
+        from nhsd.settings import SPELLCHECK_DICTIONARY_SPECIAL
+        self.assertEqual(SPELLCHECK_DICTIONARY_SPECIAL, (spellcheck.AUTO_LANGUAGE,),
                          "the one shared word stays spelled the same on both sides")
 
-    def test_ai_override_round_trip(self):
-        config, _ = validate({"ai": {"spellcheck_enabled": False, "spellcheck_language": "en_GB"}})
+    def test_editor_spellcheck_override_round_trip(self):
+        config, _ = validate({"editor": {"spellcheck": False, "spellcheck_dictionary": "en_GB"}})
         saved = overrides_of(config)
-        self.assertEqual(saved, {"ai": {"spellcheck_enabled": False, "spellcheck_language": "en_GB"}})
+        self.assertEqual(saved, {"editor": {"spellcheck": False, "spellcheck_dictionary": "en_GB"}})
         restored, warnings = validate(saved)
         self.assertEqual(restored, config)
         self.assertEqual(warnings, [])
+
+    # -- migration of the old AI-section keys (the move must never eat a user's setting) ----
+
+    def test_legacy_ai_spellcheck_keys_migrate_with_a_warning(self):
+        config, warnings = validate(
+            {"ai": {"spellcheck_enabled": False, "spellcheck_language": "en_GB"}}
+        )
+        self.assertIs(config.editor.spellcheck, False, "a written-off spellcheck stays off")
+        self.assertEqual(config.editor.spellcheck_dictionary, "en_GB")
+        moved = [w for w in warnings if "moved to editor." in w]
+        self.assertEqual(len(moved), 2, f"both keys report their move: {warnings}")
+        self.assertTrue(any(w.startswith("ai.spellcheck_enabled:") for w in moved))
+
+    def test_new_key_wins_over_the_legacy_one_in_the_same_file(self):
+        # The panel has written only the new names since the move, so the new spelling is the
+        # user's most recent statement; the legacy line reports itself as superseded.
+        config, warnings = validate(
+            {"ai": {"spellcheck_enabled": False}, "editor": {"spellcheck": True}}
+        )
+        self.assertIs(config.editor.spellcheck, True)
+        self.assertTrue(any("superseded" in w and w.startswith("ai.spellcheck_enabled:")
+                            for w in warnings))
+
+    def test_migration_does_not_touch_other_editor_fields(self):
+        config, _ = validate(
+            {"ai": {"spellcheck_enabled": False}, "editor": {"soft_wrap": True}}
+        )
+        self.assertTrue(config.editor.soft_wrap)
+        self.assertIs(config.editor.spellcheck, False)
+
+    def test_unrelated_ai_keys_still_report_as_unknown(self):
+        # A block that survives the move (it holds real non-legacy entries) must not vanish
+        # quietly — the ordinary unknown-setting warning owns it.
+        config, warnings = validate({"ai": {"provider": "ollama"}})
+        self.assertTrue(config.editor.spellcheck, "defaults stand untouched")
+        self.assertTrue(any(w.startswith("ai:") and "unknown setting" in w for w in warnings))
+
+    def test_migration_leaves_the_caller_dict_untouched(self):
+        raw = {"ai": {"spellcheck_enabled": False}}
+        validate(raw)
+        self.assertEqual(raw, {"ai": {"spellcheck_enabled": False}},
+                         "validate reports and migrates; it never mutates the loaded mapping")
+
+    def test_legacy_bool_garbage_degrades_like_the_new_key(self):
+        config, warnings = validate({"ai": {"spellcheck_enabled": "yes"}})
+        self.assertTrue(config.editor.spellcheck, "coercion refused → default stands, as always")
+        self.assertTrue(any("spellcheck" in w for w in warnings))
 
 
 if __name__ == "__main__":

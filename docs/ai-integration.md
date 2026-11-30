@@ -1,11 +1,12 @@
 # AI integration — working note (Phase A: word-level spellcheck)
 
-> Status: **Phase A implemented (2026-11-29).** hunspell 1.7.2 was installed on the box
-> (with `en_AU`/`en_GB`/`en_US` dictionaries in `/usr/share/hunspell`) after the blocked
-> design pass recorded below, the design was approved, and it shipped — with the
-> deviations and measured findings in **§0** below. The original inspection sections
-> (§§1–7) remain as the design record; where they and §0 disagree, §0 is what the code
-> does.
+> Status: **Phase A implemented (2026-11-29); controls re-homed 2026-11-30.** hunspell 1.7.2 was
+> installed on the box (with `en_AU`/`en_GB`/`en_US` dictionaries in `/usr/share/hunspell`) after
+> the blocked design pass recorded below, the design was approved, and it shipped — with the
+> deviations and measured findings in **§0** below. The following day the two settings moved from
+> the AI category to the **Editor** category with a migration path: see **§0b**, which is the
+> current truth for key names and panel placement. The original inspection sections (§§1–7)
+> remain as the design record; where they and §0/§0b disagree, those record what the code does.
 >
 > The architecture docs (`architecture/`) remain the source of truth; this is the
 > working note, not a spec.
@@ -133,6 +134,62 @@ snapshot, a stalled child cannot block typing/repaints (the timeout degrades it)
 fallback with a note, empty and oversized documents spawn nothing, `f8` dialog offers filtered
 suggestions and replaces the word through the real edit path, and the off-switch clears spans on
 the mounted view through the real `save() → config.changed` route, then re-on re-flags.
+
+---
+
+## 0b. Relocation record (2026-11-30): spellcheck moves from the AI category to Editor
+
+**Why.** Word-level spellcheck is dictionary-based — hunspell, not a model, not a provider, no
+network. It sat in the AI tab only because Phase A was that category's first feature. §2 defines
+`editor`/`ide` as *per-application defaults read by their windows*, which is exactly what the
+spelling pair is; the architecture therefore puts it in **Editor**. The move also clears the AI
+tab for the real provider/model/connection settings that come next. No behaviour changed: same
+defaults (on / `auto`), same live `config.changed` apply, same discovered-dictionary options,
+same `f8`, same worker/debounce/render — only the section and the key names moved.
+
+**New keys** (`EditorSettings`, renamed to read in context):
+
+| old (`ai` section) | new (`editor` section) | default |
+|---|---|---|
+| `ai.spellcheck_enabled` | `editor.spellcheck` | `True` |
+| `ai.spellcheck_language` | `editor.spellcheck_dictionary` | `"auto"` |
+
+The section's `spellcheck_enabled`→`spellcheck` rename drops the now-redundant suffix (it is
+obviously the editor's spelling toggle inside the Editor category); the dictionary key keeps its
+full name for clarity alongside `soft_wrap`/`foreground`.
+
+**Section removal + migration.** `AiSettings` is deleted from `settings.py`, `Config`, and
+`SECTIONS` entirely — the AI category carries no settings again, so there is no section. A user
+who already saved during the Phase A window may have `ai.spellcheck_enabled`/`ai.spellcheck_language`
+in `~/.config/nhsd/config.json`. Silently reverting those to default is a bug, so **`validate()`
+migrates them**: `_migrate_legacy_spellcheck(raw, warnings)` runs on the raw mapping *before* the
+deep-merge (so it can tell a user-set value from a default), copies rather than mutates, and
+rewrites each present legacy key into the `editor` block under the new name. Precedence: a
+new-spelling `editor` key in the same file wins (the panel writes only the new names since the
+move, so the new key is the user's latest word); the legacy line then reports itself
+`"superseded … (ignored)"`. Every action is reported through the ordinary boot-warning channel:
+`"ai.spellcheck_enabled: moved to editor.spellcheck (spellcheck settings changed section)"`. An
+`ai` block that still holds other (non-legacy) entries is left in place so the normal
+unknown-key warning still fires on it; one emptied by the move is dropped so a clean migrate is
+warning-silent beyond the two move notes. `overrides_of` then persists only the new keys on the
+next save, so the user file self-heals.
+
+**AI category after the move.** It reverts to a declared reserve: `groups=()`, `renders=()`,
+non-empty `placeholder` — but not the *old* placeholder text. The pane now says where the spelling
+controls went ("Spelling settings moved to the Editor category — dictionary checks are not AI.")
+and lists what still genuinely awaits (providers, models, connection). It is honest about being
+emptied, rather than pretending the Phase A controls are still there.
+
+**Test-count note (the "≈1905" check).** Net new tests: `tests/test_settings.py` replaces the five
+`AiSectionTest` methods with eleven `EditorSpellcheckTest` methods (the six old ones plus five new
+migration tests: values migrate, new-wins precedence, other-editor-fields-untouched, unrelated-ai-
+keys-still-unknown, caller-dict-not-mutated, and legacy-bool-garbage-degrades — several old tests
+split into finer cases). `tests/test_settings_app.py`: the AI-placeholder assertion becomes a
+"no settings but still points at Editor" assertion (one test, same name count) and gains one new
+desktop test (`test_the_editor_category_carries_the_moved_spelling_rows`) proving the pair edits and
+persists from the Editor pane through the one apply path. So the suite grows by seven tests
+over the 1905 baseline (1 912 confirmed) — expected drift from migration coverage, not a
+behaviour change.
 
 ---
 

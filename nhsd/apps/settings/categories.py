@@ -14,12 +14,13 @@ lives here or in `view.py`:
   application that grows a config section cannot silently vanish from the panel, and a field
   cannot appear twice with two answers. A later app's settings join the panel by adding one
   `Category` line here plus its section in `settings.py`: no rewrite (§7's modularity rule).
-* **Nothing fake.** A category with no consumer behind it is not created. `ai` *shipped* as an
-  honest placeholder (declared lines, no rows, no config section) exactly so the AI phase could
-  convert it with one line — which §11 Phase A did: `AiSettings` joined the schema, the Spelling
-  group below points at real controls, and the remaining lines still name what is *not* wired
-  yet (providers, models, connection). The table, the rail, the pane machinery and the coverage
-  test needed no redesign — precisely the "accommodate later without redesigning" requirement.
+* **Nothing fake.** A category with no consumer behind it is not created. `ai` is the rule's
+  full circle, proven in production: it shipped as an honest placeholder (declared lines, no
+  rows, no config section), §11 Phase A converted it with exactly one line plus `AiSettings`,
+  and when spellcheck was re-homed to `editor` — dictionary checks are an editor behaviour,
+  not an AI provider (§2) — the section left and the line emptied again with no other change.
+  The table, the rail, the pane machinery and the coverage test absorbed the whole round trip
+  unmodified: precisely the "accommodate later without redesigning" requirement, exercised.
 
 Labels are translation msgids (`_`), machine ids never are (§11 P21's split, the whole app's
 rule). `glyph` follows the taskbar/start-menu convention: one cell, present in console fonts.
@@ -162,6 +163,13 @@ CATEGORIES: tuple[Category, ...] = (
         groups=(
             Group(_("Window"), ("editor.soft_wrap", "editor.show_line_numbers")),
             Group(_("Colours"), ("editor.foreground", "editor.background")),
+            # §11 Phase A, re-homed: spellcheck is dictionary-based, so it belongs to the editor's
+            # own defaults (§2: per-application settings read by their window), not the AI tab.
+            # The dictionary row's options are discovered from the hunspell files installed on
+            # the box (plus "auto") — the same data-on-disk rule as the theme picker. Unlike the
+            # face rows (read at window construction), the spelling pair applies LIVE: the open
+            # editor subscribes to `config.changed` (`apps/editor/view.py`).
+            Group(_("Spelling"), ("editor.spellcheck", "editor.spellcheck_dictionary")),
         ),
     ),
     Category(
@@ -206,20 +214,19 @@ CATEGORIES: tuple[Category, ...] = (
         label=_("AI"),
         glyph="✦",
         title=_("AI"),
-        blurb=_("Spelling runs the system hunspell, live in the editor; providers arrive with later phases."),
-        groups=(
-            # §11 Phase A: the placeholder's promised conversion — `AiSettings` joined the schema
-            # and this line became a real group. The options on `spellcheck_language` are
-            # discovered from the dictionaries installed on the box (plus "auto"), the same
-            # data-on-disk rule as the theme picker — never a hardcoded list.
-            Group(_("Spelling"), ("ai.spellcheck_enabled", "ai.spellcheck_language")),
-        ),
+        blurb=_("Reserved for AI providers and models; the wiring arrives with that phase."),
         placeholder=(
-            _("Spelling: misspelled words are underlined in the editor; f8 asks suggestions. Disable here."),
+            # §11 Phase A came and went through this pane: spelling was its first control pair,
+            # and the move to the Editor category (where dictionary checking belongs — §2's
+            # per-application rule) emptied it again without touching the table machinery. The
+            # lines below state what is NOT here, and where the spelling controls went: a pane
+            # that once held settings and now does not must say so, not silently re-appear as
+            # the promise it was before (§7: nothing fake, nothing stale).
+            _("Spelling settings moved to the Editor category — dictionary checks are not AI."),
             _("Providers — local (e.g. Ollama) and network (e.g. LM Studio on another machine)."),
             _("Models — several per provider, with capabilities and a choice per task."),
             _("Connection — availability checked and shown before anything is asked."),
-            _("Only spelling is wired today: no model, provider, prompt or connection exists to configure."),
+            _("No model, provider, prompt or connection exists to configure yet; the first of those joins this panel as one category line, not a redesign."),
         ),
     ),
 )

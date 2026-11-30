@@ -184,18 +184,24 @@ COLOR_SYSTEM_CHOICES: tuple[str, ...] = ("auto", "none", "standard", "eight_bit"
 
 @dataclass
 class EditorSettings:
-    """The standalone editor window's own face (Control Panel redesign).
+    """The standalone editor window's own face and behaviour (Control Panel redesign).
 
     These are *not* desktop-theme settings, and that separation is the point: the desktop paints
     from `ThemeSettings` through Textual's registered themes, while everything here is read by
-    `apps/editor/view.py` when it constructs its text area, for that window only. A user can keep
-    the NHS desktop colours and still work in green-on-black text (§11 P6's editor stays the
+    `apps/editor/view.py` — the face fields when it constructs its text area, the spelling pair
+    live through its `config.changed` subscription — for that window only. A user can keep the
+    NHS desktop colours and still work in green-on-black text (§11 P6's editor stays the
     plain-text half of the editor/IDE pair — a colour knob does not change that).
 
     Empty colour strings mean "inherit the desktop theme" — the shipped defaults therefore
     reproduce the pre-Control-Panel editor exactly (`soft_wrap=False, show_line_numbers=False`,
     colours inherited; the same values `EditorView.compose` hardcoded before this section
     existed, and `f2` still toggles wrap per window on top of the configured default).
+
+    The spelling pair joined the section when §11 Phase A's controls moved home from the AI
+    category: dictionary-based spellcheck is an editor behaviour, not an AI provider (§2's rule
+    — the `editor`/`ide` sections are per-application defaults their windows read — decides it),
+    and `validate()` migrates the old `ai.spellcheck_*` keys rather than let them die silently.
     """
 
     soft_wrap: bool = False
@@ -205,6 +211,22 @@ class EditorSettings:
     # — the same split §6 draws for `theme.name` (the schema cannot see the colour table).
     foreground: str = ""
     background: str = ""
+    # §11 Phase A (re-homed): live word spellcheck, run by the *system* hunspell
+    # (`services/spellcheck.py` discovers the dictionaries; the launcher runs one-shot checks).
+    # Both are read live — `spellcheck` off removes the squiggles from open windows through
+    # `config.changed`, no restart. `spellcheck_dictionary` names a dictionary; the panel offers
+    # only the ones installed on this box plus `auto`, and `validate` checks *shape* — whether a
+    # hand-edited name still resolves is the consumer's question (§6's split, same as
+    # `theme.name`), answered by degrading to no squiggles with a status note, never an error.
+    spellcheck: bool = True
+    spellcheck_dictionary: str = "auto"
+
+
+#: The only shape-valid special value of `editor.spellcheck_dictionary` besides a dictionary
+#: token; `services/spellcheck.AUTO_LANGUAGE` is the consumer's spelling of the same word,
+#: pinned equal by `tests/test_settings.py` (the schema must not import services — consumers
+#: align to the schema, not the other way around).
+SPELLCHECK_DICTIONARY_SPECIAL: tuple[str, ...] = ("auto",)
 
 
 @dataclass
@@ -227,34 +249,6 @@ class IdeSettings:
 
 
 @dataclass
-class AiSettings:
-    """§11 Phase A: word-level spellcheck — the first real controls of the AI category.
-
-    The Control Panel's `ai` category was declared as a placeholder (§7: no fake settings);
-    Phase A converts it honestly, one knob-pair at a time: spellchecking runs the *system*
-    hunspell (`services/spellcheck.py` discovers the dictionaries, the launcher runs one-shot
-    checks), and the later AI phases add provider/model fields to this same section — the
-    categories.py note's promised "one line joins the panel, not a redesign".
-
-    `spellcheck_enabled` is read live: an open editor reacts to `config.changed` (squiggles
-    appear/disappear without a restart). `spellcheck_language` names a dictionary; the panel
-    offers only the ones installed on this box plus `auto`, and `validate` checks *shape* —
-    whether a hand-edited name still resolves is the consumer's question (§6's split, same as
-    `theme.name`), answered by degrading to no squiggles with a status note, never an error.
-    """
-
-    spellcheck_enabled: bool = True
-    spellcheck_language: str = "auto"
-
-
-#: The only shape-valid special value of `ai.spellcheck_language` besides a dictionary token;
-#: `services/spellcheck.AUTO_LANGUAGE` is the consumer's spelling of the same word, pinned equal
-#: by `tests/test_settings.py` (the schema must not import services, §6's one-knob rule reversed:
-#: consumers align to the schema, not the other way around).
-AI_LANGUAGE_SPECIAL: tuple[str, ...] = ("auto",)
-
-
-@dataclass
 class Config:
     terminal: TerminalSettings = field(default_factory=TerminalSettings)
     shell: ShellSettings = field(default_factory=ShellSettings)
@@ -266,7 +260,6 @@ class Config:
     theme: ThemeSettings = field(default_factory=ThemeSettings)
     editor: EditorSettings = field(default_factory=EditorSettings)
     ide: IdeSettings = field(default_factory=IdeSettings)
-    ai: AiSettings = field(default_factory=AiSettings)
 
 
 def default_config() -> Config:
@@ -287,7 +280,6 @@ SECTIONS: tuple[type, ...] = (
     ThemeSettings,
     EditorSettings,
     IdeSettings,
-    AiSettings,
 )
 
 
@@ -371,10 +363,61 @@ def validate(raw: dict) -> tuple[Config, list[str]]:
     warnings: list[str] = []
     if not isinstance(raw, dict):
         return default_config(), ["config file must contain a JSON object; using defaults"]
+    raw = _migrate_legacy_spellcheck(raw, warnings)
     merged = _deep_merge(default_map(), raw)
     config = _build(Config, merged, "", warnings)
     _sanitise(config, warnings)
     return config, warnings
+
+
+#: §11 Phase A relocation: spellcheck settings moved from the (removed) `ai` section into
+#: `editor`, renamed to read in their new context. A file written during the AI-tab window
+#: keeps its values — silently reverting a user's setting to the default is a bug, not a
+#: migration. The mapping is this table; the behaviour is `_migrate_legacy_spellcheck`.
+LEGACY_AI_SPELLCHECK_KEYS: dict[str, str] = {
+    "spellcheck_enabled": "spellcheck",
+    "spellcheck_language": "spellcheck_dictionary",
+}
+
+
+def _migrate_legacy_spellcheck(raw: dict, warnings: list[str]) -> dict:
+    """Rewrite old `ai.spellcheck_*` entries as `editor.spellcheck*` before the merge.
+
+    Runs on the raw mapping (the merged one cannot distinguish "user set the default" from
+    "default stands"), copies rather than mutating the caller's dict, and reports every step
+    through the ordinary warnings channel (§6: a degrade or a move says so; `nhsd --version`
+    and the boot path already print them). Precedence: a new-spelling `editor` entry wins over
+    the legacy one — the Control Panel only ever writes the new names since the move, so the
+    newer statement of intent is the new key, and the legacy line is reported as superseded.
+    An `ai` block emptied by the move disappears (its values now live); one still holding
+    other entries stays, where the normal unknown-key warning reports it (§6: no silent drops).
+    """
+    legacy = raw.get("ai")
+    if not isinstance(legacy, dict):
+        return raw
+    moved = {k: v for k, v in legacy.items() if k in LEGACY_AI_SPELLCHECK_KEYS}
+    if not moved:
+        return raw
+    out = dict(raw)
+    editor_block = dict(out["editor"]) if isinstance(out.get("editor"), dict) else {}
+    for old_key, value in moved.items():
+        new_key = LEGACY_AI_SPELLCHECK_KEYS[old_key]
+        if new_key in editor_block:
+            warnings.append(
+                f"ai.{old_key}: superseded by editor.{new_key} in the same file (ignored)"
+            )
+        else:
+            editor_block[new_key] = value
+            warnings.append(
+                f"ai.{old_key}: moved to editor.{new_key} (spellcheck settings changed section)"
+            )
+    out["editor"] = editor_block
+    remaining = {k: v for k, v in legacy.items() if k not in moved and not is_note_key(k)}
+    if remaining:
+        out["ai"] = remaining
+    else:
+        del out["ai"]
+    return out
 
 
 def _sanitise(config: Config, warnings: list[str]) -> None:
@@ -435,16 +478,16 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     # the widget that paints it, the same split §6 draws for theme names (§6: degrade, never brick).
     _colour_setting(config.editor, "foreground", "editor.foreground", warnings)
     _colour_setting(config.editor, "background", "editor.background", warnings)
-    # §11 Phase A: the AI category's first controls. Shape only — a dictionary name that is not
-    # installed is the consumer's degrading question, never a boot failure (§6's `theme.name` split,
-    # restated for hunspell files discovered at run time by `services/spellcheck.py`). A bad value
-    # resets to "auto" (pick a dictionary that exists), so spellcheck degrades to sensible default
-    # behaviour or to no squiggles, never to an error.
-    _ai_language(config, warnings)
+    # §11 Phase A (re-homed with the settings move): the dictionary name is shape-checked only —
+    # a dictionary that is not installed is the consumer's degrading question, never a boot
+    # failure (§6's `theme.name` split, restated for hunspell files discovered at run time by
+    # `services/spellcheck.py`). A bad value resets to "auto" (pick a dictionary that exists),
+    # so spellcheck degrades to sensible default behaviour or to no squiggles, never an error.
+    _spellcheck_dictionary(config, warnings)
 
 
-def _ai_language(config: "Config", warnings: list[str]) -> None:
-    """`ai.spellcheck_language`: the literal "auto" or one dictionary-shaped name; else reset.
+def _spellcheck_dictionary(config: "Config", warnings: list[str]) -> None:
+    """`editor.spellcheck_dictionary`: the literal "auto" or one dictionary-shaped name; else reset.
 
     The shape rule is duplicated in `services/spellcheck.py::is_language_token` (the consumer must
     not import the schema, and the schema must not see the filesystem — §11 P13's import-cost rule
@@ -452,20 +495,22 @@ def _ai_language(config: "Config", warnings: list[str]) -> None:
     against `wm/geometry.py`). `tests/test_settings.py` pins the two spellings agree, so the
     duplication cannot drift.
     """
-    value = config.ai.spellcheck_language
+    value = config.editor.spellcheck_dictionary
     if not isinstance(value, str):
-        warnings.append("ai.spellcheck_language: expected a string; reset to auto")
-        config.ai.spellcheck_language = "auto"
+        warnings.append("editor.spellcheck_dictionary: expected a string; reset to auto")
+        config.editor.spellcheck_dictionary = SPELLCHECK_DICTIONARY_SPECIAL[0]
         return
     text = value.strip()
-    if text in AI_LANGUAGE_SPECIAL:
-        config.ai.spellcheck_language = text
+    if text in SPELLCHECK_DICTIONARY_SPECIAL:
+        config.editor.spellcheck_dictionary = text
         return
     if text and _language_shape_ok(text):
-        config.ai.spellcheck_language = text
+        config.editor.spellcheck_dictionary = text
         return
-    warnings.append("ai.spellcheck_language must be 'auto' or a dictionary name (e.g. en_AU); reset to auto")
-    config.ai.spellcheck_language = "auto"
+    warnings.append(
+        "editor.spellcheck_dictionary must be 'auto' or a dictionary name (e.g. en_AU); reset to auto"
+    )
+    config.editor.spellcheck_dictionary = SPELLCHECK_DICTIONARY_SPECIAL[0]
 
 
 def _language_shape_ok(text: str) -> bool:
