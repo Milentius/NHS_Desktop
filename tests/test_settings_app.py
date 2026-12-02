@@ -23,9 +23,13 @@ The gate list, restated for the panel (and every §11 P6 gate from the old list 
   override); the theme picker selects *discovered* files and repaints without a restart;
 * the editor's and IDE's own appearance sections persist, reach their windows, and never touch
   the desktop theme — the separation the redesign exists to prove;
-* the AI category is present, honest, and carries no settings: §11 Phase A's spelling controls
-  live in the Editor category now (dictionary checks are not AI), and the AI pane is the declared
-  reserve again — pointing at the move rather than going stale (§7: no fake settings);
+* the AI category is present, honest, and carries real settings since §11 Phase B1: the provider
+  rows (`ai.enabled`, `ai.base_url`, `ai.model`) live here with the consumer that earned them
+  (`services/ai.py`, driven by the editor's `f9` panel). One real click on the model row opens a
+  picker over the names **discovered from the endpoint** — verbatim, a bounded wait line while
+  the probe runs, free text with a one-line reason when nothing answers — never a hardcoded
+  list. `ai.api_key`, the schema's reserved nullable field, is deliberately *not* a row (a knob
+  without a consumer is §10's creep); the coverage test pins exactly that one declared exemption;
 * nothing here writes JSON by hand — every write goes through `ConfigService.save()` (§6), into a
   throwaway `$HOME` (§9: tests never touch the user's config).
 """
@@ -37,26 +41,30 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from textual.app import App
 from textual.keys import _character_to_key
-from textual.widgets import ListView, OptionList
+from textual.widgets import ListView, OptionList, Static
 
 from nhsd.app import NhsdApp
 from nhsd.apps import registry
-from nhsd.apps.settings.categories import CATEGORIES
+from nhsd.apps.settings.categories import CATEGORIES, RESERVED_PANEL_FIELDS
 from nhsd.apps.settings.view import (
     LIVE,
     NEW_LAUNCH,
     NEW_WINDOW,
     RESTART,
+    ModelPickerScreen,
     SettingsView,
     build_rows,
 )
 from nhsd.services.config import ConfigService
+from nhsd.services import ai as ai_service_module
+from nhsd.services.ai import AiError, AiErrorKind, AiState, AiStatus
 from nhsd.settings import (
     COLOR_SYSTEM_CHOICES,
     Config,
@@ -102,11 +110,11 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         )
 
     def test_categories_partition_the_schema_exactly_once(self):
-        """The coverage invariant: one category per setting, no orphans, no doubles.
-
-        This is the seam §7 asks for — a later app adds a config *section* and one `Category`
-        line, and this test is what makes "the new settings appear in the panel" a fact rather
-        than a hope: an unassigned field fails here, not in a user's hands.
+        """The coverage invariant: one category per setting, no orphans, no doubles — plus the
+        panel's ONE declared exemption: a reserved schema field that is named in
+        `RESERVED_PANEL_FIELDS` with a reason is persisted but not shown (§11 B1 `ai.api_key`:
+        §10 refuses a row for a knob nobody reads yet). The three sets are checked against each
+        other so neither a silently-vanishing setting nor a growing exemption list is possible.
         """
         cfg = default_config()
         fields = {
@@ -116,27 +124,45 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         }
         listed = [ref for c in CATEGORIES for g in c.groups for ref in g.refs]
         self.assertEqual(len(listed), len(set(listed)), "a setting shown twice shows two answers")
-        self.assertEqual(set(listed), fields, "the categories and the schema must say the same set")
+        reserved = set(RESERVED_PANEL_FIELDS)
+        self.assertFalse(set(listed) & reserved, "a field is both shown and reserved — pick one")
+        self.assertEqual(set(listed) | reserved, fields,
+                         "the categories, the reservations, and the schema must say the same set")
         # Specially-rendered keys (the theme picker) must be *inside* their category's refs —
         # a render hook is a presentation of a real row, never a second setting.
         rendered = {key for c in CATEGORIES for key in c.renders}
         self.assertTrue(rendered <= set(listed), f"renders name non-rows: {rendered - set(listed)}")
 
-    def test_the_ai_category_holds_no_settings_after_the_spelling_move(self):
-        """§7 as it now reads: the AI pane is a declared reserve again — Phase A's spelling pair
-        moved to `editor` (dictionary checks are not AI), taking its config section with it. The
-        pane says what is not wired and where spelling lives instead; controls that persist
-        nothing remain banned, and the schema carries no empty section for the promise."""
+    def test_the_ai_category_carries_the_provider_rows_and_nothing_fake(self):
+        """§11 Phase B1 supersedes the reserve: the AI pane is the provider rows now, in table
+        order, with the reserved key held out and the placeholder lines stating what B1 does NOT
+        wire (streaming, history, remote providers, the IDE panel). The old assertion — “holds no
+        settings after the spelling move” — was written for a category nobody consumed yet; this
+        is what it becomes, and every half of it reads real code: `services/ai.py` and the
+        editor's f9 panel are the consumers, `RESERVED_PANEL_FIELDS` owns the key."""
         ai = next(c for c in CATEGORIES if c.id == "ai")
-        self.assertEqual(ai.groups, (), "the AI tab carries no settings after the move")
-        self.assertEqual(ai.renders, ())
-        self.assertTrue(ai.placeholder, "the pane must still say what will land there")
-        self.assertTrue(
-            any("Editor" in line for line in ai.placeholder),
-            "and it must point at where the spelling controls went, not go stale",
+        self.assertEqual(
+            tuple(ref for g in ai.groups for ref in g.refs),
+            ("ai.enabled", "ai.base_url", "ai.model"),
+            "the AI tab carries exactly the rows its consumer honours",
         )
-        self.assertFalse(hasattr(default_config(), "ai"), "no section without its controls")
-        # The moved controls exist exactly where the pane's line says they do.
+        self.assertEqual(ai.renders, ())
+        self.assertTrue(ai.placeholder, "the pane still states what B1 defers, honestly")
+        text = " ".join(ai.placeholder).lower()
+        self.assertTrue("streaming" in text and "history" in text and "ide" in text,
+                        f"the deferred list drifted: {ai.placeholder}")
+        cfg = default_config()
+        self.assertTrue(hasattr(cfg, "ai"), "B1 revived the section with its consumer")
+        self.assertFalse(cfg.ai.enabled, "…and it ships off: no network on a fresh box")
+        # The reserved key is real in the schema and deliberately invisible in the panel.
+        self.assertIn("api_key", {f.name for f in dataclasses.fields(cfg.ai)})
+        self.assertEqual(
+            set(RESERVED_PANEL_FIELDS), {"ai.api_key"},
+            "the exemption list is exactly the one B1 reserved field, no more (§10)",
+        )
+        for ref in ("ai.enabled", "ai.base_url", "ai.model"):
+            self.assertNotIn(ref, RESERVED_PANEL_FIELDS)
+        # The Editor category still carries the spelling pair — B1 moved nothing of Phase A.
         editor = next(c for c in CATEGORIES if c.id == "editor")
         self.assertEqual(
             tuple(ref for g in editor.groups for ref in g.refs),
@@ -174,6 +200,11 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         # are NEW_WINDOW, because their consumer subscribes (`EditorView._on_config_changed`).
         self.assertEqual(entries["editor.spellcheck"], LIVE)
         self.assertEqual(entries["editor.spellcheck_dictionary"], LIVE)
+        # ...§11 Phase B1: the AI trio, LIVE because `services/ai.py` reads the live section
+        # object per request and the open editor panel re-probes through `config.changed`.
+        self.assertEqual(entries["ai.enabled"], LIVE)
+        self.assertEqual(entries["ai.base_url"], LIVE)
+        self.assertEqual(entries["ai.model"], LIVE)
         # ...and restart where re-wiring would mean a second mechanism (§6: say so).
         self.assertEqual(entries["shell.show_clock"], RESTART)
         self.assertEqual(entries["system.history_samples"], RESTART)
@@ -198,6 +229,25 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         self.assertIsNone(by_key["editor.spellcheck_dictionary"].options)
         # The enable toggle is a bool row — it flips in place, no options needed.
         self.assertIs(by_key["editor.spellcheck"].kind, bool)
+
+    def test_the_ai_model_row_offers_discovered_models_or_falls_back_to_text(self):
+        """§11 Phase B1: the third discovery-driven row, the network source this time. With
+        endpoint names handed in (the mount-time probe), `ai.model` carries exactly them — the
+        picker's offer list and the validate clamp; with none (off, unreachable, or not yet
+        probed) the row's click-time probe answers nothing and the picker falls back to the
+        free-text prompt the schema clamps to shape. Same projection rule as themes and
+        dictionaries."""
+        probed = build_rows(default_config(), ai_models=("qwen3.5:4b", "llama3.2"))
+        by_key = {f"{e.row.section}.{e.row.key}": e.row for e in probed if e.row}
+        self.assertEqual(by_key["ai.model"].options, ("qwen3.5:4b", "llama3.2"))
+        bare = build_rows(default_config())
+        by_key = {f"{e.row.section}.{e.row.key}": e.row for e in bare if e.row}
+        self.assertIsNone(by_key["ai.model"].options)
+        self.assertIs(by_key["ai.enabled"].kind, bool)
+        self.assertIs(by_key["ai.base_url"].kind, str)
+        # The reserved key projects like any field (the flat list is the schema); the *pane*
+        # slices it out — categories.py's groups and the coverage test own that half.
+        self.assertIn("ai.api_key", {f"{e.row.section}.{e.row.key}" for e in bare if e.row})
 
     def test_an_unlisted_field_defaults_to_the_conservative_answer(self):
         from nhsd.apps.settings import view as settings_view
@@ -302,10 +352,13 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.current_category.id, "desktop")
         rows = [e.row for e in view.pane_entries() if e.row]
         self.assertTrue(rows)
-        # shell + terminal, plus P11's mirrored `launcher.terminal_mode` row the old list showed.
-        self.assertEqual({r.section for r in rows}, {"shell", "terminal", "launcher"})
+        # shell + terminal, plus P11's mirrored `launcher.terminal_mode` row the old list showed,
+        # plus the 2026-12-01 `workspace` section (switcher visibility and colours) that joined the
+        # Desktop category's Workspaces slice.
+        self.assertEqual({r.section for r in rows}, {"shell", "terminal", "launcher", "workspace"})
         keys = [r.key for r in rows]
         self.assertIn("workspaces", keys)
+        self.assertIn("show_switcher", keys)
         self.assertIn("mode", keys)
         self.assertIn("terminal_mode", keys)
         # and General's rows really left the pane:
@@ -360,6 +413,22 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self._wait_changes(view, 1))
         self.assertTrue(await self._wait_persist(view, True))
         self.assertFalse(self.workspace.config.shell.show_metrics)
+
+    async def test_the_switcher_visibility_row_reaches_the_taskbar_live(self) -> None:
+        """2026-12-01: `workspace.show_switcher` is tagged LIVE — the strip answers the panel on
+        the spot (display gate, no compose rewrite, no restart). The whole feature's point is
+        that the widget and the settings are one live surface, so this is the one cross-check
+        that reaches out of the panel into the shell."""
+        from nhsd.shell.taskbar import WorkspaceSwitcher
+
+        view = await self._open_settings()
+        switcher = self.app.query_one(WorkspaceSwitcher)
+        self.assertTrue(switcher.display, "on by default — the widget is the discovery mechanism")
+        await self._enter_row(view, "workspace", "show_switcher")
+        self.assertTrue(await self._wait_changes(view, 1))
+        self.assertTrue(await self._wait_persist(view, True))
+        await self.pilot.pause()
+        self.assertFalse(switcher.display, "the config.changed hand hides it without a restart")
 
     async def test_an_absolute_path_replaces_the_boundary_and_a_relative_one_is_refused(self) -> None:
         view = await self._open_settings()
@@ -601,24 +670,416 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(area.show_line_numbers)
         self.assertIsNotNone(view)  # (the panel stays open behind it — one app, no replacement)
 
-    # -- the AI category and the moved spelling controls (§11 Phase A, re-homed) -------------
+    # -- the AI category and the moved spelling controls (§11 Phase A→B1) ---------------------
 
-    async def test_the_ai_category_holds_no_settings_but_still_says_something(self) -> None:
-        """After the move the AI pane is a declared reserve again — and the guarantees that
-        covered it as a placeholder still cover it now: it renders, it explains, and merely
-        opening it persists not a byte (§7: honest reserve, nothing fake)."""
+    async def test_the_ai_category_carries_the_real_rows_and_persists_them(self) -> None:
+        """B1's pane is the provider table: opening it persists nothing, `enter` on the toggle
+        flips `ai.enabled` through the one apply path (validate → _apply → save → changed), and
+        a malformed URL is refused by the schema while the valid one lands in the file."""
         view = await self._open_settings()
         await view.select_category("ai")
         entries = view.pane_entries()
-        self.assertTrue(entries, "the AI pane says something, not a void")
         kinds = {e.kind for e in entries}
-        self.assertEqual(kinds, {"info"}, "no rows, no controls: the settings moved to Editor")
-        self.assertIsNone(view.selected_row(), "there is nothing to select, so none is")
-        self.assertFalse(self._config_file().exists())
+        self.assertIn("row", kinds, "the AI pane shows real rows now (§11 B1)")
+        self.assertFalse(self._config_file().exists(), "opening persists nothing")
         self.assertEqual(view.changes, [])
-        # The pane points at the moved controls instead of pretending nothing exists there.
-        text = "\n".join(e.label for e in entries)
-        self.assertIn("Editor", text, "the reserve says where spelling went")
+        keys = [e.row.key for e in entries if e.row]
+        self.assertEqual(keys, ["enabled", "base_url", "model"], "group order, schema rows, nothing else")
+        # The bool row flips in place through the same keyboard route as every other toggle —
+        # and its default is OFF, so the first enter turns the assistant ON (§11 B1 default).
+        await self._enter_row(view, "ai", "enabled")
+        self.assertTrue(await self._wait_changes(view, 1))
+        self.assertEqual(view.changes[-1], ("ai.enabled", False, True))
+        self.assertTrue(await self._wait_persist(view, True))
+        saved = json.loads(self._config_file().read_text(encoding="utf-8"))
+        self.assertEqual(saved, {"ai": {"enabled": True}})
+        # base_url: the schema's own answer on a malformed value, and a persisted valid one.
+        view.edit(self._row(view, "ai", "base_url"))
+        await self.pilot.pause()
+        await self._type("http://user:pw@127.0.0.1:11434")  # credentials: refused (§9)
+        await self.pilot.press("enter")
+        self.assertTrue(await self._wait_rejected(view, 1))
+        self.assertEqual(self.workspace.config.ai.base_url, "http://127.0.0.1:11434")
+        view.edit(self._row(view, "ai", "base_url"))
+        await self.pilot.pause()
+        await self._type("http://ollama.lan:11434")
+        await self.pilot.press("enter")
+        self.assertTrue(await self._wait_changes(view, 2))
+        self.assertEqual(self.workspace.config.ai.base_url, "http://ollama.lan:11434")
+        # The reserved field: persisted in the schema, absent from every pane row (§10).
+        self.assertNotIn("api_key", keys)
+
+    async def test_a_single_click_on_the_bool_row_toggles_once(self) -> None:
+        """§11 B1 bugfix (box report #1/#2): ONE physical mouse click on the `ai.enabled` bool row
+        must toggle it exactly once, flip the rendered Value cell, persist `enabled:true` to disk,
+        and change what a freshly-opened editor window reads. Before the fix the left-button click
+        bubbled on and was delivered a second time to the inherited `ListItem._on_click`, so
+        `edit()` ran twice and toggled back to False — the value never moved, and `overrides_of`
+        (correctly) dropped the key since False == the default, so the file never gained `enabled`.
+        Remove the `event.stop()` in `SettingRow._on_click` and this test fails: `changes` has two
+        entries, the Value cell still reads off, and the file is empty."""
+        # An unreachable endpoint so the editor's f9 line is `unreachable` (never `disabled`)
+        # once enabled is True — the discriminating read, independent of any local Ollama.
+        self.workspace.config.ai.base_url = "http://127.0.0.1:9"
+        view = await self._open_settings()
+        await view.select_category("ai")
+        await self.pilot.pause()
+        listing = view.query_one("#settings-list", ListView)
+        index = next(
+            i for i, e in enumerate(view.pane_entries())
+            if e.row is not None and e.row.key == "enabled"
+        )
+        listing.index = index
+        await self.pilot.pause()
+        row_text_before = view._row_text(view.pane_entries()[index].row).plain
+        self.assertIn("off", row_text_before, "starts off (the shipped default)")
+
+        # THE physical gesture: one left click on the row (button 1).
+        await self.pilot.click(listing.children[index], offset=(2, 0))
+        await self.pilot.pause()
+        await self.pilot.pause()
+
+        # 1. exactly ONE apply, not a reverted pair.
+        self.assertTrue(await self._wait_changes(view, 1))
+        self.assertEqual(len(view.changes), 1, f"one click must be one edit, got {view.changes}")
+        self.assertEqual(view.changes[0], ("ai.enabled", False, True))
+        # 2. the live config flipped.
+        self.assertIs(self.workspace.config.ai.enabled, True)
+        # 3. the rendered Value cell now reads on.
+        row_text_after = view._row_text(view.pane_entries()[index].row).plain
+        self.assertIn("on", row_text_after)
+        self.assertNotIn("off", row_text_after)
+        # 4. persisted to disk as a real boolean true (plus the base_url I set on the live
+        #    config above — the override diff keeps every non-default key, §6).
+        self.assertTrue(await self._wait_persist(view, True))
+        saved = json.loads(self._config_file().read_text(encoding="utf-8"))
+        self.assertIs(saved["ai"]["enabled"], True, f"enabled must persist as boolean true: {saved}")
+        self.assertEqual(set(saved), {"ai"})  # nothing unrelated written
+        # 5. a FRESHLY opened editor window reads the flipped value: its f9 panel shows
+        #    `unreachable` (endpoint set to a dead port), never `disabled` — proof the
+        #    enabled=False that would say "AI is off" is gone from what the new window sees.
+        await self.workspace.context.open_app("editor")
+        await self.pilot.pause()
+        editor = self.workspace.window_manager.record_for_app("editor").content
+        await self.pilot.press("f9")
+        self.assertTrue(
+            await wait_until(lambda: editor._ai_panel is not None, self.pilot, timeout=5),
+            "the editor f9 panel never mounted",
+        )
+        panel = editor._ai_panel
+        self.assertTrue(
+            await wait_until(lambda: panel.note_kind in ("unreachable", "ready"), self.pilot,
+                             timeout=8),
+            f"the new editor window still reads the assistant as off: {panel.note_kind}",
+        )
+        self.assertNotEqual(panel.note_kind, "disabled")
+        # And the disk truth is what a restart's loader would apply (§3's persistence rule).
+        reloaded = ConfigService()
+        reloaded.load()
+        self.assertIs(reloaded.config.ai.enabled, True)
+
+    async def test_the_model_row_opens_the_picker_and_applies_the_picked_name(self) -> None:
+        """Model options are discovered, never hardcoded: with the assistant on, the panel's
+        mount-time probe (off the loop, through `services/ai.py`'s own door — only `status()` is
+        patched, and `models()` reads that same answer) hands `build_rows` the endpoint's names,
+        and `enter` on the model row opens a picker over them instead of prompting or cycling.
+        Picking applies the chosen name through the one path and persists it. No answer: the
+        picker falls back to the free-text prompt the schema clamps to shape — the same degrade
+        dictionaries and themes follow (§6), tested in the fallback case below."""
+        config = self.workspace.config
+        config.ai.enabled = True
+        config.ai.model = ""
+        names = ("probe-model:1", "other:2")
+        reachable = AiStatus(AiState.REACHABLE, models=names, configured="")
+        with mock.patch.object(ai_service_module.AiService, "status", lambda self: reachable):
+            view = await self._open_settings()  # on_mount probes through the patched service
+            self.assertTrue(
+                await wait_until(lambda: view._ai_models == names, self.pilot, timeout=10),
+                "the mount-time endpoint probe never landed",
+            )
+            row = view._rows_by_key()["ai.model"]
+            self.assertEqual(row.options, names, "the threading mechanism (build_rows) is intact")
+            await view.select_category("ai")
+            await self._enter_row(view, "ai", "model")  # enter opens the picker, not a prompt
+            self.assertTrue(
+                await wait_until(
+                    lambda: isinstance(self.app.screen, ModelPickerScreen), self.pilot, timeout=10
+                ),
+                "the model row did not open the picker",
+            )
+            screen = self.app.screen
+            self.assertEqual(screen.names, names, "the endpoint's names, verbatim")
+            await self.pilot.press("down")  # the OptionList's own cursor…
+            await self.pilot.press("enter")  # …and one selection through the framework's door
+            await self.pilot.pause()
+            self.assertTrue(await self._wait_changes(view, 1))
+            self.assertEqual(view.changes[-1], ("ai.model", "", "probe-model:1"))
+            self.assertTrue(await self._wait_persist(view, True))
+            saved = json.loads(self._config_file().read_text(encoding="utf-8"))
+            self.assertEqual(saved["ai"]["model"], "probe-model:1")
+            self.assertNotIsInstance(self.app.screen, ModelPickerScreen, "the picker closed")
+        record = self.workspace.window_manager.record_for_app("settings")
+        self.assertTrue(self.workspace.close_window(record))
+        await self.pilot.pause()
+
+    async def test_one_real_click_on_the_model_row_opens_the_picker_once(self) -> None:
+        """A single PHYSICAL left click selects the row AND opens exactly one picker — and the
+        names are the endpoint's verbatim, slashes and colons included, so a LAN Ollama and a LAN
+        LM Studio differ only in what their servers answer (nothing here rewrites a name). This
+        is also the click-double-fire guard for the picker itself
+        (`test_a_single_click_on_the_bool_row_toggles_once`'s rule, applied to this feature): if
+        the `event.stop()` in `SettingRow._on_click` were removed, the same click would deliver a
+        second `Selected` and stack a second picker — the count assertion below fails verbatim."""
+        config = self.workspace.config
+        config.ai.enabled = True
+        config.ai.model = ""
+        config.ai.base_url = "http://lan.test:11434"
+        names = ("qwen3.5:0.8b", "qwen/qwen3.5:0.8b")  # two providers, both spellings real
+        reachable = AiStatus(AiState.REACHABLE, models=names, configured="")
+        with mock.patch.object(ai_service_module.AiService, "status", lambda self: reachable):
+            view = await self._open_settings()
+            self.assertTrue(
+                await wait_until(lambda: view._ai_models == names, self.pilot, timeout=10)
+            )
+            await view.select_category("ai")
+            listing = view.query_one("#settings-list", ListView)
+            index = next(
+                i for i, e in enumerate(view.pane_entries())
+                if e.row is not None and e.row.key == "model"
+            )
+            # Scroll the row into the viewport the way the proven bool-click test does (the
+            # default 48x12 window folds the model line below it otherwise); the cursor move
+            # does not edit — only the click below may produce an edit.
+            listing.index = index
+            await self.pilot.pause()
+
+            await self.pilot.click(listing.children[index], offset=(2, 0))
+            await self.pilot.pause()
+            await self.pilot.pause()
+
+            pickers = [
+                screen for screen in self.app.screen_stack
+                if isinstance(screen, ModelPickerScreen)
+            ]
+            self.assertEqual(
+                len(pickers), 1,
+                f"one physical click must open exactly one picker, got {len(pickers)}",
+            )
+            self.assertEqual(listing.index, index, "the same click selected the row it opened")
+            screen = self.app.screen
+            self.assertIs(screen, pickers[0])
+            self.assertEqual(screen.names, names, "discovered names, verbatim, in order")
+            options = screen.query_one("#model-options", OptionList)
+            from rich.markup import escape as markup_escape
+
+            self.assertEqual(
+                [options.options[i].prompt for i in range(len(names))],
+                [markup_escape(name) for name in names],
+                "the rendered lines ARE the endpoint's names (escape is markup-safety, not a rewrite)",
+            )
+
+            # Real click on the second option — the LM Studio spelling — one apply, persisted.
+            await self.pilot.click(options, offset=(2, 1))
+            await self.pilot.pause()
+            await self.pilot.pause()
+            self.assertTrue(await self._wait_changes(view, 1))
+            self.assertEqual(len(view.changes), 1, f"one click path is one edit, got {view.changes}")
+            self.assertEqual(view.changes[-1], ("ai.model", "", "qwen/qwen3.5:0.8b"))
+            self.assertTrue(await self._wait_persist(view, True))
+            saved = json.loads(self._config_file().read_text(encoding="utf-8"))
+            self.assertEqual(saved["ai"]["model"], "qwen/qwen3.5:0.8b")
+            self.assertNotIsInstance(self.app.screen, ModelPickerScreen)
+        record = self.workspace.window_manager.record_for_app("settings")
+        self.assertTrue(self.workspace.close_window(record))
+        await self.pilot.pause()
+
+    async def test_the_model_picker_shows_a_busy_state_while_a_slow_endpoint_answers(self) -> None:
+        """The click-time probe is allowed to take a moment (bounded by the service's own
+        `STATUS_TIMEOUT_SECONDS`), and it READS as intended: the picker opens with a visible
+        wait line, the list is not empty-lying, and the names land verbatim when the answer
+        does. The gate is a real `threading.Event` on the worker thread — the event loop stays
+        live throughout (the pilot keeps responding), which is the §8 off-the-loop proof."""
+        config = self.workspace.config
+        config.ai.enabled = True
+        config.ai.model = ""
+        gate = threading.Event()
+        names = ("qwen3.5:0.8b",)
+        self.addCleanup(gate.set)  # never strand the worker thread on a failure path
+
+        def slow_status(self):
+            gate.wait(10)
+            return AiStatus(AiState.REACHABLE, models=names, configured="")
+
+        with mock.patch.object(ai_service_module.AiService, "models", lambda self: ()):
+            with mock.patch.object(ai_service_module.AiService, "status", slow_status):
+                view = await self._open_settings()
+                self.assertTrue(
+                    await wait_until(lambda: view._ai_models == (), self.pilot, timeout=10)
+                )
+                await view.select_category("ai")
+                await self._enter_row(view, "ai", "model")
+                self.assertTrue(
+                    await wait_until(
+                        lambda: isinstance(self.app.screen, ModelPickerScreen), self.pilot, timeout=10
+                    ),
+                    "the picker did not open while the endpoint is still thinking",
+                )
+                screen = self.app.screen
+                self.assertTrue(screen.busy, "the picker must read as waiting, not hung")
+                lines = [s.render().plain for s in screen.query(Static)]
+                self.assertTrue(
+                    any("contacting" in line or "waiting" in line for line in lines),
+                    f"no busy/wait line on screen: {lines}",
+                )
+                gate.set()
+                self.assertTrue(
+                    await wait_until(lambda: not screen.busy and screen.names == names,
+                                     self.pilot, timeout=10),
+                    "the slow answer never reached the picker",
+                )
+                await self.pilot.press("down")
+                await self.pilot.press("enter")
+                self.assertTrue(await self._wait_changes(view, 1))
+                self.assertEqual(view.changes[-1], ("ai.model", "", "qwen3.5:0.8b"))
+        record = self.workspace.window_manager.record_for_app("settings")
+        self.assertTrue(self.workspace.close_window(record))
+        await self.pilot.pause()
+
+    async def test_the_model_row_falls_back_to_free_text_with_the_reason(self) -> None:
+        """Endpoint down — or up with nothing pulled — the picker dismisses into the EXISTING
+        free-text door so offline config editing still works, and the fallback says its reason
+        in one line above the ordinary question. A typed name applies through the same
+        validate → _apply → save path the prompt always used."""
+        config = self.workspace.config
+        config.ai.enabled = True
+        config.ai.model = ""
+        config.ai.base_url = "http://127.0.0.1:9"  # discard port: refuses instantly
+        unreachable = AiStatus(
+            AiState.UNREACHABLE,
+            error=AiError(AiErrorKind.UNREACHABLE, "connection refused"),
+            configured="",
+        )
+        with mock.patch.object(ai_service_module.AiService, "status", lambda self: unreachable):
+            view = await self._open_settings()
+            self.assertTrue(
+                await wait_until(lambda: view._ai_models == (), self.pilot, timeout=10)
+            )
+            self.assertIsNone(
+                view._rows_by_key()["ai.model"].options, "no answer: the picker's only offer is the fallback"
+            )
+            await view.select_category("ai")
+            await self._enter_row(view, "ai", "model")
+            self.assertTrue(
+                await wait_until(lambda: isinstance(self.app.screen, PromptScreen), self.pilot, timeout=10),
+                "the fallback never reached the free-text prompt",
+            )
+            self.assertNotIsInstance(
+                self.app.screen, ModelPickerScreen, "the picker handed off; it is not still open"
+            )
+            question = "\n".join(s.render().plain for s in self.app.screen.query(Static))
+            self.assertIn("cannot reach", question, f"the reason line is missing: {question!r}")
+            self.assertIn("127.0.0.1:9", question, "the reason names the endpoint (credential-free)")
+            await self._type("hand:1")
+            await self.pilot.press("enter")
+            self.assertTrue(await self._wait_changes(view, 1))
+            self.assertEqual(view.changes[-1], ("ai.model", "", "hand:1"))
+            self.assertTrue(await self._wait_persist(view, True))
+            saved = json.loads(self._config_file().read_text(encoding="utf-8"))
+            self.assertEqual(saved["ai"]["model"], "hand:1")
+            record = self.workspace.window_manager.record_for_app("settings")
+            self.assertTrue(self.workspace.close_window(record))
+            await self.pilot.pause()
+        # The other silent shape: reachable, zero models pulled — same door, its own one line.
+        empty = AiStatus(AiState.REACHABLE, models=(), configured="")
+        with mock.patch.object(ai_service_module.AiService, "status", lambda self: empty):
+            view = await self._open_settings()
+            self.assertTrue(
+                await wait_until(lambda: view._ai_models == (), self.pilot, timeout=10)
+            )
+            await view.select_category("ai")
+            await self._enter_row(view, "ai", "model")
+            self.assertTrue(
+                await wait_until(lambda: isinstance(self.app.screen, PromptScreen), self.pilot, timeout=10)
+            )
+            question = "\n".join(s.render().plain for s in self.app.screen.query(Static))
+            self.assertIn("no models", question, f"the empty-endpoint reason is missing: {question!r}")
+            self.app.pop_screen()
+            await self.pilot.pause()
+            record = self.workspace.window_manager.record_for_app("settings")
+            self.assertTrue(self.workspace.close_window(record))
+            await self.pilot.pause()
+
+    async def test_the_model_picker_esc_cancels_without_touching_anything(self) -> None:
+        """esc is the house cancel: the picker closes, no apply, no write, no notification."""
+        config = self.workspace.config
+        config.ai.enabled = True
+        config.ai.model = ""
+        names = ("probe-model:1", "other:2")
+        reachable = AiStatus(AiState.REACHABLE, models=names, configured="")
+        with mock.patch.object(ai_service_module.AiService, "status", lambda self: reachable):
+            view = await self._open_settings()
+            self.assertTrue(
+                await wait_until(lambda: view._ai_models == names, self.pilot, timeout=10)
+            )
+            await view.select_category("ai")
+            await self._enter_row(view, "ai", "model")
+            self.assertTrue(
+                await wait_until(
+                    lambda: isinstance(self.app.screen, ModelPickerScreen), self.pilot, timeout=10
+                )
+            )
+            await self.pilot.press("escape")
+            await self.pilot.pause()
+            self.assertNotIsInstance(self.app.screen, ModelPickerScreen)
+            self.assertEqual(view.changes, [])
+            self.assertEqual(config.ai.model, "", "cancel changed no live value")
+            self.assertFalse(self._config_file().exists(), "cancel persisted nothing")
+
+    async def test_the_ai_pane_flags_a_model_the_endpoint_does_not_have(self) -> None:
+        """§11 B1 bugfix (box report #3): free-text entry of a name nothing answers to must not
+        be silent. When the probe returns a real list that excludes the configured model, the
+        AI pane's existing status line names it (one line, no new row, no modal). When the
+        endpoint is silent (unreachable / nothing pulled) there is no list to check against, so
+        a hand-typed name stays unflagged — offline config editing is not gated on discovery."""
+        config = self.workspace.config
+        config.ai.enabled = True
+        config.ai.base_url = "http://127.0.0.1:11434"
+        config.ai.model = "qwen3.5:0:8b"  # the malformed name from the report
+
+        # Reachable endpoint whose list excludes it -> problem line.
+        with mock.patch.object(
+            ai_service_module.AiService, "models", lambda self: ("qwen3.5:4b", "qwen3.5:0.8b")
+        ):
+            view = await self._open_settings()
+            await view.select_category("ai")
+            self.assertTrue(
+                await wait_until(lambda: view._ai_models, self.pilot, timeout=10),
+                "the probe never landed",
+            )
+            # the configured name IS absent from the discovered list here
+            self.assertNotIn(config.ai.model, view._ai_models)
+            rendered = view.query_one("#settings-status").render().plain
+            self.assertIn("qwen3.5:0:8b", rendered, "the bad name must be named")
+            self.assertIn("not on the endpoint", rendered, "and the problem stated plainly")
+
+        # A valid configured name -> no problem line.
+        config.ai.model = "qwen3.5:0.8b"
+        view._refresh_status()
+        rendered = view.query_one("#settings-status").render().plain
+        self.assertNotIn("not on the endpoint", rendered, "a real name is not flagged")
+
+        # Endpoint silent (empty list) -> the bad name is NOT flagged (offline typing allowed).
+        record = self.workspace.window_manager.record_for_app("settings")
+        self.assertTrue(self.workspace.close_window(record))
+        await self.pilot.pause()
+        config.ai.model = "qwen3.5:0:8b"
+        with mock.patch.object(ai_service_module.AiService, "models", lambda self: ()):
+            view = await self._open_settings()
+            await view.select_category("ai")
+            self.assertTrue(await wait_until(lambda: view._ai_models == (), self.pilot, timeout=10))
+            rendered = view.query_one("#settings-status").render().plain
+            self.assertNotIn("not on the endpoint", rendered,
+                             "no discovered list means no basis to flag — offline stays usable")
 
     async def test_the_editor_category_carries_the_moved_spelling_rows(self) -> None:
         """The pair landed in the Editor pane as real, editable rows — the bool first (the same
@@ -633,11 +1094,11 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self._wait_changes(view, 1))
         latest = view.changes[-1]
         self.assertEqual(latest[0], "editor.spellcheck")
-        self.assertEqual(latest[1], True, "default was on; one enter flips it off")
-        self.assertEqual(latest[2], False)
+        self.assertEqual(latest[1], False, "§11 B1 flipped the default off; one enter turns it on")
+        self.assertEqual(latest[2], True)
         self.assertTrue(await self._wait_persist(view, True))
         saved = json.loads(self._config_file().read_text(encoding="utf-8"))
-        self.assertEqual(saved["editor"]["spellcheck"], False)
+        self.assertEqual(saved["editor"]["spellcheck"], True)
         # And the dictionary row cycles over "auto" plus the box's real dictionaries (§6). The
         # row must come from `_rows_by_key` — the projection the pane itself built, which is the
         # one that received the discovered `spell_languages`; the flat `_row` helper (no options
@@ -1148,10 +1609,23 @@ class SectionHeadingUnitTest(unittest.TestCase):
         self.assertEqual(kinds[0], "grid-head")
         self.assertEqual(kinds[1], "header")
 
-    def test_the_ai_placeholder_has_no_headings(self) -> None:
-        """The category with no groups renders no rule/heading — the placeholder stays prose."""
+    def test_the_ai_pane_heads_its_two_groups(self) -> None:
+        """§11 B1 superseded this: the AI pane has groups now, and the *machinery* claim the old
+        test guarded — headings appear exactly when a category has more than one group, and a
+        placeholder-only pane carries none — is what this asserts on the real table. The General
+        category (two groups) shows the same heading shape; the appearance blurb line (rendered
+        `info`) proves the no-headings path still exists for panes that earn it."""
         view = self.view("ai")
-        self.assertEqual([e.kind for e in view.pane_entries() if e.kind == "header"], [])
+        kinds = [e.kind for e in view.pane_entries()]
+        self.assertEqual(kinds.count("header"), 2, "Assistant and Endpoint head the pane")
+        self.assertEqual(kinds[0], "grid-head", "rows make it a table — the header row belongs")
+        general = self.view("general")
+        general_category = next(c for c in CATEGORIES if c.id == "general")
+        self.assertEqual(
+            [e.label for e in general.pane_entries() if e.kind == "header"],
+            [g.label for g in general_category.groups],
+            "headings come from the table, in table order (no second map)",
+        )
 
 
 class ThemeOriginUnitTest(unittest.TestCase):
@@ -1236,14 +1710,18 @@ class PaneResilienceTest(unittest.IsolatedAsyncioTestCase):
             for category_id in ("general", "appearance", "editor", "ai"):
                 await view.select_category(category_id)
                 kinds = {e.kind for e in view.pane_entries()}
-                # Current reality after the spelling move: the three row-carrying categories must
-                # show a real control even at the 46×13 floor, and the reserved AI pane must
-                # still render its declared lines without raising — the empty pane is a state to
-                # prove safe at every width, not one to skip (its rows left; its checks stay).
+                # Post-B1 reality: every one of these categories carries real rows — including
+                # `ai`, whose provider rows joined the table — and every one of them must show
+                # them even at the 46×13 floor (the pane degrades columns, never settings). The
+                # AI pane's placeholder lines ride along; the *rows* are what must survive.
+                self.assertTrue(kinds & {"row", "theme"}, f"{category_id} must show real rows")
                 if category_id == "ai":
-                    self.assertEqual(kinds, {"info"}, "the reserve carries no controls and no columns")
-                else:
-                    self.assertTrue(kinds & {"row", "theme"}, f"{category_id} must show real rows")
+                    rows = [e.row for e in view.pane_entries() if e.row]
+                    self.assertEqual(
+                        [f"{r.section}.{r.key}" for r in rows],
+                        ["ai.enabled", "ai.base_url", "ai.model"],
+                        "the narrow pane still paints exactly the three provider rows",
+                    )
             # Editing still works at this size — the prompt is a modal, never width-bound.
             row = view._rows_by_key()["notify.history_limit"]
             view.edit(row)

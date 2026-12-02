@@ -200,13 +200,17 @@ class ControlPanelSectionsTest(unittest.TestCase):
 
 
 class EditorSpellcheckTest(unittest.TestCase):
-    """§11 Phase A, re-homed: the spelling pair lives in `editor`; the `ai` section is gone;
-    the legacy AI-tab keys migrate instead of dying silently."""
+    """§11 Phase A, re-homed: the spelling pair lives in `editor`; the legacy AI-tab keys
+    migrate instead of dying silently. §11 Phase B1 flipped the `spellcheck` default to False
+    (a first-time clone must not open with red underlines through every source file it looks
+    at — squiggles are opt-in now; the CHANGELOG names the behaviour change for existing users
+    who never touched the key)."""
 
     def test_defaults(self):
         config = default_config()
-        self.assertFalse(hasattr(config, "ai"), "no section may exist while it carries no consumer")
-        self.assertTrue(config.editor.spellcheck)
+        # B1's flip, pinned: OFF ships. The revived `ai` section's own defaults live in
+        # `AiSectionTest` below (this class is the spelling pair's contract again).
+        self.assertFalse(config.editor.spellcheck)
         self.assertEqual(config.editor.spellcheck_dictionary, "auto")
 
     def test_bad_dictionary_shape_resets_never_raises(self):
@@ -241,9 +245,11 @@ class EditorSpellcheckTest(unittest.TestCase):
                          "the one shared word stays spelled the same on both sides")
 
     def test_editor_spellcheck_override_round_trip(self):
-        config, _ = validate({"editor": {"spellcheck": False, "spellcheck_dictionary": "en_GB"}})
+        # The interesting override since B1 is *on* (the default is off now): the diff writes
+        # exactly what deviates, and the restore lands identical.
+        config, _ = validate({"editor": {"spellcheck": True, "spellcheck_dictionary": "en_GB"}})
         saved = overrides_of(config)
-        self.assertEqual(saved, {"editor": {"spellcheck": False, "spellcheck_dictionary": "en_GB"}})
+        self.assertEqual(saved, {"editor": {"spellcheck": True, "spellcheck_dictionary": "en_GB"}})
         restored, warnings = validate(saved)
         self.assertEqual(restored, config)
         self.assertEqual(warnings, [])
@@ -278,11 +284,17 @@ class EditorSpellcheckTest(unittest.TestCase):
         self.assertIs(config.editor.spellcheck, False)
 
     def test_unrelated_ai_keys_still_report_as_unknown(self):
-        # A block that survives the move (it holds real non-legacy entries) must not vanish
-        # quietly — the ordinary unknown-setting warning owns it.
+        # The ordinary unknown-setting warning owns keys the schema does not carry. Since
+        # §11 Phase B1 revived `ai` as a real section, a hand-edited `ai.provider` is reported
+        # *inside* the section (`ai.provider: unknown setting`), not as a whole unknown block —
+        # the migration function still never eats a non-legacy key silently (§6: no silent drops).
         config, warnings = validate({"ai": {"provider": "ollama"}})
-        self.assertTrue(config.editor.spellcheck, "defaults stand untouched")
-        self.assertTrue(any(w.startswith("ai:") and "unknown setting" in w for w in warnings))
+        self.assertFalse(config.editor.spellcheck, "defaults stand untouched")
+        self.assertFalse(config.ai.enabled, "and the revived section's own default stands")
+        self.assertTrue(
+            any(w.startswith("ai.provider") and "unknown setting" in w for w in warnings),
+            f"the stray key must still be named: {warnings}",
+        )
 
     def test_migration_leaves_the_caller_dict_untouched(self):
         raw = {"ai": {"spellcheck_enabled": False}}
@@ -292,8 +304,175 @@ class EditorSpellcheckTest(unittest.TestCase):
 
     def test_legacy_bool_garbage_degrades_like_the_new_key(self):
         config, warnings = validate({"ai": {"spellcheck_enabled": "yes"}})
-        self.assertTrue(config.editor.spellcheck, "coercion refused → default stands, as always")
+        # Coercion refused → the *default* stands, and since B1 the default is False (§6: a bad
+        # value never survives the validator; the schema, not the typo, decides what stands).
+        self.assertFalse(config.editor.spellcheck, "coercion refused → default stands, as always")
         self.assertTrue(any("spellcheck" in w for w in warnings))
+
+
+class AiSectionTest(unittest.TestCase):
+    """§11 Phase B1: the revived AI section — defaults, shape rules, the reserved key.
+
+    Same split the spelling pair and `theme.name` established: the schema checks *shape*, the
+    endpoint answers existence (§6). And one test-class promise beyond shape: the section ships
+    **off** and the reserved `api_key` round-trips without ever becoming a consumer — the
+    "additive, not a refactor" decision, pinned as data."""
+
+    def test_defaults(self):
+        config = default_config()
+        self.assertTrue(hasattr(config, "ai"), "B1 revived the section with its consumer")
+        self.assertFalse(config.ai.enabled, "nothing may reach the network on a fresh install")
+        self.assertEqual(config.ai.base_url, "http://127.0.0.1:11434")
+        self.assertEqual(config.ai.model, "")
+        self.assertIsNone(config.ai.api_key, "reserved: the nullable field ships unused")
+
+    def test_ai_registered_in_sections_and_config(self):
+        # The migration door (`SECTIONS`) and the tree (`Config`) must both know the section,
+        # or `validate` would call it "not a section" and drop a user's real settings (§6).
+        from nhsd.settings import SECTIONS, AiSettings, Config
+        import dataclasses
+
+        self.assertIn(AiSettings, SECTIONS)
+        self.assertIn("ai", {f.name for f in dataclasses.fields(Config)})
+        self.assertIn("ai", default_map())
+
+    def test_good_base_urls_are_kept_and_normalised(self):
+        for url, expected in (
+            ("http://127.0.0.1:11434", "http://127.0.0.1:11434"),
+            ("http://localhost", "http://localhost"),
+            ("https://box.lan:8080", "https://box.lan:8080"),
+            ("http://127.0.0.1:11434/", "http://127.0.0.1:11434"),  # trailing slash tolerated
+            ("HTTP://OLLAMA.local", "http://ollama.local"),  # scheme and host lower-cased
+        ):
+            config, warnings = validate({"ai": {"base_url": url}})
+            self.assertEqual(config.ai.base_url, expected, url)
+            self.assertEqual(warnings, [], url)
+
+    def test_bad_base_url_shapes_reset_with_a_warning(self):
+        # The brief's §9 door: credentials in a URL are refused outright, so they can never
+        # reach an error string, a log line or a panel sentence in any later path.
+        bad = ("ftp://127.0.0.1:11434", "127.0.0.1:11434", "http://", "not a url",
+               "http://user:pw@127.0.0.1:11434", "http://127.0.0.1:11434/api",
+               "http://127.0.0.1:99999", "http://host with space")
+        for url in bad:
+            config, warnings = validate({"ai": {"base_url": url}})
+            self.assertEqual(config.ai.base_url, "http://127.0.0.1:11434", url)
+            self.assertTrue(any(w.startswith("ai.base_url") for w in warnings), url)
+
+    def test_ipv6_loopback_is_a_shape_the_validator_honours(self):
+        config, warnings = validate({"ai": {"base_url": "http://[::1]:11434"}})
+        self.assertEqual(config.ai.base_url, "http://[::1]:11434")
+        self.assertEqual(warnings, [])
+
+    def test_model_shape_keeps_real_tags_and_refuses_garbage(self):
+        for name in ("qwen3.5:4b", "library/foo:latest", "llama3.2", "m-1_2:x"):
+            config, warnings = validate({"ai": {"model": name}})
+            self.assertEqual(config.ai.model, name, name)
+            self.assertEqual([w for w in warnings if w.startswith("ai.model")], [], name)
+        for bad in ("two words", "ünïcode:1", "s" * 129, "tag\nwith-newline"):
+            config, warnings = validate({"ai": {"model": bad}})
+            self.assertEqual(config.ai.model, "", bad)
+            self.assertTrue(any(w.startswith("ai.model") for w in warnings), bad)
+
+    def test_enabled_is_a_strict_bool(self):
+        config, warnings = validate({"ai": {"enabled": "yes"}})
+        self.assertFalse(config.ai.enabled, "the default stands against a string")
+        self.assertTrue(any("ai.enabled" in w for w in warnings))
+        config, warnings = validate({"ai": {"enabled": True}})
+        self.assertTrue(config.ai.enabled)
+        self.assertEqual(warnings, [])
+
+    def test_api_key_round_trips_and_null_silences(self):
+        # Reserved ≠ broken: a written key persists (so the later phase finds what the user set),
+        # an explicit JSON null is *the default* (§6), and garbage degrades with one warning.
+        config, warnings = validate({"ai": {"api_key": "sk-abc123"}})
+        self.assertEqual(config.ai.api_key, "sk-abc123")
+        self.assertEqual(warnings, [])
+        saved = overrides_of(validate({"ai": {"api_key": "sk-abc123"}})[0])
+        self.assertEqual(saved, {"ai": {"api_key": "sk-abc123"}})
+        config, warnings = validate({"ai": {"api_key": None}})
+        self.assertIsNone(config.ai.api_key)
+        self.assertEqual(warnings, [], "null on a nullable field is the default, not a type error")
+        config, warnings = validate({"ai": {"api_key": "line one\nline two"}})
+        self.assertIsNone(config.ai.api_key)
+        self.assertTrue(any(w.startswith("ai.api_key") for w in warnings))
+
+    def test_ai_override_round_trip(self):
+        config, _ = validate(
+            {"ai": {"enabled": True, "base_url": "http://host.lan:11434", "model": "q:1"}}
+        )
+        saved = overrides_of(config)
+        self.assertEqual(
+            saved,
+            {"ai": {"enabled": True, "base_url": "http://host.lan:11434", "model": "q:1"}},
+        )
+        restored, warnings = validate(saved)
+        self.assertEqual(restored, config)
+        self.assertEqual(warnings, [])
+
+    def test_legacy_spellcheck_keys_still_migrate_with_the_section_alive(self):
+        # B1 revived `ai` for real settings; the Phase A move stays correct: legacy spellcheck
+        # keys leave the block for `editor`, and a real B1 key in the same block *stays* — the
+        # migration and the revived section must not eat each other.
+        config, warnings = validate(
+            {"ai": {"spellcheck_enabled": True, "enabled": True, "model": "q:1"}}
+        )
+        self.assertTrue(config.editor.spellcheck, "legacy True moved and survived")
+        self.assertTrue(config.ai.enabled, "the real key stayed where B1 put it")
+        self.assertEqual(config.ai.model, "q:1")
+        self.assertTrue(any(w.startswith("ai.spellcheck_enabled:") and "moved to" in w
+                            for w in warnings))
+
+
+class WorkspaceSectionTest(unittest.TestCase):
+    """2026-12-01: the taskbar switcher's section — the §7 ANSI-16 rule in schema form.
+
+    The shape check is *closed-list membership*, not contrast: every shipped default is a
+    legible pair, the offered values are the sixteen names a terminal is proven to render, and
+    the user is never blocked from an unreadable combination (he fixes his own pairs — the
+    widget's bracket marker is what guarantees the state stays readable). settings.py stays
+    textual-free; the parse proof lives here, at the seam between the schema's list and the
+    framework that consumes it.
+    """
+
+    def test_defaults_are_the_promised_visible_pair(self):
+        from nhsd.settings import ANSI_16_COLOURS, WorkspaceSettings
+
+        config = default_config()
+        self.assertEqual(config.workspace, WorkspaceSettings())
+        self.assertTrue(config.workspace.show_switcher, "ON by default — the widget is the discovery")
+        self.assertEqual(config.workspace.ws1_bg, "ansi_red")
+        self.assertEqual(config.workspace.ws2_bg, "ansi_blue")
+        for name in ("ws1_bg", "ws1_fg", "ws2_bg", "ws2_fg", "ws3_bg", "ws3_fg", "ws4_bg", "ws4_fg"):
+            self.assertIn(getattr(config.workspace, name), ANSI_16_COLOURS)
+        self.assertEqual(len(ANSI_16_COLOURS), 16, "the §7 promise is exactly sixteen names")
+
+    def test_every_offered_name_is_a_colour_textual_parses(self):
+        """The schema must not offer a name the painter cannot render (measured this pass: the
+        documented `bright_black` spelling FAILS Textual 8.2.8's parse — `ansi_bright_black` is
+        the ANSI-16 name; this pin makes that measurement permanent)."""
+        from textual.color import Color
+
+        from nhsd.settings import ANSI_16_COLOURS
+
+        for name in ANSI_16_COLOURS:
+            colour = Color.parse(name)
+            self.assertIsNotNone(colour.ansi, f"{name} is not an ANSI-palette colour")
+
+    def test_an_unknown_colour_name_resets_to_the_field_default_with_a_warning(self):
+        config, warnings = validate({"workspace": {"ws1_bg": "chartreuse"}})
+        self.assertEqual(config.workspace.ws1_bg, "ansi_red", "reset to *that field's* default")
+        self.assertTrue(any(w.startswith("workspace.ws1_bg ") for w in warnings), warnings)
+
+    def test_the_switcher_section_round_trips_and_is_flat(self):
+        config, _ = validate({"workspace": {"show_switcher": False, "ws2_fg": "ansi_black"}})
+        saved = overrides_of(config)
+        self.assertEqual(saved, {"workspace": {"show_switcher": False, "ws2_fg": "ansi_black"}})
+        restored, warnings = validate(saved)
+        self.assertEqual(restored.workspace, config.workspace)
+        self.assertEqual(warnings, [])
+        for value in dataclasses.asdict(restored.workspace).values():
+            self.assertNotIsInstance(value, (list, dict), "§6: scalars only")
 
 
 if __name__ == "__main__":

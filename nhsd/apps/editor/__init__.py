@@ -13,7 +13,9 @@ the dirty flag, and the close decision; and both run file I/O in a worker so a 5
 blocks the event loop (§8). Reads are unconfined like the file manager's (§9 confines changes).
 
 Three files exactly (§2's cap): the identity here, the window in `view.py`, and the 8.2.8
-compatibility adapter in `text_area.py`.
+compatibility adapter in `text_area.py`. §11 Phase B1's `f9` chat panel does **not** add a fourth:
+the panel is the desktop's shared widget (`nhsd/widgets/ai_chat.py`), built to be re-used by the
+IDE pane in a later phase, and this app only wires it in.
 """
 
 from nhsd.apps import AppSpec
@@ -40,6 +42,11 @@ SPEC = AppSpec(
     glyphs=("e", "✎"),
     factory=create,
     accepts_path=True,  # §11 P14: "Open with…" lists this app; the window answers request_path()
+    # §11 Phase B1: 64×16 is the size at which the *window's own parts* read together: the text,
+    # the status line, and the hint line now naming three f-keys — and the `f9` AI chat region
+    # (48 usable columns, 7 rows, plus the status/hint/text minimum: `widgets/ai_chat.py`). The
+    # WM clamp still owns small terminals, and this changes no geometry constant (§7's one place).
+    default_size=(64, 16),
 )
 
 __all__ = ["SPEC", "TITLE", "EditorView", "create"]

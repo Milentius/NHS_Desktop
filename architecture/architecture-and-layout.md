@@ -73,7 +73,7 @@ nhs_desktop/
     shell/
       workspace.py          # WorkspaceScreen: window layer, panel, taskbar, focus owner, bindings
       panel.py              # top status strip (clock, load, hostname)
-      taskbar.py            # bottom strip (window list, launcher button)
+      taskbar.py            # bottom strip: start, window list, session, tray, workspace switcher, clock
       toosmall.py           # TooSmallScreen: the only permitted UI below 80x24 (§4/§7)
       context.py            # DesktopContext: the single object handed to every app
     wm/

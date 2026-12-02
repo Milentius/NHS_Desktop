@@ -51,7 +51,11 @@ DOMAIN = i18n.DOMAIN
 FR_QUIT = "quitter nhsd"
 FR_LIVE = "en direct"
 FR_SETTINGS = "Reglages"  # ascii-only so fixture asserts survive any encoding surprise
-MARKED_QUIT = "quit nhsd"
+# The key-help body now *derives* its `q` line (2026-12-01): the msgid is the app binding's own
+# `_("Quit nhsd")` from `nhsd/app.py`, not a hand-typed help string. The fixture tracks that —
+# the invariant under test is "the marked string in the real rendered body resolves through the
+# catalogue", and the rendered body is what changed owner, not what changed shape.
+MARKED_QUIT = "Quit nhsd"
 HOSTILE = "/tmp/[b]weird %s {name} dir"  # markup chars, a %-style and a {}-style token
 
 

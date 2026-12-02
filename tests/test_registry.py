@@ -29,7 +29,7 @@ from nhsd.apps import AppSpec, registry
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
-from nhsd.wm.geometry import DEFAULT_SIZE, MINIMUM_SIZE
+from nhsd.wm.geometry import DEFAULT_SIZE, MINIMUM_SIZE, content_size
 from nhsd.wm.window import WindowLayer
 from tests.helpers import PlaceholderBody, wait_until
 
@@ -152,20 +152,30 @@ class RegistryShapeTest(unittest.TestCase):
 
         The pin in full: no spec may *restate* the confirmed defaults (those numbers belong to
         the WM), and the only legitimate override is a window whose own parts cannot work inside
-        the default frame. Two apps are in that class: `ide` — at 48 columns the 26-cell tree
+        the default frame. Four apps are in that class: `ide` — at 48 columns the 26-cell tree
         leaves the editor pane about a dozen usable text cells, and the framed toolbar's six
         buttons need a row of their own — declares `(76, 22)`, the size at which the separation
         row, the toolbar, the tabs, the tree, the dock and the shortcut sheet are all
         usable on the §7 80-column desktop (measured, in `tests/test_ide.py`'s floor case);
-        and `settings` — the Control Panel — declares `(64, 18)` with a `(40, 12)` floor, the
+        `settings` — the Control Panel — declares `(64, 18)` with a `(40, 12)` floor, the
         size at which a 17-cell category rail, the heading, a group's rows and the status line
         read together (measured, in `tests/test_settings_app.py`'s 80×24 desktop test and bare
-        mounts down to 46×13). The WM's clamp still has the last word on smaller terminals. The
+        mounts down to 46×13); and §11 Phase B1 added the two daily-driver windows: `terminal`
+        `(72, 20)` — wide enough for `ls -l`/`git status` output not to wrap and tall enough to
+        keep a prompt above the scrollback — and `editor` `(64, 16)` — wide and tall enough for
+        text, status, hint and the `f9` AI chat region's own floor (48×7 + chrome) to coexist
+        without the panel ever declining on a default window (measured in `tests/test_ai.py`'s
+        desktop suite). The WM's clamp still has the last word on smaller terminals. The
         overrides are named here, in the test: one an audit forgot is how §14's single source
         drifts. Every other spec keeps the WM's decision."""
         from nhsd.wm.geometry import DEFAULT_SIZE, MINIMUM_SIZE
 
-        audited_overrides = {"ide": (76, 22), "settings": (64, 18)}
+        audited_overrides = {
+            "ide": (76, 22),
+            "settings": (64, 18),
+            "terminal": (72, 20),  # §11 Phase B1 (window defaults)
+            "editor": (64, 16),    # §11 Phase B1 (window defaults, f9 panel floor)
+        }
         # The Control Panel's own override: a category rail (17 cells) plus grouped rows cannot
         # be read inside the WM's 48×12 default — the same audited rule the IDE's parts earned.
         # `(64, 18)` shows rail, heading, a group's rows and the status line together; the WM's
@@ -313,6 +323,71 @@ class SpecGeometryTest(DesktopAppTest):
         record = await self.manager.open_spec(probe_spec(), self.workspace.context)
         await self.pilot.pause()
         self.assertIsInstance(record.content, PlaceholderBody)
+
+    async def test_terminal_and_editor_open_at_their_spec_sizes_fully_on_screen(self):
+        """§11 Phase B1's two per-app defaults, through the real registry door (100×30 desktop —
+        roomy, so this proves the numbers themselves, not a clamp): terminal (72, 20) and editor
+        (64, 16) open at size, and the cascade keeps both windows whole inside the layer."""
+        terminal = await self.workspace.context.open_app("terminal")
+        editor = await self.workspace.context.open_app("editor")
+        await self.pilot.pause()
+        self.assertEqual((terminal.record.cols, terminal.record.rows), (72, 20))
+        self.assertEqual((editor.record.cols, editor.record.rows), (64, 16))
+        area_cols, area_rows = self.manager.area
+        for record in (terminal.record, editor.record):
+            self.assertGreaterEqual(record.x, 0)
+            self.assertGreaterEqual(record.y, 0)
+            self.assertLessEqual(record.x + record.cols, area_cols, "nothing lands off-screen")
+            self.assertLessEqual(record.y + record.rows, area_rows, "nothing lands off-screen")
+            cols, rows = content_size(record.cols, record.rows)
+            self.assertGreaterEqual(cols, 30)  # the windows' own content is usable at defaults
+            self.assertGreaterEqual(rows, 12)
+
+
+class FloorSpecGeometryTest(DesktopAppTest):
+    """The same two specs judged where §14 says they must survive: the 80×24 supported floor."""
+
+    size = (80, 24)
+
+    async def test_the_two_default_sizes_fit_the_floor_and_tile_side_by_side(self):
+        from nhsd.wm.geometry import TILED
+        from tests.test_tiling import audit
+
+        terminal = await self.workspace.context.open_app("terminal")
+        editor = await self.workspace.context.open_app("editor")
+        await self.pilot.pause()
+        area_cols, area_rows = self.manager.area
+        # The two shell strips (top bar, taskbar) eat rows the §20 placeholder harness does not:
+        # measure against the live area, and only assert the shape the clamp must never violate.
+        self.assertEqual((area_cols, area_rows), (80, 21), "desktop 80×24 minus the shell strips")
+        self.assertLessEqual(area_rows, 22)
+        for record in (terminal.record, editor.record):
+            # Clamp behaviour (manager.open, `clamp_size` + `clamp_position`): neither default
+            # exceeds the layer at this floor, so neither is shrunk; the cascade second window
+            # is pushed to stay whole. Both keep content inside the 32×8 minimum floor.
+            self.assertLessEqual(record.cols, area_cols)
+            self.assertLessEqual(record.y + record.rows, area_rows, "fully on-screen at the floor")
+            self.assertEqual((record.min_cols, record.min_rows), MINIMUM_SIZE)
+        self.manager.set_layout(TILED)
+        await self.pilot.pause()
+        rectangles = [terminal.record.geometry, editor.record.geometry]
+        audit(rectangles, area_cols, area_rows, 2)  # bounds, no overlap, exact coverage, floor
+        for x, y, cols, rows in rectangles:
+            self.assertLessEqual(x + cols, area_cols)
+            self.assertLessEqual(y + rows, area_rows)
+        # Two cells side by side: 40×22 each. Content 38×19 — usable text/output areas — and the
+        # AI panel declines to open in that half-cell width (its own floor is 48 columns), which
+        # is the honest shape of “everything still works at the floor”: the window works, the
+        # optional region says no rather than overlaying anything.
+        for record in (terminal.record, editor.record):
+            cols, rows = content_size(record.cols, record.rows)
+            self.assertGreaterEqual((cols, rows), (36, 16), "content stays usable tiled")
+        view = editor.record.content
+        self.assertIsNone(view._ai_panel)
+        await self.pilot.press("f9")
+        await self.pilot.pause()
+        self.assertIsNone(view._ai_panel, "the panel declines inside a 40-column tile, never overlays")
+        self.assertTrue(any("widen" in note.lower() for note in view.notes))
 
 
 class SingletonTest(DesktopAppTest):

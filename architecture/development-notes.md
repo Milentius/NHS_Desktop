@@ -1076,3 +1076,100 @@ negative-control `negative-control.log`. Cross-refs: P8's bullet
 frozen-loop addendum (`architecture/05-terminal-external-programs.md`), §8's cadence table
 (`architecture/performance.md`), the seam's own entry (CHANGELOG 2026-11-28) and this
 pass's (CHANGELOG 2026-11-29).
+
+## Post-P23 enhancement — the taskbar workspace switcher, control-panel colours, a derived help overlay — 2026-12-01
+
+**What happened.** The owner's manual pass on solaris established the fixed facts: workspace
+switching works (`ctrl+pageup`/`ctrl+pagedown`), windows stay on their workspace across a round trip,
+new windows inherit the current workspace, and a backgrounded `htop` neither crashed nor ran away.
+Nothing in the window manager was broken — what was broken was that none of it was *discoverable*.
+The `'?'` overlay even advertised `alt+2` as a workspace binding, a chord the classic SSH wire cannot
+carry. This chunk makes the feature visible in the chrome and makes that class of help-text drift
+structurally impossible.
+
+**1. The taskbar switcher widget (`shell/taskbar.py:WorkspaceSwitcher`).** One framework `Button`
+per workspace in the row's bottom-right cluster (`[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · [1] 2 · clock ]`),
+between the tray and the clock. The current workspace is **bracketed** — `[2]` vs ` 3 ` — so the
+state reads with zero colour, because NHSD renders over SSH into terminals the author will never see
+and a colour-only marker can arrive unreadable with no feedback that it failed (the same
+`WindowButton` ●/○ and `TrayButton` ▲/△ no-colour rule, §6). Clicking a chip posts `Switched` up to
+the screen, which runs `WorkspaceScreen.action_switch_workspace(index)` — **the identical action the
+`alt+N` bindings call**, one mechanism, not two (§1: the strip reports, the screen acts). An empty
+workspace's number stays painted and stays a door (absence would lie about state); `workspaces=1`
+renders one bracketed `1` that is visible-but-inert — the WM's own identity check answers the click,
+which is the honest "no choice to make". The entries are the framework `Button` collapsed to the
+strip's single row by `border: none !important` + zero padding + `min-width: 0` (measured: a bare
+Button ships a `tall` top/bottom border and renders 3–5 rows; no bespoke widget was authored), and
+the widget holds **no timer** — `WorkspaceScreen._sync_taskbar` pushes `(current, count)` on the
+existing `windows_changed`/`config.changed` events, and `sync` diffs labels and colours before
+writing (§8, and the `TRAY_SURFACES` poll-loop guard is unchanged because the file is the same one).
+
+**2. Control Panel settings (`apps/settings/`, `workspace` config section).** A new schema section
+`WorkspaceSettings` — boolean `show_switcher` plus eight per-workspace colours `ws1_bg/fg` … `ws4_bg/fg`
+— reached through Desktop → *Workspace switcher*. The colours are a **closed ANSI-16 table**
+(`ANSI_16_COLOURS`), not an RGB picker: what the panel offers is exactly the sixteen names an unknown
+terminal is proven to render legibly (§7's wire rule), and the validator accepts only that list (a
+hand-edited file with a foreign name is warned about and reset to the shipped default). **No contrast
+validation** anywhere — the user pairs and fixes his own colours; the bracket marker means the current
+workspace never depends on a legible pair. Defaults are legible: workspace 1 red/white, workspace 2
+blue/white, 3 magenta/white, 4 `ansi_bright_black`/white, so a box grown to four never opens on mud.
+All nine rows are tagged **LIVE**: `WorkspaceScreen._on_config_changed` re-syncs the strip, the
+widget flips `display` for `show_switcher` and repaints the colours, no restart. Persistence is the
+untouched `Settings → validate → ConfigService.save → config.changed` path; nothing is added to
+`session.json` (the session schema is explicit and drops unknown keys).
+
+**Measured on Textual 8.2.8, the facts that decided the design.**
+
+* **`bright_black` is not a CSS colour; `ansi_bright_black` is.** `Color.parse("bright_black")` raises
+  with the suggestion `ansi_bright_black`. The ANSI-16 list therefore uses the `ansi_*` family — all
+  sixteen parse and each carries its palette index, so it renders at every `color_system` tier and
+  degrades honestly (pinned by `test_settings.WorkspaceSectionTest.test_every_offered_name_is_a_colour_textual_parses`).
+* **A default Button is 3–5 rows.** `-style-default` ships `border-top/bottom: tall` → region height
+  3 (5 with content alignment). `border: none !important` + `padding: 0 0` + `min-width: 0` collapses
+  it to height 1 and width 3 for a one-cell label (measured), which is the `.-textual-compact` trick
+  from Button's own stylesheet — so the instruction "use padding, do not author a new widget class"
+  is honoured and no STOP was required.
+
+**3. The help overlay is DERIVED (`widgets/keyhelp.py`) — scope item 4, the actual root cause.** The
+key column is built at import from `NhsdApp.BINDINGS` + `WorkspaceScreen.BINDINGS`: every class
+binding with a description lands in the table with *its own* description, so a bound key and the help
+line can no longer disagree — the exact drift that advertised `alt+2` to a classic wire that sends
+ESC-then-digit (nothing binds a bare digit; the owner's bare `2` genuinely did nothing). The
+`alt+digit` family collapses onto one derived line whose range is *computed from the derived keys*
+(`workspace jump alt+1–alt+9 — kitty-protocol terminals only; over SSH use ctrl+pageup /
+ctrl+pagedown`), following P20's "group the family, keep the line count down" precedent. Everything
+that is genuinely *not* a class binding — `ctrl+p` (instance), `ctrl+c` (framework copy), the four
+terminal `_on_key` scrollback chords, the mouse/`click a taskbar workspace number` doors — stays in a
+small `_EXTRA_HELP` table with its reason named inline. This is a one-module change with no `BINDINGS`
+refactor, so it shipped rather than triggering the "large refactor, stop and report" branch.
+
+**The one documented decision: the hint line was NOT touched.** `shell/panel.py:HINTS` still reads
+`ws n/m · q quit · ? help · ctrl+p apps · ctrl+r run`. It already names `ctrl+p`/`ctrl+r` as single
+high-traffic doors, but the workspace switch is *two* chords (`ctrl+pageup`/`ctrl+pagedown`) that do
+not compress into one cell-honest token, and every word added to that auto-sized line is a cell taken
+from the `1fr` window list — P20 measured and rejected a `· tiled` marker on the same grounds
+(`test_tiling` keeps that pin). The switcher chips themselves are the discoverability mechanism the
+brief asked for, so the hint line was left intact rather than grown.
+
+**Rules honoured.** No new app/registry/APPS line, no dependency, no apt/pip, no debian change, no
+timers/terminal-pump/scrollback change, no workspace renaming/labels/popup/overview and no WM
+workspace-count clamp work. settings.py imports no textual/rich; every new label is a literal `_()`
+msgid; `workspace.py` still holds exactly the two shipped intervals. The affordance-set pin, the
+"only category per field" coverage pin, and the desktop-rows section set were updated to the new
+expected lists (named in the report), never deleted or weakened.
+
+**Evidence.** New tests: `test_workspace.WorkspaceSwitcherTest` (9 — entry count for 1/2/3/4, empty
+workspace keeps its entry and switches, no-colour bracket marker, click-through-the-shared-action
+spy, single-workspace inert choice, show/hide LIVE, both colours LIVE, grown count LIVE, bottom-right
+placement at the 80-column floor), `test_settings.WorkspaceSectionTest` (4 — defaults/pair, the ANSI-
+parse seam, unknown-name reset, config round-trip), `test_wm.KeyHelpTest.test_the_help_table_is_derived_from_the_real_bindings`
+(the derivation contract, grouped `alt+digit` line, and the classic pair), and
+`test_settings_app.test_the_switcher_visibility_row_reaches_the_taskbar_live` (the LIVE tag reaches
+the strip). Updated pins: `test_architecture.test_taskbar_carries_the_documented_affordance_set`
+(child list `[…, TrayButton, WorkspaceSwitcher, ClockChip]`), `test_settings_app.test_navigating_a_
+category_shows_only_its_rows` (section set gains `workspace`, keys gain `show_switcher`), and
+`test_i18n.MARKED_QUIT` (now `"Quit nhsd"`, the app binding's own msgid, because the `q` line is
+derived). Full suite: **1995 tests, `OK`, zero failures, ~33.5 min wall** (log
+`/tmp/opencode/nhsd-full-final.log`). Sixteen new tests are mine (the 10 + 4 + 1 + 1 above); the
+tree also carries same-day uncommitted edits from the model-picker chunk I did not touch, which
+account for the rest of the delta over the 1973 baseline.

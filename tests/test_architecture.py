@@ -960,11 +960,12 @@ class ConfirmedDecisionTest(unittest.TestCase):
         `architecture/development-notes.md` (2026-10-17) is that decision: `◆ start` leads the
         row at the bottom-left. The refactor then moved the hint line up to the top bar and
         paired the tray with the clock at the bottom-right: the strip's affordances are exactly
-        `[StartButton, WindowButtons, SessionButton, TrayButton, ClockChip]`, and the panel's
-        are `[info, gap, hints]` — identity left, the hint line flush right. Both pins exist so
-        the next affordance still has to arrive through a record, not drift. `ctrl+p` remains
-        the keyboard's launcher; the menu is the mouse door onto the same registry (README,
-        Start menu & taskbar clock).
+        `[StartButton, WindowButtons, SessionButton, TrayButton, WorkspaceSwitcher, ClockChip]`
+        (the switcher added by the 2026-12-01 record, inside the measured floor budget), and the
+        panel's are `[info, gap, hints]` — identity left, the hint line flush right. Both pins
+        exist so the next affordance still has to arrive through a record, not drift. `ctrl+p`
+        remains the keyboard's launcher; the menu is the mouse door onto the same registry
+        (README, Start menu & taskbar clock).
         """
         import asyncio as _asyncio
 
@@ -972,6 +973,7 @@ class ConfirmedDecisionTest(unittest.TestCase):
         from nhsd.shell.panel import DesktopPanel, PanelHints
         from nhsd.shell.taskbar import (
             ClockChip, SessionButton, StartButton, Taskbar, TrayButton, WindowButtons,
+            WorkspaceSwitcher,
         )
 
         async def compose_sets():
@@ -986,10 +988,12 @@ class ConfirmedDecisionTest(unittest.TestCase):
         children, panel_children = _asyncio.run(compose_sets())
         self.assertEqual(
             children,
-            [StartButton, WindowButtons, SessionButton, TrayButton, ClockChip],
+            [StartButton, WindowButtons, SessionButton, TrayButton, WorkspaceSwitcher, ClockChip],
             "the taskbar's affordances are the documented set (§14; §11 P23 item C as amended "
             "by the post-P23 enhancement record and the 2026-10-18 layout refactor record in "
-            "architecture/development-notes.md)",
+            "architecture/development-notes.md, and by the 2026-12-01 workspace-switcher record: "
+            "the switcher joins the right-end cluster between tray and clock, always composed, "
+            "visibility gated by `workspace.show_switcher` at display level)",
         )
         info, gap, hints = panel_children
         self.assertEqual([info.id, type(hints).__name__], ["panel-info", "PanelHints"],

@@ -57,6 +57,13 @@ SPEC = AppSpec(
     category="tools",
     glyphs=("t", "▸_"),
     factory=create,
+    # §11 Phase B1: a terminal that shows real command output wants a wider stage — 72 columns
+    # fits the `ls -l` / `git status` shapes people actually run (the old 48×12 global default
+    # wrapped paths constantly), and 20 rows keeps a prompt visible above a screenful-ish of
+    # scrollback. Per-app default only: `geometry.DEFAULT_SIZE` stays the WM's global answer for
+    # every spec that has no opinion, and the WM clamp keeps both numbers inside small terminals
+    # (tests/test_registry.py's geometry audit; nothing here measures the screen, §7).
+    default_size=(72, 20),
 )
 
 __all__ = ["SPEC", "TITLE", "TerminalView", "create", "create_with_argv"]

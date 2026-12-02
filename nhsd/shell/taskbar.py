@@ -13,9 +13,11 @@ bottom-left and `ClockChip` closes at the bottom-right. The layout refactor (own
 2026-10-18) then moved the hint line up to the top bar's right section (`shell/panel.py:PanelHints`)
 and rebalanced the row to `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`: Start stays
 bottom-left, and the clock and the tray — notifications beside the clock — share the right end.
+The 2026-12-01 enhancement added the workspace switcher to that right-end cluster, between the
+tray and the clock: `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · [ws] · clock ]`.
 `#window-buttons` is once again the row's only `1fr` child; everything fixed sits behind it, and
-the right-hand chips together claim about 26 cells, so the window list — never a chip — takes the
-squeeze at the §7 floor (see `WindowButtons`).
+the right-hand chips together claim about 34 cells with the switcher's two default entries, so
+the window list — never a chip — takes the squeeze at the §7 floor (see `WindowButtons`).
 """
 
 from __future__ import annotations
@@ -26,8 +28,9 @@ from typing import Iterable, Optional
 from rich.markup import escape
 from textual.containers import Horizontal
 from textual.message import Message
-from textual.widgets import Static
+from textual.widgets import Button, Static
 
+from nhsd.settings import WorkspaceSettings
 from nhsd.util.i18n import _
 from nhsd.util.text import fit
 from nhsd.wm.record import WindowRecord, WindowState
@@ -238,6 +241,116 @@ class ClockChip(Static):
         self.update(text)
 
 
+class WorkspaceSwitcher(Horizontal):
+    """Post-P23 enhancement (2026-12-01): the taskbar's workspace switcher — the discovery half
+    of a feature that worked but was invisible.
+
+    One entry per workspace (`shell.workspaces`, 1–4), each showing its number; the current one
+    bracketed so the state reads *without colour* — the `WindowButton`/`TrayButton` marker
+    convention (§6), and the fixed answer to NHSD painting into terminals nobody has seen: a
+    colour-only marker can arrive unreadable with no feedback that it failed, a bracket cannot.
+    Colours come from `workspace.ws<N>_bg`/`_fg` — defaults only, deliberately unchecked for
+    contrast; the bracket keeps working through any pair the user chooses.
+
+    A click posts `Switched` up to the screen (§1: the strip owns clicks, the screen owns state)
+    and the screen runs *exactly* the action the keyboard bindings run
+    (`WorkspaceScreen.action_switch_workspace`) — one mechanism, never two. An empty workspace's
+    entry is still painted and still clickable: absence would read as "no workspace three", and
+    that is a lie about state. With a single-workspace desktop the row shows exactly one bracketed
+    `1` — there is no choice to offer, and clicking the current workspace is a no-op through the
+    WM's own range/identity check, not a second rule here.
+
+    Like every chip in this strip it holds no timer: `WorkspaceScreen._sync_taskbar` pushes
+    `(current, count)` on the existing `windows_changed`/`config.changed` events, `display` follows
+    `workspace.show_switcher` live, and the diff inside `sync` is §8's unchanged-text-emits-nothing
+    applied to labels and colours. The entries are the framework `Button` (not a new widget class),
+    collapsed to the strip's one row by the CSS below: 8.2.8's `Button` ships a `tall` top/bottom
+    border on `-style-default`, which is what makes a bare Button three to five rows; `border:
+    none !important` plus zero padding and `min-width: 0` land it at exactly one (measured — the
+    `.-textual-compact` trick in Button's own stylesheet).
+    """
+
+    DEFAULT_CSS = """
+    WorkspaceSwitcher {
+        width: auto;
+        height: 1;
+    }
+    WorkspaceSwitcher > Button {
+        height: 1;
+        min-height: 1;
+        width: auto;
+        min-width: 0;
+        padding: 0 0;
+        border: none !important;
+    }
+    """
+
+    class Switched(Message):
+        """Post up, never act sideways (§1): the screen owns the workspace switch."""
+
+        def __init__(self, index: int) -> None:
+            super().__init__()
+            self.index = index
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._buttons: list[Button] = []
+        # Diff-before-update memory (§8): one tuple per slot, plus the visibility gate.
+        self._painted: list[tuple[str, str, str]] = []
+        self._pending: Optional[tuple[int, int, WorkspaceSettings]] = None
+
+    def on_mount(self) -> None:
+        if self._pending is not None:
+            current, count, settings = self._pending
+            self._pending = None
+            self.sync(current, count, settings)
+
+    def sync(self, current: int, count: int, settings: WorkspaceSettings) -> None:
+        """Paint `count` entries with `current` bracketed, in the settings' colours. Event-driven
+        only — the screen calls this from `_sync_taskbar`, never a timer (§11 P13's rule)."""
+        self.display = settings.show_switcher
+        if not self.is_attached:
+            # The Taskbar's own start-up lesson (the §0 P7 measurement): a sync can land before
+            # compose has mounted this widget; `is_mounted` lies, `is_attached` is the question
+            # `mount()` will ask. Remember, flush in `on_mount`, last write wins.
+            self._pending = (current, count, settings)
+            return
+        colours = [
+            (settings.ws1_bg, settings.ws1_fg),
+            (settings.ws2_bg, settings.ws2_fg),
+            (settings.ws3_bg, settings.ws3_fg),
+            (settings.ws4_bg, settings.ws4_fg),
+        ]
+        while len(self._buttons) > count:
+            self._buttons.pop().remove()
+            self._painted.pop()
+        while len(self._buttons) < count:
+            button = Button("", name=f"workspace-{len(self._buttons) + 1}")
+            # The strip's chips are never keyboard stops (`WindowButton`/`SessionButton` are
+            # Statics; the WM's `tab` cycle and the app's chords own the keyboard). 8.2.8 keeps
+            # `can_focus` an instance attribute, so the framework Button honours the house rule
+            # without a subclass: a click switches, focus stays where it was — pinned by
+            # `test_workspace.WorkspaceSwitcherTest.test_a_click_leaves_the_keyboard_where_it_was`.
+            button.can_focus = False
+            self._buttons.append(button)
+            self._painted.append(("", "", ""))
+            self.mount(button)
+        for index, button in enumerate(self._buttons):
+            label = f"[{index + 1}]" if index == current else str(index + 1)
+            bg, fg = colours[index] if index < 4 else ("ansi_white", "ansi_black")
+            painted = self._painted[index]
+            if label != painted[0]:
+                button.label = label
+            if (bg, fg) != painted[1:]:
+                button.styles.background = bg
+                button.styles.color = fg
+            self._painted[index] = (label, bg, fg)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        index = self._buttons.index(event.button)
+        self.post_message(WorkspaceSwitcher.Switched(index))
+
+
 class WindowButtons(Horizontal):
     DEFAULT_CSS = """
     WindowButtons {
@@ -245,9 +358,11 @@ class WindowButtons(Horizontal):
         /* §11 P23: the floor the squeeze at 100 columns taught, and the layout refactor kept it.
            The hint line — the row's long, intrinsically ~95-cell child — moved to the top bar, so
            every fixed thing left here is `◆ start` (9) plus the right-hand chips `⏻ session` (11),
-           `▲ n` (5) and the clock (10), plus 4 cells of padding: ~39 at 80×24 — the two-button
-           floor fits with room to spare (measured with five windows: this area is 43 cells at the
-           80-column floor, 63 at 100, 103 at 140, 163 at 200). P23's lesson stands: the window list, never a chip,
+           `▲ n` (5), the workspace switcher (8 at the two-workspace default, 14 at four — 2026-12-01)
+           and the clock (10), plus 4 cells of padding: 47–53 at 80×24 — the two-button floor fits
+           with room to spare even at four workspaces (measured with five windows: this area is 35
+           cells at the 80-column floor with the default two workspaces, 63 at 100, 103 at 140, 163
+           at 200). P23's lesson stands: the window list, never a chip,
            takes the squeeze — slack still flows here, anything past the floor clips here in order
            of opening, and the keyboard cycle (`tab`) reaches every window whatever the strip can
            show. */
@@ -274,7 +389,11 @@ class Taskbar(Horizontal):
     }
     """
 
-    def __init__(self, show_clock: bool = True) -> None:
+    def __init__(
+        self,
+        show_clock: bool = True,
+        workspace_settings: Optional[WorkspaceSettings] = None,
+    ) -> None:
         super().__init__()
         self.buttons_area = WindowButtons(id="window-buttons")
         self.tray = TrayButton()
@@ -282,6 +401,14 @@ class Taskbar(Horizontal):
         # restart-only semantics, now gating the strip below instead of the panel above. The
         # default keeps every direct `Taskbar()` construction (tests, embedders) a whole desktop.
         self.clock = ClockChip() if show_clock else None
+        # Post-P23 enhancement (2026-12-01): the workspace switcher, always composed (so the
+        # affordance set stays fixed and §4's compose-once rule holds), *visible* per
+        # `workspace.show_switcher` — the display gate is what makes the setting LIVE where the
+        # clock's compose gate made `show_clock` RESTART. The settings section object is the live
+        # one (`Config` is mutated in place by the settings path, §6), so `sync` re-reads colours
+        # and the gate on every event without a second copy.
+        self.switcher = WorkspaceSwitcher()
+        self._workspace_settings = workspace_settings or WorkspaceSettings()
         self._buttons: dict[str, WindowButton] = {}
         # P7: a sync landing before `#window-buttons` truly exists — mid start-up, or after a
         # prune, where `mount()` raises on its own `is_attached` check and `is_mounted` is no
@@ -289,17 +416,21 @@ class Taskbar(Horizontal):
         self._pending_sync: tuple[tuple[WindowRecord, ...], str | None] | None = None
 
     def compose(self):
-        # The refactored row: `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`.
+        # The refactored row: `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · [ws chips] · clock ]`.
         # Start leads so the menu's door stays the bottom-left corner. The hint line left for
         # the top bar; everything fixed now sits behind the row's single `1fr` child
-        # (`#window-buttons`), and session, tray and clock claim ~26 cells between them —
+        # (`#window-buttons`), and session, tray, the switcher and the clock claim the right end —
         # reachable at the §7 floor, with the window list taking the squeeze instead (§11 P23's
         # doctrine, see `WindowButtons`). The tray answers "notifications beside the clock":
-        # `▲ n` sits immediately left of it, and the clock closes the row right.
+        # `▲ n` sits left of the workspace chips, and the clock closes the row right (the
+        # 2026-12-01 record in `architecture/development-notes.md` places the switcher between
+        # them, inside the measured budget: `workspace.show_switcher` hides it by `display`,
+        # which is why the compose set is constant).
         yield StartButton()
         yield self.buttons_area
         yield SessionButton()
         yield self.tray
+        yield self.switcher
         if self.clock is not None:
             yield self.clock
 
@@ -310,6 +441,15 @@ class Taskbar(Horizontal):
             self.sync_windows(records, active_id)
 
     # -- the strip's own surface ------------------------------------------------------
+
+    def sync_workspaces(self, current: int, count: int) -> None:
+        """Post-P23 enhancement (2026-12-01): push the workspace state into the switcher.
+
+        The same one-way hand as `set_unread`: the WM owns which workspace is shown and how many
+        exist, the screen forwards the pair on every `windows_changed`/`config.changed`, and the
+        switcher diffs. No timer, no poll, and the strip never asks the WM anything (§1).
+        """
+        self.switcher.sync(current, count, self._workspace_settings)
 
     def set_unread(self, unread: int) -> None:
         """P13: the shell's one-way hand of the notify service's unread count (§8: event-driven).

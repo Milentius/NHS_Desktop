@@ -57,10 +57,20 @@ from nhsd.services.theme import ThemeService
 from nhsd.settings import Config, tile_shortcuts
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.panel import DesktopPanel
-from nhsd.shell.taskbar import SessionButton, StartButton, Taskbar, TrayButton, WindowButton
+from nhsd.shell.taskbar import (
+    SessionButton,
+    StartButton,
+    Taskbar,
+    TrayButton,
+    WindowButton,
+    WorkspaceSwitcher,
+)
 from nhsd.util.i18n import _
 from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
-from nhsd.widgets.keyhelp import KeyHelpScreen
+# The key-help overlay is imported *in* `action_show_key_help` (post-P23 enhancement 2026-12-01):
+# `widgets/keyhelp.py` now derives its binding table from `WorkspaceScreen.BINDINGS`, and a
+# module-level import here would be a cycle — the derived import direction must stay
+# keyhelp → workspace, never workspace → keyhelp.
 from nhsd.widgets.notifications import NotificationHistoryScreen
 from nhsd.widgets.process import ProcessOutput
 from nhsd.widgets.startmenu import StartMenuScreen, group_apps
@@ -355,8 +365,10 @@ class WorkspaceScreen(Screen):
             id="window-layer",
         )
         # Post-P23 enhancement: the clock moved with `shell.show_clock` to the taskbar's right
-        # end; the panel no longer paints a time.
-        yield Taskbar(show_clock=shell.show_clock)
+        # end; the panel no longer paints a time. The workspace switcher is always composed and
+        # `workspace.show_switcher` gates its visibility (2026-12-01), so the settings section
+        # object — the live one, §6 — travels with the strip.
+        yield Taskbar(show_clock=shell.show_clock, workspace_settings=self._config.workspace)
 
     # -- wiring --------------------------------------------------------------------
 
@@ -485,6 +497,9 @@ class WorkspaceScreen(Screen):
         taskbar.sync_windows(visible, getattr(self._manager.active, "id", None))
         # Layout refactor: the `ws n/m` marker rides the panel's hint line now (§2).
         self.query_one(DesktopPanel).set_workspace(current, self._manager.workspace_count)
+        # Post-P23 enhancement (2026-12-01): the taskbar's switcher gets the same pair the panel
+        # marker reads — one hand, one sync, the widget diffing labels and colours itself (§8).
+        taskbar.sync_workspaces(current, self._manager.workspace_count)
         self._sync_tray(taskbar)
 
     def _sync_tray(self, taskbar: "Optional[Taskbar]" = None) -> None:
@@ -536,8 +551,16 @@ class WorkspaceScreen(Screen):
         if self._manager is not None:
             self._manager.set_workspace_count(self._config.shell.workspaces)
             # §11 P20: `shell.layout` is the mode a workspace *boots* in, so a change follows the
-            # workspaces nobody toggled and leaves a hand-tiled one exactly as the user left it.
+            # workspaces nobody toggled and leaves a hand-tiled one alone, because a settings edit
+            # must not quietly undo something the user did with the keyboard.
             self._manager.set_default_layout(self._config.shell.layout)
+            # Post-P23 enhancement (2026-12-01): the taskbar switcher reads `workspace.*` straight
+            # off the live section, so one strip sync after a config change lands the visibility
+            # gate, the recolours and a grown/shrunk entry count — all LIVE, no restart, and the
+            # widget diffs what actually changed before writing anything (§8). `set_workspace_count`
+            # already publishes when the count moved; this covers the settings that moved without
+            # touching the window model.
+            self._sync_taskbar()
 
     def _apply_theme(self) -> None:
         """Register discovered themes and switch to the selected one — live (§11 P6)."""
@@ -1031,6 +1054,12 @@ class WorkspaceScreen(Screen):
         # function has a keyboard route; the click is the optional second one).
         self.action_show_notifications()
 
+    def on_workspace_switcher_switched(self, event: WorkspaceSwitcher.Switched) -> None:
+        # Post-P23 enhancement (2026-12-01): the taskbar's `[n]` chip is the mouse door onto
+        # *exactly* the action the `alt+N` bindings call — one mechanism (§1: the strip reports,
+        # the screen acts; the WM's range check answers an out-of-range index by doing nothing).
+        self.action_switch_workspace(event.index)
+
     def on_start_button_clicked(self, event: StartButton.Clicked) -> None:
         # The taskbar's `◆ start` is the mouse door to the categorised menu — the same registry
         # list `ctrl+p` serves from the keyboard (post-P23 enhancement; §1: the strip reports,
@@ -1177,6 +1206,8 @@ class WorkspaceScreen(Screen):
         return self.window_manager.close(record)
 
     def action_show_key_help(self) -> None:
+        from nhsd.widgets.keyhelp import KeyHelpScreen  # lazy: see the note at the imports
+
         if isinstance(self.app.screen, KeyHelpScreen):
             return
         self.app.push_screen(KeyHelpScreen())

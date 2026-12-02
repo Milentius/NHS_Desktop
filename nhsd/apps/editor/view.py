@@ -33,6 +33,21 @@ squiggles from an *open* window through `config.changed`, no restart. No hunspel
 dictionaries, no tmpfs, a wrong dictionary name, a stalled child — every one degrades to no
 squiggles plus one status word, never an exception, never a dialog, never a blocked loop (§8).
 
+§11 Phase B1 adds the **local AI chat panel** on the same rules, with `services/ai.py` as the
+transport (stdlib `urllib.request`, one POST, no streaming — design in `docs/ai-integration.md`
+§0c). `f9` — app-local, free at both layers, the same chord family as f2/f8 — toggles a shared
+`widgets/ai_chat.py` region inside this window: one prompt field, one response pane, and exactly
+`Insert` and `Clear`. Requests run on an exclusive worker group (`editor-ai`) over
+`asyncio.to_thread`, so no socket is ever touched from the loop; a second submit while a request
+is in flight is ignored, a second `f9` closes the panel mid-request, and closing the *window*
+cancels the worker (the request thread itself is bounded by the service's socket timeout — B1
+spawns no process, so there is no child to reap, only a thread that always ends). `Insert` places
+the answer through `TextArea.insert` — the same edit door typing uses — so it dirties, repaints
+and **undoes as one step**, at character offsets that hold for multibyte text. Below the panel's
+own floor the toggle declines and says *widen the window*; if the assistant is off or the endpoint
+silent, the panel still opens and says exactly why in one line. Nothing — prompt, answer, URL
+credentials — is ever written to disk or logged.
+
 Keys (also on the hint line): `ctrl+o` open, `ctrl+s` save, `ctrl+j` save as
 (`ctrl+shift+s` also answers on kitty-protocol terminals; classic control bytes cannot express
 Ctrl+Shift+letter — §0 P6 addendum). `ctrl+s` is the
@@ -75,12 +90,14 @@ from textual.worker import NoActiveWorker, get_current_worker
 
 from nhsd.apps.editor.text_area import EditorTextArea, find_backward, find_forward, plan_replacements
 from nhsd.services import spellcheck
+from nhsd.services.ai import AiErrorKind, AiService, AiState
 from nhsd.services.files import DocumentSave, FileService
 from nhsd.services.notify import Severity
-from nhsd.settings import EditorSettings
+from nhsd.settings import AiSettings, EditorSettings
 from nhsd.util import osc52
 from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit, strip_control
+from nhsd.widgets.ai_chat import AI_PANEL_MIN_COLS, AI_PANEL_MIN_ROWS, AiChatPanel
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -151,6 +168,18 @@ SPELL_TIMEOUT_SECONDS = 3.0
 DIRTY_MARK = "[red]● " + _("modified") + "[/red]"
 CLEAN_MARK = "[green]○ " + _("saved") + "[/green]"
 
+# -- §11 Phase B1: the AI chat panel's place in the window ---------------------------------------
+#
+# The panel's own floor lives with the widget (`widgets/ai_chat.py`); what the *view* owns is the
+# rest of the vertical flow the panel must fit inside without hiding anything: the status row, the
+# hint row, and at least two rows of document (one to see, one to keep your place in). 4 + (7)
+# means the editor content area needs 11 rows: a 46×13-class window yields 10, so the panel
+# declines there by BOTH floors — exactly the brief's "keep MINIMUM_SIZE (32, 8) and the existing
+# 46×13 resilience tests passing; the panel must simply decline to appear".
+
+#: Rows the editor flow spends besides the panel: status, hint, and two of text.
+AI_PANEL_CHROME_ROWS = 4
+
 def parse_position(text: str) -> Optional[tuple[int, Optional[int]]]:
     """Parse a user-typed `line` or `line:col` into 1-based (line, column|None), else None.
 
@@ -201,7 +230,8 @@ HINT = (
     "[dim]"
     + _(
         "ctrl+o open · ctrl+s save · ctrl+j save as · ctrl+c copy · ctrl+x cut · "
-        "ctrl+/ find · ctrl+] prev · ctrl+6 next · ctrl+end replace · ctrl+home goto · f2 wrap · f8 spell"
+        "ctrl+/ find · ctrl+] prev · ctrl+6 next · ctrl+end replace · ctrl+home goto · "
+        "f2 wrap · f8 spell · f9 ai"
     )
     + "[/dim]"
 )
@@ -283,6 +313,14 @@ class EditorView(Vertical):
         # chord owns it; the IDE's f8 is bound inside the IDE view, a different window), so it
         # bubbles from the focused text area to this view like the wrap toggle and the search chords.
         Binding("f8", "spell_suggest", _("Spelling")),
+        # §11 Phase B1: the AI chat panel, app-local exactly like f2/f8. `TextArea` binds f5/f6/f7
+        # and the focused `Input` in the panel consumes only printables (function keys bubble —
+        # the same measured 8.2.8 behaviour f2/f8 ride), no desktop chord owns f9 (workspace
+        # bindings are ctrl/alt/tab families), and the IDE's f9 *Check* lives inside the IDE view:
+        # two apps, two windows, one key each, no competition. No menu bar, no new window class:
+        # the panel is a region of this window (§2: the editor stays at three files, the widget
+        # itself lives in widgets/ai_chat.py as the shared piece the future IDE pane re-uses).
+        Binding("f9", "toggle_ai", _("AI panel")),
         # Escape parks the one-off status note (busy/errors); keys stay with the TextArea otherwise.
         Binding("escape", "clear_note", _("Clear")),
     ]
@@ -350,6 +388,13 @@ class EditorView(Vertical):
         self._spell_unavailable = False  # no hunspell / no dictionaries: stop spawning, say so once
         self._spell_noted = False        # degradation reports land in the status line, once each
         self._spell_config_subscribed = False
+        # §11 Phase B1 AI panel state (docs/ai-integration.md §0c). The widget owns the visible
+        # facts (prompt, answer, the one-line note); the view owns the *drive*: the panel
+        # reference, the in-flight latch the panel is told through `set_busy`, and this window's
+        # reuse of the existing `config.changed` subscription for the AI trio. Nothing here is
+        # persisted, and nothing here writes prompt or answer bytes anywhere (§9).
+        self._ai_panel: Optional[AiChatPanel] = None
+        self._ai_busy = False
 
     def _worker(self):
         """The running worker, or None — the same seam the P4/P5 list views use to spot a cancel.
@@ -440,6 +485,23 @@ class EditorView(Vertical):
         # own PR_SET_PDEATHSIG + group-kill `shutdown()` is the whole-desktop backstop.
         self._cancel_spell_timer()
         self._unsubscribe_spell_config()
+        # §11 Phase B1: the AI workers died above with every other worker (the `editor-ai` group
+        # has no child to reap — this feature spawns nothing). The view only drops its reference;
+        # the DOM goes with the window, and the request thread ends inside its own socket bound.
+        self._ai_panel = None
+        self._ai_busy = False
+
+    def on_resize(self, event) -> None:
+        """§11 Phase B1: a window shrunk past the panel's floor loses the **panel**, never the
+        text — status and hint keep their rows and the document keeps the space. The toggle
+        declines to open below the floor; keeping the panel open through a smaller resize would
+        be the overlay this rule forbids, so it closes with one status word."""
+        if self._ai_panel is not None:
+            width, height = event.size
+            if width < AI_PANEL_MIN_COLS or height < AI_PANEL_MIN_ROWS + AI_PANEL_CHROME_ROWS:
+                self._close_ai_panel()
+                self._note = _("AI panel closed — window too small")
+                self._paint_status()
 
     def initial_focus(self) -> Optional[EditorTextArea]:
         """The window's keyboard belongs to the text (§4 `Window.focus_content`)."""
@@ -1118,8 +1180,23 @@ class EditorView(Vertical):
 
         The spelling pair lives in `editor` since the settings move (dictionary checks are an
         editor behaviour, not an AI provider); the delivered Config is read directly so this
-        path answers the same object the Control Panel just applied.
+        path answers the same object the Control Panel just applied. §11 Phase B1 shares the
+        one subscription for the AI trio: an open panel re-reads its one-line why, and a
+        switch-off takes its in-flight request with it.
         """
+        # §11 Phase B1 first, because the spellcheck branch below may early-return (§1: one
+        # subscription, honest ordering — the AI rows are LIVE because `services/ai.py` reads
+        # this very section object on every request).
+        ai = getattr(config, "ai", None)
+        if ai is not None and self._ai_panel is not None:
+            if not ai.enabled and self._ai_busy:
+                # Turning the assistant off mid-ask: the network gate is the service's, the
+                # *result* gate is ours — the worker goes, the panel keeps its cleared state.
+                self._ai_busy = False
+                for worker in self.workers:
+                    if worker.group == "editor-ai":
+                        worker.cancel()
+            self._probe_ai(self._ai_panel)
         settings = getattr(config, "editor", None)
         if settings is None:  # pragma: no cover - a Config without the editor section predates this feature
             return
@@ -1417,6 +1494,189 @@ class EditorView(Vertical):
         area.replace(value, (row, start), (row, end), maintain_selection_offset=False)
         self._note = _("replaced with {word}").format(word=fit(strip_control(value), 20))
         self._paint_status()
+
+    # -- §11 Phase B1: local AI chat panel (docs/ai-integration.md §0c) ----------------------
+    #
+    # `f9` toggles the shared `AiChatPanel` region; the network drive lives on this view's
+    # workers and the widget stays presentation (`widgets/ai_chat.py`): enter → `Submitted` →
+    # exclusive `editor-ai` worker → `asyncio.to_thread(service.chat, …)`, so no socket is ever
+    # touched from the loop; the answer returns through `set_response` and every failure is one
+    # `set_note` line. `Insert` is the view's job: one `TextArea.insert` through the same edit
+    # door typing uses (one undo step, dirty flag, revision bump), so the undo machine stays
+    # exactly what Textual built. A window or panel that dies mid-request discards the answer at
+    # the worker's result gate, and the parked thread ends on its own inside
+    # `ai.REQUEST_TIMEOUT_SECONDS` — B1 spawns nothing, so there is no stray process by
+    # construction; the thread bound is the honest half of the cancellation story (§8).
+
+    def _ai_service(self) -> AiService:
+        """The transport, against the **live** `config.ai` section.
+
+        The Control Panel `setattr`s that same object, so an `enabled`/`base_url`/`model` edit
+        reaches the *next* request without a restart or re-wiring — this is why the AI rows'
+        apply tag is `LIVE` (the settings view's table names it). A desktop built without the
+        section (a bare harness) gets the shipped defaults, which means `enabled=False`: no
+        network, ever.
+        """
+        config = getattr(self._desktop, "config", None)
+        section = getattr(config, "ai", None)
+        return AiService(section if section is not None else AiSettings())
+
+    def action_toggle_ai(self) -> None:
+        """f9 — open or close the chat region (the binding's comment carries the key proof)."""
+        if self._loading:
+            return  # mid chunked-load: buffer and layout are not settled (§11 P6)
+        if isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
+            return  # a modal owns the keyboard; nothing rearranges beneath it (§6)
+        if self._ai_panel is not None:
+            self._close_ai_panel()
+            return
+        width, height = self.content_size  # this view's region inside the window chrome
+        if width < AI_PANEL_MIN_COLS or height < AI_PANEL_MIN_ROWS + AI_PANEL_CHROME_ROWS:
+            # The panel's own floor is not reached: decline, never overlay (§2's floor rule —
+            # the existing controls keep their rows, and the user gets one line naming the fix).
+            self._report(
+                _("AI panel needs more room — widen and raise this editor window"),
+                severity="warning",
+                title=_("AI"),
+            )
+            return
+        status_row = self.query_one("#editor-status", Static)
+        panel = AiChatPanel()
+        self._ai_panel = panel
+        self.mount(panel, before=status_row)  # between text and status: nothing moves or hides
+        self._probe_ai(panel)
+
+    def _close_ai_panel(self) -> None:
+        panel, self._ai_panel = self._ai_panel, None
+        self._ai_busy = False
+        for worker in self.workers:
+            if worker.group and worker.group.startswith("editor-ai"):
+                worker.cancel()  # the answer is discarded; the thread drains on its own bound
+        if panel is not None:
+            panel.remove()
+
+    def _probe_ai(self, panel: AiChatPanel) -> None:
+        """Ask the endpoint for its status (off the loop) to set this panel's one-line why."""
+        self.run_worker(self._ai_status_worker(panel), exclusive=True, group="editor-ai-status")
+
+    async def _ai_status_worker(self, panel: AiChatPanel) -> None:
+        service = self._ai_service()
+        status = await asyncio.to_thread(service.status)
+        if self._torn_down or self._ai_panel is not panel:
+            return  # the panel closed or re-opened; this answer belongs to nobody
+        kind, message = self._ai_status_note(service, status)
+        panel.set_note(kind, message)
+
+    def _ai_status_note(self, service: AiService, status) -> tuple[str, str]:
+        """The status → one line naming the why or the ready. Templates are marked, data is
+        inserted after translation (§P21's order; the host arrives credential-free from
+        `AiService.origin()`, the model name through `strip_control`/`fit`)."""
+        if status.state is AiState.DISABLED:
+            return "disabled", _("AI is off — turn it on in Control Panel ▸ AI")
+        if status.state is AiState.UNREACHABLE:
+            origin = service.origin()
+            if not origin:
+                return "unreachable", _("AI endpoint is not configured — set it in Control Panel ▸ AI")
+            return "unreachable", _("cannot reach {endpoint} — is Ollama running?").format(endpoint=origin)
+        if status.state is AiState.MODEL_MISSING:
+            return (
+                "model_missing",
+                _("model {name} is not on that endpoint — pick one in Control Panel ▸ AI").format(
+                    name=fit(strip_control(status.configured), 40)
+                ),
+            )
+        if not status.configured:
+            return "no_model", _("No model configured — set one in Control Panel ▸ AI")
+        return "ready", _("ready · {model}").format(model=fit(strip_control(status.configured), 40))
+
+    def on_ai_chat_panel_submitted(self, event: AiChatPanel.Submitted) -> None:
+        panel = self._ai_panel
+        if panel is None or self._ai_busy or self._loading or self._replacing:
+            return  # in-flight ignores a second submit (the panel is mute too); the buffer must
+        # be settled before an answer can honestly be inserted into it
+        self._ai_busy = True
+        panel.set_busy(True)
+        self.run_worker(
+            self._ai_chat_worker(panel, event.prompt), exclusive=True, group="editor-ai"
+        )
+
+    async def _ai_chat_worker(self, panel: AiChatPanel, prompt: str) -> None:
+        service = self._ai_service()
+        reply = None
+        try:
+            reply = await asyncio.to_thread(service.chat, prompt)
+        except asyncio.CancelledError:
+            raise  # window/panel teardown or a superseded ask: the answer belongs to nobody
+        except Exception as error:  # noqa: BLE001 - the AI must never crash an editor (§6)
+            LOG.debug("ai chat degraded: %s", type(error).__name__)
+        if self._torn_down or self._ai_panel is not panel:
+            return  # the panel closed while the request ran: no paint, no note (§0 P4 guard)
+        self._ai_busy = False
+        panel.set_busy(False)
+        if reply is None:
+            panel.set_note("bad_response", _("the AI request failed"))
+            return
+        if reply.error is not None:
+            panel.set_note(*self._ai_error_note(service, reply.error))
+            return
+        panel.set_response(reply.text, reply.truncated)
+
+    def _ai_error_note(self, service: AiService, error) -> tuple[str, str]:
+        """One `AiErrorKind` → one line. The service raises nothing, so this table *is* the
+        panel's entire failure surface — same degradation grammar as `_ai_status_note`, seen
+        from the request side (§6: say why, in one line, never a traceback)."""
+        kind = error.kind
+        if kind is AiErrorKind.DISABLED:
+            return "disabled", _("AI is off — turn it on in Control Panel ▸ AI")
+        if kind is AiErrorKind.NOT_CONFIGURED:
+            return "no_model", _("No model configured — set one in Control Panel ▸ AI")
+        if kind is AiErrorKind.EMPTY_PROMPT:
+            return "empty", _("Nothing was asked")
+        if kind is AiErrorKind.PROMPT_TOO_LARGE:
+            return "too_large", _("prompt too long — {detail}").format(
+                detail=fit(strip_control(error.detail), 120)
+            )
+        if kind is AiErrorKind.TIMEOUT:
+            return "timeout", _("no answer in time — {detail}").format(
+                detail=fit(strip_control(error.detail), 120)
+            )
+        if kind is AiErrorKind.UNREACHABLE:
+            return "unreachable", _("cannot reach {endpoint} — is Ollama running?").format(
+                endpoint=service.origin() or "the endpoint"
+            )
+        if kind is AiErrorKind.MODEL_MISSING:
+            return (
+                "model_missing",
+                _("the configured model is not on that endpoint — pick one in Control Panel ▸ AI"),
+            )
+        return "bad_response", _("the endpoint answered badly — {detail}").format(
+            detail=fit(strip_control(error.detail), 120)
+        )
+
+    def on_ai_chat_panel_insert_requested(self, event: AiChatPanel.InsertRequested) -> None:
+        """`Insert` — place the answer **at the cursor**, nowhere else (B1 states no
+        insert-at-beginning or insert-at-end)."""
+        area = self.area
+        panel = self._ai_panel
+        if area is None or panel is None or self._loading or self._replacing or self._ai_busy:
+            return
+        text = panel.response_text
+        if not text:
+            return  # no answer yet: honest no-op, not an empty insertion
+        # The same edit door typing uses: `TextArea.insert` posts `Changed`, dirties the buffer,
+        # bumps the spellcheck revision, and is ONE history step (one ctrl+z reverses it).
+        # Offsets are characters (`Document` indexes `str`), so a multibyte buffer lands right.
+        area.insert(text, location=area.cursor_location, maintain_selection_offset=False)
+        self._note = _("inserted at cursor")
+        self._paint_status()
+
+    def on_ai_chat_panel_cleared(self, event: AiChatPanel.Cleared) -> None:
+        # The panel has emptied itself; this door drops the *worker*: an answer to a question
+        # the user just erased must not repaint the cleared surface (§6: every answer ends).
+        self._ai_busy = False
+        for worker in self.workers:
+            if worker.group == "editor-ai":
+                worker.cancel()
 
     # -- clipboard (§11 P9) ---------------------------------------------------------------
 

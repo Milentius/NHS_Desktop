@@ -1,0 +1,899 @@
+"""§11 Phase B1 — local AI chat: typed service errors, settings, the editor's f9 panel.
+
+Four layers, each tested where it lives (the Phase A file is the structural model):
+
+* `BoundsAndShapeTest` / `FakeTransportTest` — the service's whole failure contract, **offline**
+  with an injected opener: every `AiErrorKind` mapped from the real exception shapes urllib
+  raises, the prompt/response caps, the disabled gate, credential scrubbing, and the promise that
+  *no* auth header and *no* oversized prompt ever reaches the wire. These are the mandatory
+  offline tests the B1 brief names.
+* `StallEndpointTest` — a **real TCP socket server** that accepts and never answers, on
+  127.0.0.1 (loopback only, no internet, no Ollama needed): the timeout paths run on actual
+  sockets, exactly like Phase A's stalled-hunspell case.
+* `OllamaLiveTest` — the live local endpoint: model discovery, a real completion, a missing
+  model. The whole class skips with an explicit reason when nothing is listening on
+  127.0.0.1:11434 (a listening server with zero pulled models skips the chat cases on its own).
+* `AiPanelWidgetTest` / `AiPanelDesktopTest` — the shared panel and its editor wiring: f9
+  toggles (also from inside the prompt field), the panel declines to open below its own minimum
+  and names the fix, the disabled/unreachable one-liners, busy ignores second submits, Insert
+  lands at the cursor **in a buffer containing multibyte characters** and one undo reverses it,
+  a window closed mid-request leaves no in-flight thread and no child process, and nothing the
+  feature shows ever reaches disk or log (canary probe).
+
+Test seams are the Phase A family: module constants patched with `mock.patch.object` (the
+service reads its bounds at call time), and `EditorView`'s `AiService` name swapped for a
+subclass that injects a fake opener — the real service code still runs every path.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import os
+import shutil
+import socket
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from textual.widgets import Button, Input, Static
+
+from nhsd.app import NhsdApp
+from nhsd.apps.editor import view as editor_view_module
+from nhsd.apps.editor.view import EditorView
+from nhsd.services import ai
+from nhsd.services.ai import (
+    MAX_PROMPT_CHARS,
+    MAX_RESPONSE_BYTES,
+    MAX_RESPONSE_CHARS,
+    AiService,
+    AiState,
+    AiErrorKind,
+)
+from nhsd.settings import AiSettings
+from nhsd.widgets.ai_chat import AI_PANEL_MIN_COLS, AI_PANEL_MIN_ROWS, AiChatPanel
+from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
+from tests.helpers import close_nhsd_handlers, wait_until
+from tests.test_editor import desktop_env  # the editor suite's own throwaway-XDG recipe
+
+#: B1's whole live layer is one optional local server. Probe it the way the feature does: if
+#: nothing answers /api/tags in a second, the live class skips — loudly, and with a reason.
+OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+def _ollama_listening() -> bool:
+    try:
+        with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=1.0) as response:
+            json.loads(response.read(4096).decode("utf-8", "replace"))
+        return True
+    except Exception:  # noqa: BLE001 - every answer-nothing shape is a skip, not a failure
+        return False
+
+
+HAS_OLLAMA = _ollama_listening()
+
+
+def reply_body(text: str) -> io.BytesIO:
+    return io.BytesIO(json.dumps({"message": {"role": "assistant", "content": text}}).encode())
+
+
+def tags_body(*names: str) -> io.BytesIO:
+    return io.BytesIO(json.dumps({"models": [{"name": name} for name in names]}).encode())
+
+
+class _Spy:
+    """A fake opener: records every call, raises or answers as the test says."""
+
+    def __init__(self, respond=None, raises=None):
+        self.calls: list = []
+        self.respond = respond
+        self.raises = raises
+
+    def __call__(self, request, timeout=None):
+        self.calls.append((request, timeout))
+        if self.raises is not None:
+            raise self.raises
+        if self.respond is not None:
+            return self.respond(request)
+        return io.BytesIO(b"{}")
+
+
+# -- bounds and the never-touch-the-wire rules (pure, offline) ---------------------------------
+
+
+class BoundsAndShapeTest(unittest.TestCase):
+    def test_disabled_blocks_every_network_call(self):
+        spy = _Spy()  # any call is recorded; the assertion below is that none happens
+        service = AiService(AiSettings(enabled=False, model="q:1"), opener=spy)
+        self.assertIs(service.status().state, AiState.DISABLED)
+        self.assertIs(service.chat("anything").error.kind, AiErrorKind.DISABLED)
+        self.assertEqual(service.models(), ())
+        self.assertEqual(spy.calls, [], "enabled=False must touch the network not once")
+
+    def test_no_model_configured_is_refused_before_the_wire(self):
+        spy = _Spy()
+        service = AiService(AiSettings(enabled=True, model=""), opener=spy)
+        self.assertIs(service.chat("hello?").error.kind, AiErrorKind.NOT_CONFIGURED)
+        self.assertEqual(spy.calls, [])
+
+    def test_empty_prompt_is_typed_not_sent(self):
+        spy = _Spy()
+        service = AiService(AiSettings(enabled=True, model="q:1"), opener=spy)
+        for blank in ("", "   ", "\t\n "):
+            self.assertIs(service.chat(blank).error.kind, AiErrorKind.EMPTY_PROMPT, repr(blank))
+        self.assertEqual(spy.calls, [])
+
+    def test_oversized_prompt_is_refused_before_the_wire(self):
+        spy = _Spy()
+        service = AiService(AiSettings(enabled=True, model="q:1"), opener=spy)
+        reply = service.chat("x" * (MAX_PROMPT_CHARS + 1))
+        self.assertIs(reply.error.kind, AiErrorKind.PROMPT_TOO_LARGE)
+        self.assertIn(str(MAX_PROMPT_CHARS), reply.error.detail)
+        self.assertEqual(spy.calls, [], "the cap exists so no unbounded body is ever posted")
+
+    def test_origin_and_errors_never_carry_credentials(self):
+        settings = AiSettings(
+            enabled=True, model="q:1", base_url="http://secretuser:s3cret@127.0.0.1:9"
+        )
+        service = AiService(
+            settings, opener=_Spy(raises=urllib.error.URLError(ConnectionRefusedError()))
+        )
+        self.assertEqual(service.origin(), "http://127.0.0.1:9")
+        status = service.status()
+        self.assertIs(status.state, AiState.UNREACHABLE)
+        blob = repr(status) + repr(status.error) + service.origin()
+        for leak in ("secretuser", "s3cret"):
+            self.assertNotIn(leak, blob, "userinfo must never reach a UI/log string")
+
+    def test_origin_rebrackets_ipv6_literals(self):
+        service = AiService(AiSettings(enabled=True, base_url="http://[::1]:11434"))
+        self.assertEqual(service.origin(), "http://[::1]:11434")
+
+    def test_no_authorization_header_is_ever_built(self):
+        spy = _Spy(respond=lambda request: reply_body("ok"))
+        service = AiService(
+            AiSettings(enabled=True, model="q:1", api_key="sk-should-not-travel"), opener=spy
+        )
+        service.chat("hello")
+        request = spy.calls[-1][0]
+        self.assertIsNone(request.get_header("Authorization"), "B1 sends no auth header, ever")
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertNotIn("sk-should-not-travel", repr(request))
+
+
+# -- the typed-error mapping table (fake transport, offline) ------------------------------------
+
+
+class FakeTransportTest(unittest.TestCase):
+    def _service(self, settings=None, **kw) -> AiService:
+        return AiService(settings or AiSettings(enabled=True, model="q:1"), **kw)
+
+    def test_chat_reads_the_message_content_verbatim(self):
+        service = self._service(opener=_Spy(respond=lambda request: reply_body("  hi there  ")))
+        reply = service.chat("ask")
+        self.assertIsNone(reply.error)
+        self.assertEqual(reply.text, "  hi there  ")
+        self.assertFalse(reply.truncated)
+
+    def test_chat_body_is_the_pinned_minimal_shape(self):
+        # One POST, one user message, whole answer, plain output — the body is a contract the
+        # tests hold fixed, so no later edit can quietly grow it into a context payload.
+        spy = _Spy(respond=lambda request: reply_body("ok"))
+        self._service(opener=spy).chat("why?")
+        request = spy.calls[-1][0]
+        self.assertTrue(request.full_url.endswith("/api/chat"))
+        self.assertEqual(
+            json.loads(request.data.decode("utf-8")),
+            {
+                "model": "q:1",
+                "messages": [{"role": "user", "content": "why?"}],
+                "stream": False,
+                "think": False,
+            },
+        )
+
+    def test_generate_shape_is_understood_too(self):
+        service = self._service(
+            opener=_Spy(respond=lambda request: io.BytesIO(json.dumps({"response": "gen"}).encode()))
+        )
+        self.assertEqual(service.chat("ask").text, "gen")
+
+    def test_oversized_response_truncates_with_the_flag(self):
+        big = "y" * (MAX_RESPONSE_CHARS + 5)
+        service = self._service(opener=_Spy(respond=lambda request: reply_body(big)))
+        reply = service.chat("ask")
+        self.assertEqual(len(reply.text), MAX_RESPONSE_CHARS)
+        self.assertTrue(reply.truncated, "truncation is reported, never silent")
+
+    def test_malformed_json_is_bad_response(self):
+        service = self._service(opener=_Spy(respond=lambda request: io.BytesIO(b"<html>nope")))
+        self.assertIs(service.chat("ask").error.kind, AiErrorKind.BAD_RESPONSE)
+
+    def test_wrong_field_types_are_bad_response(self):
+        for payload in (b'{"message": {"content": 42}}', b'{"message": "x"}', b"[1, 2]", b"{}"):
+            service = self._service(
+                opener=_Spy(respond=lambda request, p=payload: io.BytesIO(p))
+            )
+            self.assertIs(service.chat("ask").error.kind, AiErrorKind.BAD_RESPONSE, payload)
+
+    def test_timeout_shapes_map_to_timeout(self):
+        for error in (TimeoutError(), urllib.error.URLError(TimeoutError())):
+            service = self._service(opener=_Spy(raises=error))
+            self.assertIs(service.chat("ask").error.kind, AiErrorKind.TIMEOUT, repr(error))
+
+    def test_connection_shapes_map_to_unreachable(self):
+        errors = [
+            urllib.error.URLError(ConnectionRefusedError()),
+            urllib.error.URLError(OSError(101, "Network unreachable")),
+            ConnectionRefusedError("bare"),
+            OSError(111, "Connection refused"),
+        ]
+        for error in errors:
+            service = self._service(opener=_Spy(raises=error))
+            self.assertIs(service.chat("ask").error.kind, AiErrorKind.UNREACHABLE, repr(error))
+
+    def test_http_500_is_http_error_and_names_the_code(self):
+        error = urllib.error.HTTPError("http://h/api/chat", 500, "boom", {}, io.BytesIO(b"{}"))
+        reply = self._service(opener=_Spy(raises=error)).chat("ask")
+        self.assertIs(reply.error.kind, AiErrorKind.HTTP_ERROR)
+        self.assertIn("500", reply.error.detail)
+
+    def test_http_404_is_the_model_missing_kind(self):
+        body = io.BytesIO(json.dumps({"error": "model 'q:1' not found"}).encode())
+        error = urllib.error.HTTPError("http://h/api/chat", 404, "Not Found", {}, body)
+        reply = self._service(opener=_Spy(raises=error)).chat("ask")
+        self.assertIs(reply.error.kind, AiErrorKind.MODEL_MISSING)
+        self.assertIn("not found", reply.error.detail)
+
+    def test_status_reads_the_tag_list(self):
+        service = self._service(
+            settings=AiSettings(enabled=True, model=""),  # no configured name: a pure read
+            opener=_Spy(respond=lambda request: tags_body("a:1", "b:2")),
+        )
+        status = service.status()
+        self.assertIs(status.state, AiState.REACHABLE)
+        self.assertEqual(status.models, ("a:1", "b:2"))
+        self.assertEqual(service.models(), ("a:1", "b:2"))
+
+    def test_status_marks_a_missing_configured_model(self):
+        service = self._service(
+            settings=AiSettings(enabled=True, model="ghost:9"),
+            opener=_Spy(respond=lambda request: tags_body("a:1", "b:2")),
+        )
+        status = service.status()
+        self.assertIs(status.state, AiState.MODEL_MISSING)
+        self.assertEqual(status.configured, "ghost:9")
+        self.assertEqual(status.models, ("a:1", "b:2"), "the options that DO exist stay listed")
+
+    def test_status_garbage_is_a_typed_failure(self):
+        service = self._service(opener=_Spy(respond=lambda request: io.BytesIO(b"nonsense")))
+        status = service.status()
+        self.assertIs(status.state, AiState.UNREACHABLE)
+        self.assertIs(status.error.kind, AiErrorKind.BAD_RESPONSE)
+
+    def test_a_flooding_server_is_cut_at_the_read_cap(self):
+        flood = b'{"message": {"content": "' + b"z" * (4 * MAX_RESPONSE_BYTES) + b'"}}'
+        service = self._service(opener=_Spy(respond=lambda request: io.BytesIO(flood)))
+        reply = service.chat("ask")
+        self.assertIsNotNone(reply.error, "the cap turns a flood into a typed answer")
+        self.assertIs(reply.error.kind, AiErrorKind.BAD_RESPONSE)
+
+    def test_nothing_raises_out_of_the_service(self):
+        # The brief's hard rule, hammered: every failure shape answers data, raises nothing.
+        shapes = [
+            TimeoutError(),
+            urllib.error.URLError(OSError()),
+            urllib.error.HTTPError("u", 418, "teapot", {}, io.BytesIO(b"")),
+            ValueError("unexpected transport bug"),
+            RuntimeError("unexpected transport bug"),
+        ]
+        for error in shapes:
+            service = self._service(opener=_Spy(raises=error))
+            reply = service.chat("ask")  # must not raise
+            self.assertTrue(reply.text or reply.error is not None, repr(error))
+
+
+# -- real sockets, no Ollama needed -------------------------------------------------------------
+
+
+class _StallServer:
+    """A TCP listener that accepts and then says nothing — the hung-endpoint shape, for real."""
+
+    def __init__(self) -> None:
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(4)
+        self.port = self._sock.getsockname()[1]
+        self._stop = threading.Event()
+
+    def start(self) -> None:
+        def serve() -> None:
+            self._sock.settimeout(0.2)
+            while not self._stop.is_set():
+                try:
+                    conn, _ = self._sock.accept()
+                except (TimeoutError, OSError):
+                    continue
+                threading.Thread(target=self._hold, args=(conn,), daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+
+    @staticmethod
+    def _hold(conn: socket.socket) -> None:
+        try:
+            conn.recv(65536)  # read the request, answer nothing, sit
+            time.sleep(10)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+class StallEndpointTest(unittest.TestCase):
+    def test_status_times_out_against_a_silent_server(self):
+        server = _StallServer()
+        server.start()
+        self.addCleanup(server.stop)
+        with mock.patch.object(ai, "STATUS_TIMEOUT_SECONDS", 0.3):
+            service = AiService(
+                AiSettings(enabled=True, base_url=f"http://127.0.0.1:{server.port}")
+            )
+            started = time.monotonic()
+            status = service.status()  # real socket, real bound
+        self.assertIs(status.state, AiState.UNREACHABLE)
+        self.assertIs(status.error.kind, AiErrorKind.TIMEOUT)
+        self.assertLess(time.monotonic() - started, 5.0, "the cap must actually cap")
+
+    def test_chat_times_out_against_a_silent_server(self):
+        server = _StallServer()
+        server.start()
+        self.addCleanup(server.stop)
+        with mock.patch.object(ai, "REQUEST_TIMEOUT_SECONDS", 0.3):
+            service = AiService(
+                AiSettings(
+                    enabled=True, model="q:1", base_url=f"http://127.0.0.1:{server.port}"
+                )
+            )
+            reply = service.chat("hello")
+        self.assertIs(reply.error.kind, AiErrorKind.TIMEOUT)
+
+
+# -- live Ollama (skips cleanly when it is not listening) ---------------------------------------
+
+
+@unittest.skipUnless(
+    HAS_OLLAMA,
+    "live AI tests need a listening Ollama on 127.0.0.1:11434 (optional local model server); "
+    "nothing answered /api/tags on this box",
+)
+class OllamaLiveTest(unittest.TestCase):
+    def _live(self) -> tuple[AiService, tuple[str, ...]]:
+        service = AiService(AiSettings(enabled=True, base_url=OLLAMA_URL))
+        status = service.status()
+        self.assertIs(status.state, AiState.REACHABLE, f"live status: {status}")
+        return service, status.models
+
+    def test_live_status_lists_the_models_the_server_really_has(self):
+        _, models = self._live()
+        probe = urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=2)
+        raw = json.loads(probe.read().decode("utf-8", "replace"))
+        self.assertEqual(models, tuple(m["name"] for m in raw.get("models", []) if m.get("name")))
+
+    def test_live_chat_round_trip(self):
+        _, models = self._live()
+        if not models:
+            self.skipTest("Ollama is listening but no model is pulled on this box")
+        # Smallest pulled model, measured from the server's own size field: a cold 4B reasoning
+        # model on an SBC-class box is minutes for one word (measured here: >120 s under suite
+        # load — exactly what REQUEST_TIMEOUT_SECONDS exists to bound), and the timeout path is
+        # already proven offline by StallEndpointTest. What this test pins is the live happy
+        # path; if even the smallest model legitimately times out on this box, that is a load
+        # fact, not a service defect, and it skips with its reason named.
+        probe = urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=2)
+        raw = json.loads(probe.read().decode("utf-8", "replace"))
+        by_name = {m["name"]: int(m.get("size") or 10**15) for m in raw.get("models", []) if m.get("name")}
+        smallest = min(models, key=lambda name: by_name.get(name, 10**15))
+        service = AiService(AiSettings(enabled=True, base_url=OLLAMA_URL, model=smallest))
+        started = time.monotonic()
+        reply = service.chat("Reply with exactly one word: OK")
+        if reply.error is not None and reply.error.kind is AiErrorKind.TIMEOUT:
+            self.skipTest(
+                f"live endpoint answered, but {smallest} did not complete one word within "
+                f"{ai.REQUEST_TIMEOUT_SECONDS:g}s on this box — the timeout bound itself is "
+                "proven offline (StallEndpointTest); this is machine capacity, not a defect"
+            )
+        self.assertIsNone(reply.error, f"live chat failed: {reply.error}")
+        self.assertTrue(reply.text.strip(), "a real completion answered with text")
+        self.assertLessEqual(time.monotonic() - started, ai.REQUEST_TIMEOUT_SECONDS + 5)
+
+    def test_live_missing_model_is_typed_not_raised(self):
+        self._live()  # proves the server itself is up before the missing-model probes
+        missing = AiService(
+            AiSettings(enabled=True, base_url=OLLAMA_URL, model="nhsd-b1-absent/ghost:0")
+        )
+        self.assertIs(missing.status().state, AiState.MODEL_MISSING)
+        self.assertIs(missing.chat("hi").error.kind, AiErrorKind.MODEL_MISSING)
+
+
+# -- the panel widget, bare-mounted ---------------------------------------------------------------
+
+
+class AiPanelWidgetTest(unittest.IsolatedAsyncioTestCase):
+    """The shared widget alone: its surface, its messages, its display hygiene (§9)."""
+
+    async def _mount(self, size=(80, 24)):
+        from textual.app import App
+
+        collected: list = []
+
+        class Harness(App[None]):
+            ENABLE_COMMAND_PALETTE = False
+
+            def on_ai_chat_panel_submitted(self, event):
+                collected.append(("submitted", event.prompt))
+
+            def on_ai_chat_panel_insert_requested(self, event):
+                collected.append(("insert", None))
+
+            def on_ai_chat_panel_cleared(self, event):
+                collected.append(("cleared", None))
+
+            async def on_mount(self) -> None:
+                await self.screen.mount(AiChatPanel())
+
+        app = Harness()
+        session = app.run_test(size=size)
+        pilot = await session.__aenter__()
+        self.addAsyncCleanup(self._close_session, session)
+        await pilot.pause()
+        return app, pilot, app.query_one(AiChatPanel), collected
+
+    @staticmethod
+    async def _close_session(session):
+        try:
+            await session.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - teardown of a torn-down app
+            pass
+
+    async def test_the_surface_is_prompt_response_and_exactly_two_buttons(self):
+        _, _, panel, _ = await self._mount()
+        self.assertIsNotNone(panel.query_one("#ai-prompt", Input))
+        self.assertIsNotNone(panel.query_one("#ai-response", Static))
+        buttons = list(panel.query(Button))
+        self.assertEqual(len(buttons), 2, "exactly Insert and Clear — no third control")
+        self.assertEqual({button.id for button in buttons}, {"ai-insert", "ai-clear"})
+        self.assertEqual({str(button.label) for button in buttons}, {"Insert", "Clear"})
+
+    async def test_blank_prompt_posts_nothing_and_busy_ignores_submits(self):
+        _, pilot, panel, seen = await self._mount()
+        await pilot.press("space", "space")  # a whitespace-only question
+        await pilot.press("enter")
+        await pilot.pause()
+        self.assertEqual(seen, [], "an all-blank prompt asks nothing of the model")
+        panel.set_busy(True)
+        await pilot.press("q")
+        await pilot.press("enter")
+        await pilot.pause()
+        self.assertEqual(seen, [], "a submit while busy is ignored, never queued")
+
+    async def test_enter_submits_insert_posts_and_clear_empties(self):
+        _, pilot, panel, seen = await self._mount()
+        await pilot.press("h", "i")
+        await pilot.press("enter")
+        await pilot.pause()
+        self.assertEqual(seen, [("submitted", "hi")])
+        panel.set_response("answer")
+        await pilot.pause()
+        self.assertFalse(panel.query_one("#ai-insert", Button).disabled)
+        seen.clear()
+        panel.post_message(AiChatPanel.InsertRequested())
+        await pilot.pause()
+        self.assertIn(("insert", None), seen)
+        panel.clear()
+        await pilot.pause()
+        self.assertEqual(panel.response_text, "")
+
+    async def test_busy_clear_while_in_flight_posts_cleared(self):
+        _, pilot, panel, seen = await self._mount()
+        panel.set_busy(True)
+        panel.query_one("#ai-clear", Button).press()
+        await pilot.pause()
+        self.assertIn(("cleared", None), seen)
+        self.assertFalse(panel.busy)
+
+    async def test_response_text_is_data_never_markup_or_controls(self):
+        _, pilot, panel, _ = await self._mount()
+        panel.set_response("[red]not styled[/red]\x1b[31mESC\x1b[0m")
+        await pilot.pause()
+        answer = panel.query_one("#ai-response", Static)
+        plain = getattr(answer.content, "plain", str(answer.content))
+        self.assertIn("[red]not styled[/red]", plain, "markup reaches the screen as literal text")
+        self.assertIn("ESC", plain)
+        self.assertNotIn("\x1b", plain, "control noise is stripped before render")
+
+    async def test_the_note_line_is_always_exactly_one_line(self):
+        _, _, panel, _ = await self._mount()
+        panel.set_note("timeout", "line one\nline two\n" + ("far too long " * 40))
+        note = panel.query_one("#ai-note", Static)
+        plain = note.content if isinstance(note.content, str) else note.content.plain
+        self.assertNotIn("\n", plain, "the why-line is one line by construction (§9/§14)")
+
+
+# -- the editor through the real desktop ------------------------------------------------------------
+
+
+class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
+    """f9, the panel region, the workers and the edit door — in the live window (§3/§8)."""
+
+    size = (100, 30)
+
+    async def asyncSetUp(self) -> None:
+        close_nhsd_handlers()
+        self.addCleanup(close_nhsd_handlers)
+        self._tmp = tempfile.mkdtemp(prefix="nhsd-ai-")
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        self.root = Path(self._tmp)
+        self.patches = mock.patch.dict(os.environ, desktop_env(self.root), clear=False)
+        self.patches.start()
+        self.addCleanup(self.patches.stop)
+        self.app = NhsdApp()
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.workspace: WorkspaceScreen = self.app.screen
+        self.addAsyncCleanup(self._close)
+
+    async def _close(self) -> None:
+        try:
+            await self._session.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - teardown of a torn-down app
+            pass
+
+    async def _open_editor(self, text: str = "alpha\n", name: str = "ai.txt") -> EditorView:
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        window = await self.workspace.context.open_app("editor")
+        self.assertIsNotNone(window)
+        await self.pilot.pause()
+        view = self.workspace.window_manager.record_for_app("editor").content
+        view.open_path(path)
+        self.assertTrue(await wait_until(lambda: view.opens == 1, self.pilot, timeout=10))
+        return view
+
+    def _enable_ai(self, model: str = "q:1", base_url: str = "http://ollama.test") -> None:
+        config = self.workspace.context.config
+        config.ai.enabled = True
+        config.ai.model = model
+        config.ai.base_url = base_url
+
+    def _router(self, *, reply="ANSWER", models=("q:1",), chat_delay=0.0, in_flight=None, calls=None):
+        """A canned Ollama: tags answers the model list, chat answers `reply`."""
+
+        def opener(request, timeout=None):
+            url = request.full_url
+            if calls is not None:
+                calls.append(url)
+            if url.endswith("/api/tags"):
+                return tags_body(*models)
+            if in_flight is not None:
+                in_flight.append(threading.current_thread().name)
+            try:
+                if chat_delay:
+                    time.sleep(chat_delay)
+                return reply_body(reply)
+            finally:
+                if in_flight is not None:
+                    in_flight.clear()
+
+        return opener
+
+    def _serve(self, opener):
+        """Route the view's real `AiService` through `opener` (the service code itself runs)."""
+
+        class Injected(AiService):
+            def __init__(self, settings, *, opener=None):
+                super().__init__(settings, opener=opener or opener_default)
+
+        opener_default = opener
+        return mock.patch.object(editor_view_module, "AiService", Injected)
+
+    async def _panel(self) -> AiChatPanel:
+        self.assertTrue(
+            await wait_until(lambda: self._view()._ai_panel is not None, self.pilot, timeout=5),
+            "the panel never mounted",
+        )
+        return self._view()._ai_panel
+
+    def _view(self) -> EditorView:
+        return self.workspace.window_manager.record_for_app("editor").content
+
+    # -- the key and the region ---------------------------------------------------------
+
+    async def test_f9_is_bound_on_the_view_and_named_on_the_hint_line(self) -> None:
+        self.assertIn("f9", [binding.key for binding in EditorView.BINDINGS])
+        self.assertIn("f9 ai", editor_view_module.HINT)
+
+    async def test_f9_toggles_the_panel_open_and_closed(self) -> None:
+        view = await self._open_editor()
+        self.assertIsNone(view._ai_panel)
+        await self.pilot.press("f9")
+        panel = await self._panel()
+        self.assertIsNotNone(panel.query_one("#ai-prompt", Input))
+        await self.pilot.press("f9")
+        self.assertTrue(await wait_until(lambda: view._ai_panel is None, self.pilot, timeout=5))
+
+    async def test_f9_from_inside_the_prompt_field_still_toggles(self) -> None:
+        """The focused `Input` consumes printables only; f9 bubbles like f2/f8 do (the claim)."""
+        view = await self._open_editor()
+        await self.pilot.press("f9")
+        panel = await self._panel()
+        self.assertIs(self.app.focused, panel.query_one("#ai-prompt", Input))
+        await self.pilot.press("f9")
+        self.assertTrue(await wait_until(lambda: view._ai_panel is None, self.pilot, timeout=5))
+
+    async def test_the_panel_hides_nothing_it_besides_the_text_area(self) -> None:
+        view = await self._open_editor()
+        await self.pilot.press("f9")
+        await self._panel()
+        children = list(view.children)
+        panel = view._ai_panel
+        self.assertIn(panel, children)
+        self.assertLess(
+            children.index(view.area), children.index(panel), "the panel sits below the text"
+        )
+        self.assertLess(
+            children.index(panel),
+            children.index(view.query_one("#editor-status", Static)),
+            "status and hint keep their rows below the panel",
+        )
+        self.assertIsNotNone(view.query_one("#editor-hint", Static))
+
+    async def test_the_panel_declines_to_open_below_its_minimum_and_names_the_fix(self) -> None:
+        view = await self._open_editor()
+        manager = self.workspace.window_manager
+        record = manager.record_for_app("editor")
+        # A window whose content is narrower than the panel floor (the 46x13-class case):
+        manager.apply_desired(record, record.x, record.y, AI_PANEL_MIN_COLS - 6, 12)
+        await self.pilot.pause()
+        before_notes = len(view.notes)
+        await self.pilot.press("f9")
+        await self.pilot.pause()
+        self.assertIsNone(view._ai_panel, "below the panel's own minimum it does not open")
+        self.assertEqual(len(view.notes), before_notes + 1, "one notification, one line")
+        self.assertTrue(
+            any("widen" in note.lower() for note in view.notes),
+            f"the note must name the fix: {view.notes}",
+        )
+
+    # -- the one-line whys ---------------------------------------------------------------
+
+    async def test_a_disabled_assistant_still_opens_the_panel_and_says_why(self) -> None:
+        """Decision 4 default (`enabled=False`): the panel opens, and says the truth in one line."""
+        view = await self._open_editor()
+        await self.pilot.press("f9")
+        panel = await self._panel()
+        self.assertTrue(
+            await wait_until(lambda: panel.note_kind == "disabled", self.pilot, timeout=5),
+            f"status note never landed: kind={panel.note_kind}",
+        )
+        note = panel.query_one("#ai-note", Static)
+        text = note.content if isinstance(note.content, str) else note.content.plain
+        self.assertIn("Control Panel", text, "the line names where to turn it on")
+        self.assertNotIsInstance(self.app.screen, (PromptScreen, ChoiceScreen), "no modal ever")
+
+    async def test_an_unreachable_endpoint_says_so_with_the_origin_only(self) -> None:
+        self._enable_ai(model="q:1", base_url="http://127.0.0.1:9")  # discard port, nothing there
+        view = await self._open_editor()
+        await self.pilot.press("f9")
+        panel = await self._panel()
+        self.assertTrue(
+            await wait_until(lambda: panel.note_kind == "unreachable", self.pilot, timeout=8),
+            f"no unreachable line: kind={panel.note_kind}",
+        )
+        note = panel.query_one("#ai-note", Static)
+        text = note.content if isinstance(note.content, str) else note.content.plain
+        self.assertIn("127.0.0.1:9", text)
+
+    async def test_a_ready_endpoint_lands_a_ready_line_with_the_model(self) -> None:
+        self._enable_ai(model="q:1", base_url="http://ollama.test")
+        with self._serve(self._router()):
+            view = await self._open_editor()
+            await self.pilot.press("f9")
+            panel = await self._panel()
+            self.assertTrue(
+                await wait_until(lambda: panel.note_kind == "ready", self.pilot, timeout=8),
+                f"ready line never arrived: kind={panel.note_kind}",
+            )
+
+    # -- the request lifecycle -------------------------------------------------------------
+
+    async def test_submit_answers_inserts_at_the_cursor_and_one_undo_reverses_it(self) -> None:
+        """The brief's multibyte case, end to end: answer → Insert at the cursor in a buffer of
+        combining-free but non-ASCII text → offsets land in characters → one ctrl+z undoes all."""
+        original = "naïve café ✓\nsecond line\n"
+        self._enable_ai(model="q:1", base_url="http://ollama.test")
+        with self._serve(self._router(reply="A\nB")):
+            view = await self._open_editor(original)
+            await self.pilot.press("f9")
+            panel = await self._panel()
+            prompt = panel.query_one("#ai-prompt", Input)
+            prompt.value = "split here"
+            prompt.post_message(Input.Submitted(prompt, "split here"))
+            self.assertTrue(
+                await wait_until(lambda: panel.response_text == "A\nB", self.pilot, timeout=8),
+                "the answer never reached the panel",
+            )
+            view.area.move_cursor((0, 11))  # between the space and the ✓ (character offsets)
+            panel.post_message(AiChatPanel.InsertRequested())
+            self.assertTrue(
+                await wait_until(
+                    lambda: view.area.text == "naïve café A\nB✓\nsecond line\n",
+                    self.pilot,
+                    timeout=5,
+                ),
+                f"insert landed wrong: {view.area.text!r}",
+            )
+            self.assertTrue(view.dirty, "an insert dirties exactly like typing")
+            # The keyboard goes back to the document before the undo — ctrl+z is the TextArea's
+            # own chord, and while the panel's Input holds focus it edits the prompt, not the buffer.
+            view.area.focus()
+            await self.pilot.pause()
+            await self.pilot.press("ctrl+z")
+            self.assertTrue(
+                await wait_until(lambda: view.area.text == original, self.pilot, timeout=5),
+                "one undo step must reverse one insert",
+            )
+
+    async def test_busy_state_ignores_a_second_submit(self) -> None:
+        calls: list = []
+        self._enable_ai(model="q:1", base_url="http://ollama.test")
+        with self._serve(self._router(reply="later", chat_delay=1.0, calls=calls)):
+            view = await self._open_editor()
+            await self.pilot.press("f9")
+            panel = await self._panel()
+            prompt = panel.query_one("#ai-prompt", Input)
+            prompt.value = "ask once"
+            prompt.post_message(Input.Submitted(prompt, "ask once"))
+            self.assertTrue(
+                await wait_until(lambda: panel.busy, self.pilot, timeout=5), "busy never showed"
+            )
+            prompt.post_message(Input.Submitted(prompt, "ask twice"))  # while the first runs
+            await self.pilot.pause()
+            chats = [url for url in calls if url.endswith("/api/chat")]
+            self.assertEqual(len(chats), 1, "a second submit while busy asks nothing new")
+            self.assertTrue(
+                await wait_until(lambda: panel.response_text == "later", self.pilot, timeout=10)
+            )
+            self.assertFalse(panel.busy)
+
+    async def test_second_f9_closes_the_panel_while_a_request_is_in_flight(self) -> None:
+        self._enable_ai(model="q:1", base_url="http://ollama.test")
+        with self._serve(self._router(reply="too late", chat_delay=2.0)):
+            view = await self._open_editor()
+            await self.pilot.press("f9")
+            panel = await self._panel()
+            prompt = panel.query_one("#ai-prompt", Input)
+            prompt.value = "ask"
+            prompt.post_message(Input.Submitted(prompt, "ask"))
+            await self.pilot.pause()
+            await self.pilot.press("f9")  # toggle closed mid-request
+            self.assertTrue(await wait_until(lambda: view._ai_panel is None, self.pilot, timeout=5))
+            await self.pilot.pause(0.3)
+            self.assertIsNone(
+                view._ai_panel, "a closed panel never re-appears with a stale answer"
+            )
+
+    async def test_closing_the_window_mid_request_leaves_no_inflight_thread_and_no_child(
+        self,
+    ) -> None:
+        in_flight: list = []
+        self._enable_ai(model="q:1", base_url="http://ollama.test")
+        launcher = self.workspace.context.launcher
+        launches_before = len(launcher.launches)
+        with self._serve(self._router(reply="never", chat_delay=2.0, in_flight=in_flight)):
+            view = await self._open_editor("clean buffer\n")
+            await self.pilot.press("f9")
+            panel = await self._panel()
+            prompt = panel.query_one("#ai-prompt", Input)
+            prompt.value = "hang please"
+            prompt.post_message(Input.Submitted(prompt, "hang please"))
+            self.assertTrue(
+                await wait_until(lambda: bool(in_flight), self.pilot, timeout=5),
+                "the request thread never started",
+            )
+            record = self.workspace.window_manager.record_for_app("editor")
+            self.assertTrue(self.workspace.close_window(record))
+            self.assertTrue(
+                await wait_until(lambda: not in_flight, self.pilot, timeout=10),
+                "the request thread must drain on its own bound once nobody wants the answer",
+            )
+            self.assertTrue(
+                await wait_until(lambda: len(list(view.workers)) == 0, self.pilot, timeout=5),
+                "no worker may outlive the window",
+            )
+        # B1 spawns nothing at all (urllib, not argv), so the strongest form holds:
+        self.assertEqual(len(launcher.launches), launches_before, "AI created no child process")
+
+    async def test_nothing_the_panel_carries_reaches_disk_or_the_log(self) -> None:
+        canary_prompt = "CANARY-PROMPT-7q"
+        canary_answer = "CANARY-REPLY-9x"
+        self._enable_ai(model="q:1", base_url="http://ollama.test")
+        records: list = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        handler = Capture()
+        logger = logging.getLogger("nhsd")
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        with self._serve(self._router(reply=canary_answer)):
+            view = await self._open_editor("notes\n")
+            await self.pilot.press("f9")
+            panel = await self._panel()
+            prompt = panel.query_one("#ai-prompt", Input)
+            prompt.value = canary_prompt
+            prompt.post_message(Input.Submitted(prompt, canary_prompt))
+            self.assertTrue(
+                await wait_until(lambda: panel.response_text == canary_answer, self.pilot, timeout=8)
+            )
+        joined = "\n".join(records)
+        for canary in (canary_prompt, canary_answer):
+            self.assertNotIn(canary, joined, "the log must never carry prompt or response text")
+        for path in self.root.rglob("*"):
+            if path.is_file():
+                try:
+                    body = path.read_text(encoding="utf-8", errors="ignore")
+                except OSError:  # pragma: no cover
+                    continue
+                for canary in (canary_prompt, canary_answer):
+                    self.assertNotIn(
+                        canary, body, f"{path}: B1 wrote prompt/response bytes to disk"
+                    )
+
+    async def test_config_changes_move_the_open_panels_line_without_a_restart(self) -> None:
+        """The LIVE tag's promise, on the AI rows: `save() → config.changed` re-probes the panel."""
+        self.workspace.context.config.ai.base_url = "http://ollama.test"
+        view = await self._open_editor()
+        await self.pilot.press("f9")
+        panel = await self._panel()
+        self.assertTrue(
+            await wait_until(lambda: panel.note_kind == "disabled", self.pilot, timeout=5)
+        )
+        with self._serve(self._router()):
+            context = self.workspace.context
+            context.config.ai.enabled = True
+            context.config.ai.model = "q:1"
+            self.assertTrue(await asyncio.to_thread(context.config_service.save))
+            self.assertTrue(
+                await wait_until(lambda: panel.note_kind == "ready", self.pilot, timeout=10),
+                f"the panel did not follow the setting: {panel.note_kind}",
+            )
+            context.config.ai.enabled = False
+            await asyncio.to_thread(context.config_service.save)
+            self.assertTrue(
+                await wait_until(lambda: panel.note_kind == "disabled", self.pilot, timeout=10)
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -44,19 +44,28 @@ What did *not* change is the machinery, and that is the point (§6, §11 P6):
   real colour tier, and selecting one drives exactly the same `theme.name` row the old cycling
   line drove — live repaint included. Editor/IDE colours are separate config sections that only
   their own windows read; painting the panel can never recolour the desktop.
-* **Categories hold exactly what their sections carry.** The AI pane is a declared reserve again:
-  §11 Phase A briefly hosted the spelling controls there, and the move to the **Editor** category
-  (dictionary checks are an editor behaviour, not an AI provider — §2's per-application rule)
-  transferred both rows without touching the table, rail, pane or coverage machinery, then
-  `validate()` migrated the old `ai.spellcheck_*` config keys so a written file keeps its values.
-  The AI pane's lines state what remains unwired and where spelling lives now; introducing rows
-  that persist nothing is what §7 forbids, and every row the panel shows has its consumer
-  (`apps/editor/view.py` for the spelling pair) before it has a knob.
+* **Categories hold exactly what their sections carry.** The AI pane became real with §11 Phase
+  B1: the round trip placeholder → spelling controls → reserve → **provider rows** was absorbed
+  with no change to the table, the rail or the pane machinery — the same `build_rows → validate
+  → _apply → ConfigService.save → config.changed` path every other row takes, now feeding
+  `services/ai.py` through the editor's `f9` chat panel. The model row's options are *discovered*
+  from the endpoint (`GET /api/tags`): the panel probes off the loop at mount (the row's cycle
+  options, state markers and the safety line read that answer) and re-probes off the loop when
+  the row is clicked — one click opens the discovered-names **picker**, a wait line showing while
+  the bounded probe runs — and only falls back to the ordinary free-text prompt, stating the
+  reason in one line, when nothing answers: the theme/dictionaries rule applied to models (§6),
+  no hardcoded list, and the user never has to type a name an awake endpoint could have listed. The spelling pair lives in
+  the **Editor** category (dictionary checks are an editor behaviour, not an AI provider — §2),
+  and `validate()` migrated the old `ai.spellcheck_*` config keys so a written file keeps its
+  values. Every row the panel shows has its consumer before it has a knob — which is why
+  `ai.api_key`, the schema's one reserved nullable field, is deliberately not a row here
+  (categories.py names the exemption; the coverage test pins it).
 
 Keyboard and mouse map (the note line; §5's no-legend rule means nothing here explains the
 State symbols): arrows browse the rail and the pane follows; digits **1–9** jump to a category;
 **enter** (or a left-click) edits the row under the cursor — booleans flip, enums cycle,
-numbers/paths/colours prompt, themes select; **f6** switches the keyboard between rail and pane,
+numbers/paths/colours prompt, themes select, the AI model row opens its discovered picker;
+**f6** switches the keyboard between rail and pane,
 **esc** parks it on the rail; a **right-click** on a row carrying `*` or `-` asks, through the
 house `ConfirmScreen`, whether to restore that one setting's default — right-click on a default
 row, a header or an unselected theme line does nothing at all, and never opens the edit prompt.
@@ -69,7 +78,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Any, Optional, Sequence, Union
 
 from rich.cells import cell_len
 from rich.markup import escape
@@ -79,13 +88,16 @@ from textual import events
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
+from textual.screen import ModalScreen
 from textual.widgets import ListView, ListItem, OptionList, Static
 from textual.widgets.option_list import Option
 
 from nhsd.apps.settings.categories import CATEGORIES, Category
 from nhsd.services import spellcheck
+from nhsd.services.ai import AiService, AiState, AiStatus
 from nhsd.services.theme import builtin_themes_dir, user_themes_dir
 from nhsd.settings import (
+    ANSI_16_COLOURS,
     COLOR_SYSTEM_CHOICES,
     LAYOUT_MODES,
     TERMINAL_MODES,
@@ -94,7 +106,7 @@ from nhsd.settings import (
     validate,
 )
 from nhsd.util.i18n import _
-from nhsd.util.text import fit
+from nhsd.util.text import fit, strip_control
 from nhsd.widgets.dialog import ConfirmScreen, PromptScreen
 
 #: Apply-later tags, in the row's words. The wording is the §11 P6 requirement: "if a setting cannot
@@ -182,11 +194,14 @@ class SettingRow(ListItem):
     Measured on 8.2.8: `ListItem._on_click` posts `ChildClicked` for *every* button — an ordinary
     ListItem would open the edit prompt on a right-click, the exact collision §4 forbids. The
     subclass claims button 3 for itself (stop the event, post a bubbling `ResetRequested`) and
-    leaves every other button on the framework's own left-click path. This overrides a private
-    handler of a version-pinned framework (§0's rule: measure the API you have) — the smallest
-    supported door that keeps both clicks honest, and `tests/test_settings_app.py` proves each
-    button's route through the real event path (`Pilot.click(button=…)` travels
-    `Screen._forward_event`, the same hit-test a live terminal's mouse reports drive).
+    puts the left button on the framework's own path — but stops the event there too, so the same
+    click cannot bubble on and be re-delivered to the inherited handler for a *second* selection
+    (§11 B1 bugfix: without the stop, a bool row toggled twice per click and reverted itself; see
+    the note in `_on_click`). This overrides a private handler of a version-pinned framework (§0's
+    rule: measure the API you have) — the smallest supported door that keeps both clicks honest,
+    and `tests/test_settings_app.py` proves each button's route through the real event path
+    (`Pilot.click(button=…)` travels `Screen._forward_event`, the same hit-test a live terminal's
+    mouse reports drive).
     """
 
     class ResetRequested(Message):
@@ -203,7 +218,177 @@ class SettingRow(ListItem):
             event.prevent_default()
             self.post_message(SettingRow.ResetRequested(self))
             return
+        # §11 B1 bugfix (box report): the left path must ALSO stop the event. `events.Click`
+        # has `bubble=True`; a plain `super()._on_click(event)` posts the row's `_ChildClicked`
+        # (→ one `ListView.Selected`) but then lets the SAME click keep bubbling, where Textual
+        # 8.2.8 delivers it a second time to the inherited `ListItem._on_click`
+        # (`_list_item.py:30`) → a *second* `_ChildClicked` → a *second* `Selected`. `edit()`
+        # then runs twice per physical click. String/enum rows hide it (the first `Selected`
+        # opens a modal that swallows the second), but a boolean row toggles then untoggles back
+        # to its start — `enabled` never reaches disk (False == default ⇒ dropped by
+        # `overrides_of`). Stopping the event here makes one gesture exactly one edit, matching
+        # the button-3 path above. Proven by `tests/test_settings_app.py::
+        # test_a_single_click_on_the_bool_row_toggles_once` (fails if this stop is removed).
+        # The picker doubles as a second witness: with the stop gone,
+        # `test_one_real_click_on_the_model_row_opens_the_picker_once` stacks TWO modal screens
+        # (both `Selected` messages are queued before the first modal mounts, so nothing swallows
+        # them) and fails its exactly-one assertion.
+        event.stop()
+        event.prevent_default()
         super()._on_click(event)
+
+
+@dataclass(frozen=True)
+class ModelPicked:
+    """The picker's success answer: one discovered name, verbatim from the endpoint."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class ModelFallback:
+    """The picker's failure answer: nothing was discovered, and this one line says why.
+    The view turns it into the free-text prompt, so offline config editing keeps working."""
+
+    reason: str
+
+
+class ModelPickerScreen(ModalScreen[Optional[Union[ModelPicked, ModelFallback]]]):
+    """§11 B1 picker: the `ai.model` row opens a dropdown over the endpoint's *discovered* names.
+
+    The house dialog family's shape (the `PromptScreen`/`ChoiceScreen` box: ModalScreen, one
+    bordered container, esc cancels at priority) built on the framework's own selection widget —
+    the same `OptionList` the Control Panel's category rail and the Start menu use, so arrows,
+    enter and a real click all behave like the rest of the desktop (§0: no second selection
+    system). The names are the endpoint's, rendered verbatim: Ollama answers `qwen3.5:0.8b` and
+    a LAN LM Studio answers `qwen/qwen3.5:0.8b`, so provider naming differences disappear because
+    the list is not typed and not rewritten (§6's data-at-its-source rule, the theme/dictionary
+    mechanism applied to a network source).
+
+    The screen starts **busy** because a click probes the endpoint afresh — the list a picker
+    shows should be the endpoint's *now*, not the panel's mount-time memory. The wait is short by
+    construction: `services/ai.py` caps status probes at `STATUS_TIMEOUT_SECONDS` (2 s), and it
+    reads as intended because the busy line says so until the answer lands (§8: a bounded wait
+    with a visible reason, never a silent hang). An endpoint that is off, down or empty dismisses
+    with a `ModelFallback` naming the why; the view then opens the ordinary free-text prompt, so
+    offline editing never becomes impossible because a server is asleep (§6).
+    """
+
+    DEFAULT_CSS = """
+    ModelPickerScreen {
+        align: center middle;
+    }
+    ModelPickerScreen > #model-box {
+        width: 70%;
+        min-width: 46;
+        max-width: 100%;
+        height: auto;
+        padding: 0 1;
+        border: round $primary;
+        background: $surface;
+    }
+    ModelPickerScreen > #model-box > Static {
+        width: 1fr;
+        height: auto;
+    }
+    ModelPickerScreen > #model-box > OptionList {
+        width: 1fr;
+        height: auto;
+        max-height: 9;
+        margin-top: 1;
+        /* The framework default paints a tall border; inside this dialog the box already
+           carries the frame, and the rail/startmenu precedent is the compact, borderless list
+           (one line per option — which keeps the click-to-row mapping exact). */
+        border: none;
+        padding: 0 1;
+    }
+    """
+
+    BINDINGS = [
+        # `priority` so esc always means "cancel" here (the PromptScreen precedent).
+        Binding("escape", "cancel_pick", _("Cancel"), priority=True),
+    ]
+
+    def __init__(self, origin: str) -> None:
+        super().__init__()
+        self._origin = origin  # already credential-free (`AiService.origin()`)
+        self._names: tuple[str, ...] = ()
+        self._busy = True
+
+    # -- presentation ---------------------------------------------------------------
+
+    def compose(self):
+        endpoint = escape(self._origin) if self._origin else _("the configured endpoint")
+        yield Vertical(
+            Static(f"[b]{escape(_('AI model'))}[/b]"),
+            Static(f"[dim]{_('discovered from {endpoint}').format(endpoint=endpoint)}[/dim]"),
+            self._build_options(),
+            Static(f"[dim]{escape(self._hint_text())}[/dim]", id="model-hint"),
+            id="model-box",
+        )
+
+    def _build_options(self) -> OptionList:
+        """Options are built from the *current* state: if a localhost answer beat the mount,
+        the screen composes with names already in — busy and ready are one truth, not two."""
+        if self._busy:
+            return OptionList(Option(self._busy_line(), id="model-busy"), id="model-options")
+        return OptionList(
+            *(
+                Option(escape(name), id=f"model-{position}")
+                for position, name in enumerate(self._names)
+            ),
+            id="model-options",
+        )
+
+    def _hint_text(self) -> str:
+        if self._busy:
+            return _("waiting for the endpoint…")
+        return _("enter or click picks · esc cancels")
+
+    def on_mount(self) -> None:
+        # The keyboard belongs to the list, the same hand-over the dialogs do.
+        self.query_one("#model-options", OptionList).focus()
+
+    def _busy_line(self) -> str:
+        endpoint = escape(self._origin) if self._origin else _("the endpoint")
+        return f"[dim]{_('contacting {endpoint}…').format(endpoint=endpoint)}[/dim]"
+
+    @property
+    def busy(self) -> bool:
+        """True while the probe is still outstanding (the wait state tests and the view read)."""
+        return self._busy
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The names currently on offer, verbatim — empty while busy."""
+        return self._names
+
+    def populate(self, names: Sequence[str]) -> None:
+        """Answer arrived: replace the busy line with the discovered names, verbatim."""
+        self._names = tuple(names)
+        self._busy = False
+        options = self.query_one_optional("#model-options", OptionList)
+        if options is None:
+            return
+        options.clear_options()
+        # `escape` is markup-safety, not a rewrite: the rendered label IS the endpoint's name
+        # (§9 data in, §6 names stay the server's — slashes, colons and all).
+        options.add_options(
+            Option(escape(name), id=f"model-{position}") for position, name in enumerate(self._names)
+        )
+        hint = self.query_one_optional("#model-hint", Static)
+        if hint is not None:
+            hint.update(f"[dim]{escape(_('enter or click picks · esc cancels'))}[/dim]")
+
+    # -- answers ------------------------------------------------------------------------
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if self._busy or event.option_index >= len(self._names):
+            return  # the busy placeholder is scenery, never an answer
+        self.dismiss(ModelPicked(self._names[event.option_index]))
+
+    def action_cancel_pick(self) -> None:
+        self.dismiss(None)
 
 
 def _kind_of(annotation: Any) -> type:
@@ -228,6 +413,21 @@ _APPLIES: dict[tuple[str, str], str] = {
     # `WindowManager.set_default_layout` re-seeds those and leaves a hand-tiled one alone, because a
     # settings edit must not quietly undo something the user did with the keyboard.
     ("shell", "layout"): LIVE,
+    # Post-P23 enhancement (2026-12-01): the taskbar's workspace switcher. All nine rows are LIVE
+    # because the consumer subscribes: `WorkspaceScreen._on_config_changed` re-syncs the strip
+    # after `set_workspace_count`, `WorkspaceSwitcher.sync` flips `display` and repaints labels
+    # and colours from the same live section object — the widget reads what it is told, so no
+    # restart is honest here, and the plumbing to make it live is the sync the switcher already
+    # needs for workspace changes themselves (§8's one-sync-per-change).
+    ("workspace", "show_switcher"): LIVE,
+    ("workspace", "ws1_bg"): LIVE,
+    ("workspace", "ws1_fg"): LIVE,
+    ("workspace", "ws2_bg"): LIVE,
+    ("workspace", "ws2_fg"): LIVE,
+    ("workspace", "ws3_bg"): LIVE,
+    ("workspace", "ws3_fg"): LIVE,
+    ("workspace", "ws4_bg"): LIVE,
+    ("workspace", "ws4_fg"): LIVE,
     ("system", "sample_seconds"): LIVE,  # the sweep timer re-arms on config.changed
     ("system", "disk_seconds"): LIVE,  # SystemService compares its cadence at each refresh
     ("system", "disk_timeout_seconds"): LIVE,
@@ -273,6 +473,16 @@ _APPLIES: dict[tuple[str, str], str] = {
     # rows above are NEW_WINDOW, the spelling rows are LIVE, because their consumer subscribes.
     ("editor", "spellcheck"): LIVE,
     ("editor", "spellcheck_dictionary"): LIVE,
+    # §11 Phase B1: the AI trio. All three are LIVE because the consumer holds the *live*
+    # section object: `services/ai.py` reads `config.ai` on every request, so the chat panel's
+    # next ask (and its `config.changed`-driven status line, `apps/editor/view.py`) answers to
+    # what was set here, in this window, no restart — curating the name through the picker
+    # changes *what* can be chosen, not *when* a choice takes effect, so LIVE stands. The
+    # settings panel's own model-options probe re-runs when the panel opens and again when the
+    # row is clicked, so a URL edit reaches the picker on the very next look.
+    ("ai", "enabled"): LIVE,
+    ("ai", "base_url"): LIVE,
+    ("ai", "model"): LIVE,
 }
 
 
@@ -281,6 +491,7 @@ def build_rows(
     *,
     theme_names: Sequence[str] = (),
     spell_languages: Sequence[str] = (),
+    ai_models: Sequence[str] = (),
 ) -> list[Entry]:
     """Every editable setting, in schema order, with headers between sections (§6: grouped form).
 
@@ -288,11 +499,15 @@ def build_rows(
     coverage test asserts the slices partition it, and anything that needs the schema in list
     order — a prompt, a validation, an audit — still calls this one function.
 
-    `theme_names` and `spell_languages` are the two data-on-disk option tables (§6): the schema
-    cannot see the filesystem, so the caller who discovered installed theme files / hunspell
-    dictionaries hands the lists in here and the rows gain a cycle control (`Row.options`) instead
-    of a free-text prompt. Empty `spell_languages` leaves `editor.spellcheck_dictionary` a prompt —
-    validate() still clamps any typed value to shape or "auto", so a typo cannot persist (§6).
+    `theme_names`, `spell_languages` and `ai_models` are the three data-at-its-source option
+    tables (§6): the schema cannot see the filesystem or the network, so the caller who
+    discovered installed theme files / hunspell dictionaries / endpoint models hands the lists
+    in here and the rows gain a selection control instead of a free-text prompt — enums and the
+    dictionary cycle through `Row.options`, the AI model row opens its discovered picker
+    (`ModelPickerScreen`) from the same answer. Empty `spell_languages` leaves
+    `editor.spellcheck_dictionary` a prompt; empty `ai_models` (endpoint off, unreachable, or
+    not yet probed) leaves `ai.model` the picker's free-text fallback — `validate()` still
+    clamps any typed value to shape, so a typo cannot persist (§6).
     """
     entries: list[Entry] = []
     for section_field in dataclasses.fields(Config):
@@ -311,11 +526,26 @@ def build_rows(
             # words and a prompt for a two-valued setting is how typos get into a config file.
             if (section_name, field.name) == ("shell", "layout"):
                 options = LAYOUT_MODES
+            # Post-P23 enhancement (2026-12-01): the switcher's colours cycle the sixteen ANSI names
+            # — the §7 SSH rule made a closed table: what this list offers is exactly what an
+            # unknown terminal is proven to draw legibly, so the panel cannot author a mud pair on
+            # the user's behalf. No contrast validation (the user fixes his own pairs); a
+            # hand-edited file can still hold any *name*, which `validate` resets with a warning —
+            # the closed table is offered, and shape-checked, never blocked mid-keystroke.
+            if section_name == "workspace" and field.name.endswith(("_bg", "_fg")):
+                options = ANSI_16_COLOURS
             # §11 Phase A (re-homed): the dictionary cycles over "auto" plus what is installed on
             # this box — discovered, never hardcoded, exactly the theme-picker rule applied to
             # hunspell files.
             if (section_name, field.name) == ("editor", "spellcheck_dictionary") and spell_languages:
                 options = (spellcheck.AUTO_LANGUAGE,) + tuple(spell_languages)
+            # §11 Phase B1: the model *picker* lists exactly what `/api/tags` answered — the same
+            # discovered-options rule a third time, now applied to a network source (probed off
+            # the loop by `SettingsView._probe_ai` at mount and re-probed off the loop when the
+            # row is clicked, `SettingsView._pick_model`). No answer: the picker's free-text
+            # fallback, not a fake list.
+            if (section_name, field.name) == ("ai", "model") and ai_models:
+                options = tuple(ai_models)
             entries.append(
                 Entry(
                     field.name,
@@ -418,6 +648,11 @@ class SettingsView(Horizontal):
         self._grid: dict[str, Any] = {}
         # The one-shot reset guard: `None`, or the `section.key` currently being asked about.
         self._reset_question: Optional[str] = None
+        # §11 Phase B1: the model names the endpoint last answered — the mount-time probe
+        # (`_probe_ai`) and every picker-open probe (`_pick_model`) update it, empty otherwise.
+        # Options only — the panel persists nothing from it; `ai.model` stays the one stored
+        # fact (§6: discovered data is not state).
+        self._ai_models: tuple[str, ...] = ()
 
     # -- structure --------------------------------------------------------------------
 
@@ -460,6 +695,7 @@ class SettingsView(Horizontal):
                 self._config,
                 theme_names=self._theme_names(),
                 spell_languages=spellcheck.languages(),
+                ai_models=self._ai_models,
             )
             if entry.row
         }
@@ -486,8 +722,8 @@ class SettingsView(Horizontal):
             entries.append(PaneEntry("info", self._themes_dir_text()))
         for line in category.placeholder:
             entries.append(PaneEntry("info", f"[dim]{escape(line)}[/dim]"))
-        # The column header belongs to a table, not to prose: an AI placeholder pane has no
-        # columns to name, so it carries none.
+        # The column header belongs to a table, not to prose: a pane of pure info lines carries
+        # none (since §11 B1 the AI pane has rows too — the rule is about row-less panes only).
         if any(entry.kind in ("row", "theme") for entry in entries):
             entries.insert(0, PaneEntry("grid-head"))
         self._pane_entries = entries
@@ -848,6 +1084,29 @@ class SettingsView(Horizontal):
                          "eight_bit": _("256-colour"),
                          "truecolor": _("truecolour"), "auto": _("auto")}
 
+    def _ai_model_problem(self) -> str:
+        """§11 B1 bugfix (box report #3): a configured model that is not among the discovered
+        list. Only asserted when the last probe actually returned a **non-empty** list (an
+        endpoint that is down, or up with nothing pulled, gives no basis to validate — so a
+        hand-typed name stays legitimate offline, exactly the "free-text when the endpoint is
+        silent" guarantee). Returns an already-marked, data-escaped sentence fragment, or "".
+        """
+        models = self._ai_models
+        ai = getattr(self._config, "ai", None)
+        configured = (getattr(ai, "model", "") or "").strip() if ai is not None else ""
+        if models and configured and configured not in models:
+            return _("model {name} is not on the endpoint — pick a listed one").format(
+                name=escape(fit(strip_control(configured), 30))
+            )
+        return ""
+
+    def _refresh_status(self) -> None:
+        """Repaint just the status line — the cheap door for the AI problem after a category
+        switch or a finished probe (a full `_paint` re-flows the whole table for no reason, §8)."""
+        status = self.query_one_optional("#settings-status", Static)
+        if status is not None and not self._torn_down:
+            status.update(self._status_text())
+
     def _status_text(self) -> str:
         theme = getattr(self._desktop, "theme", None)
         raw = theme.capability.value if theme is not None else "auto"
@@ -856,13 +1115,18 @@ class SettingsView(Horizontal):
         # §11 P21 order: translate the fixed template, escape the dynamic data (the config path is
         # machine data that may contain "["), then display. The `[dim]…[/dim]` wrapper is layout,
         # kept outside the msgid so it never reaches a translator as prose.
-        return (
-            "[dim]"
-            + _("terminal: {capability} · saved to {path}").format(
-                capability=escape(capability), path=escape(fit(str(where), 36))
-            )
-            + "[/dim]"
-        )
+        base = "[dim]" + _("terminal: {capability} · saved to {path}").format(
+            capability=escape(capability), path=escape(fit(str(where), 36))
+        ) + "[/dim]"
+        # §11 B1 bugfix: on the AI pane, if the stored model is not one the (reachable) endpoint
+        # reported, say so on this one line — never a silent bad value, never a modal. The f9
+        # chat panel already states the same fact; this surfaces it where the name was set.
+        # No new widget, no new row: it reuses the status line the pane always had (§2 floor).
+        if self.current_category.id == "ai":
+            problem = self._ai_model_problem()
+            if problem:
+                return base + " [yellow]" + problem + "[/yellow]"
+        return base
 
     def _config_path(self):
         service = getattr(self._desktop, "config_service", None)
@@ -896,6 +1160,7 @@ class SettingsView(Horizontal):
             restore = self._first_selectable()
         if restore is not None:
             listing.index = restore
+        self._refresh_status()  # §11 B1: the AI-model problem only shows on the ai pane (§3)
 
     async def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         # The rail *is* the navigation: arrows browse categories like a desktop's own list —
@@ -961,9 +1226,17 @@ class SettingsView(Horizontal):
             self.select_theme(entry.value)
 
     def edit(self, row: Row) -> None:
-        """Bool and enum rows act in place; numbers and paths go through the existing prompt."""
+        """Bool and enum rows act in place; the AI model row opens its picker; the rest go
+        through the existing prompt."""
         if row.kind is bool:
             self._apply(row, not self._value(row))
+            return
+        # §11 B1: the model row is a *selection*, not a cycle and not (first) a prompt — one
+        # click opens the discovered-names picker, which probes the endpoint afresh off the loop
+        # and shows a wait line while it runs. `enter` and a left-click arrive through this same
+        # door (`on_list_view_selected`), so the gesture cannot fork the behaviour (§1).
+        if (row.section, row.key) == ("ai", "model"):
+            self._pick_model(row)
             return
         if row.options:
             current = self._value(row)
@@ -1200,7 +1473,131 @@ class SettingsView(Horizontal):
                 service.discover(refresh=True)
             except Exception:  # noqa: BLE001 - discovery is data, never a crash (§6)
                 pass
+        self._probe_ai()  # §11 Phase B1: model options from the endpoint, off the loop
         self._paint()
+
+    def _probe_ai(self) -> None:
+        """§11 Phase B1: discover the endpoint's model names, on a worker, only if enabled.
+
+        Never on the event loop (`asyncio.to_thread` — a hung endpoint must not freeze the
+        panel, §8), and *no probe at all* while `ai.enabled` is False: enabled=False blocks all
+        network calls, and the panel's mount path is a network caller like any other. Failure
+        is not an option and not a message either: an unreachable endpoint simply leaves
+        `ai.model` a free-text prompt (options discovered: none) — the settings schema still
+        clamps whatever is typed to shape, so a typo cannot persist (§6).
+        """
+        settings = getattr(self._config, "ai", None)
+        if settings is None or not settings.enabled:
+            self._ai_models = ()
+            return
+        self.run_worker(self._ai_probe_worker(), exclusive=True, group="settings-ai")
+
+    async def _ai_probe_worker(self) -> None:
+        service = AiService(self._config.ai)
+        try:
+            models = await asyncio.to_thread(service.models)
+        except Exception:  # noqa: BLE001 - discovery is data, never a crash (§6)
+            models = ()
+        if self._torn_down:
+            return
+        self._ai_models = tuple(models)
+        if self.current_category.id == "ai":
+            if self._ai_models:
+                await self._refresh_ai_pane()
+            self._refresh_status()  # §11 B1: the model-problem line needs the discovered list
+
+    async def _refresh_ai_pane(self) -> None:
+        """Re-render a *visible* AI pane with its new options — `_show_category`'s discipline
+        (entries, list, cursor memory) applied to the category that never closed."""
+        listing = self.query_one_optional("#settings-list", ListView)
+        if listing is None:
+            return
+        self._pane_entries = self._build_entries()
+        await listing.clear()
+        await listing.extend(self._list_items())
+        memory = self._cursor_memory.get("ai")
+        listing.index = memory if memory is not None else self._first_selectable()
+
+    # -- the model picker (§11 B1: click opens the discovered selection) -----------------
+
+    def _pick_model(self, row: Row) -> None:
+        """Open the picker busy and probe afresh — the dropdown shows what the endpoint has
+        *now*, not what the panel remembered at mount. The wait is bounded by the service's own
+        `STATUS_TIMEOUT_SECONDS` (2 s), and it is *visible*: the busy line reads as a load, not
+        as a hang (§8). No network happens on the loop — the probe is `asyncio.to_thread` like
+        every other AI call here — and `ai.enabled` False short-circuits inside the service
+        (`status()` answers DISABLED without touching a socket), so an off assistant falls back
+        instantly rather than waiting two seconds for nothing."""
+        service = AiService(self._config.ai)
+        screen = ModelPickerScreen(service.origin())
+        self.app.push_screen(screen, lambda outcome: self._model_pick_answered(outcome))
+        self.run_worker(self._model_probe_worker(screen), exclusive=True, group="settings-ai")
+
+    async def _model_probe_worker(self, screen: ModelPickerScreen) -> None:
+        """The click-time probe: names into the open picker, or a one-line why + fallback."""
+        service = AiService(self._config.ai)
+        try:
+            status = await asyncio.to_thread(service.status)
+        except Exception:  # noqa: BLE001 - discovery is data, never a crash (§6)
+            status = AiStatus(AiState.UNREACHABLE, configured=(self._config.ai.model or "").strip())
+        if self._torn_down:
+            return
+        # The freshly probed list *is* the panel's answer now: markers, the not-on-endpoint
+        # line and the free-text gate all read `self._ai_models`, and a stale cached list must
+        # not veto a name the endpoint just confirmed (§6: discovered data is not state — the
+        # last real answer is).
+        changed = tuple(status.models) != self._ai_models
+        self._ai_models = tuple(status.models)
+        if screen in self.app.screen_stack:
+            if self._ai_models:
+                screen.populate(self._ai_models)
+            else:
+                screen.dismiss(ModelFallback(self._ai_fallback_reason(service, status)))
+        if changed and self.current_category.id == "ai":
+            await self._refresh_ai_pane()
+            self._refresh_status()
+
+    def _ai_fallback_reason(self, service: AiService, status: AiStatus) -> str:
+        """One line saying *why* the picker fell back to free text (§6: say why, in one line).
+        Templates are marked; the origin is the credential-free form, inserted as **plain text**
+        — `PromptScreen` escapes the question itself at render, so pre-escaping here would
+        double-escape markup characters (an IPv6 origin's brackets) into visible noise."""
+        if status.state is AiState.DISABLED:
+            return _("AI is off — turn it on to list models, or type a name")
+        origin = service.origin()
+        if status.state is AiState.UNREACHABLE:
+            if not origin:
+                return _("no endpoint configured — type the model name")
+            return _("cannot reach {endpoint} — type the model name").format(endpoint=origin)
+        return _("the endpoint has no models yet — type the model name")
+
+    def _model_pick_answered(self, outcome: Optional[Union[ModelPicked, ModelFallback]]) -> None:
+        # Re-resolve the row from the live projection: the picker probe may have replaced the
+        # options list (and the pane) while the screen was open, and the row captured at click
+        # time carries the *old* clamp — a confirmed name must never be refused by a stale one.
+        row = self._rows_by_key().get("ai.model")
+        if row is None:  # pragma: no cover - the schema always carries the row
+            return
+        if outcome is None:
+            return  # esc: the picker closed, nothing was chosen, the config never moved
+        if isinstance(outcome, ModelPicked):
+            self._apply(row, outcome.name)
+            return
+        # Fallback: the *existing* free-text door, with the one-line reason stated above the
+        # ordinary question, so offline config editing still works and says why it is needed.
+        self.app.push_screen(
+            PromptScreen(
+                f"{row.section}.{row.key}",
+                outcome.reason
+                + "\n"
+                + _PROMPT_QUESTIONS.get(
+                    row.applies, "{kind} · applied {applies} · esc cancels"
+                ).format(kind=row.kind.__name__, applies=row.applies),
+                placeholder=str(self._value(row)),
+                hint=_("enter applies · esc cancels"),
+            ),
+            lambda text: self._prompt_applied(row, text),
+        )
 
     def on_unmount(self) -> None:
         self._torn_down = True
@@ -1231,6 +1628,9 @@ class SettingsView(Horizontal):
 __all__ = [
     "Entry",
     "LIVE",
+    "ModelFallback",
+    "ModelPicked",
+    "ModelPickerScreen",
     "NEW_LAUNCH",
     "NEW_WINDOW",
     "PaneEntry",

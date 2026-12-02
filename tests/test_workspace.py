@@ -22,7 +22,7 @@ from textual.widgets import Input, Static
 from nhsd.app import NhsdApp
 from nhsd.settings import Config, default_config
 from nhsd.shell.panel import DesktopPanel, PanelHints
-from nhsd.shell.taskbar import ClockChip, Taskbar
+from nhsd.shell.taskbar import ClockChip, Taskbar, WorkspaceSwitcher
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
 from nhsd.widgets.dialog import PromptScreen
@@ -675,6 +675,202 @@ class ResponsivenessTest(unittest.IsolatedAsyncioTestCase):
                 SLOW_THRESHOLD,
                 "the measurement is too weak to prove the p95 gate means anything",
             )
+
+
+class WorkspaceSwitcherTest(unittest.IsolatedAsyncioTestCase):
+    """Post-P23 enhancement (2026-12-01): the taskbar's workspace switcher — the discovery half.
+
+    The feature worked all along (`ctrl+pageup`/`ctrl+pagedown`, owner-verified on solaris); what
+    was missing was that nothing *showed* it. These tests pin the promises the widget exists to
+    keep: one entry per workspace at every supported count, the current workspace readable
+    without colour, the click landing on the keyboard's own action, an empty workspace never
+    vanishing, and the two settings (`workspace.*`) taking effect live. The no-timer rule needs no
+    test here — `taskbar.py` is a `TRAY_SURFACES` member of
+    `tests/test_architecture.py::NotificationLayeringTest.test_the_tray_surfaces_add_no_poll_loops`,
+    and a planted `set_interval` in this file's widgets fails that guard already shipped.
+    """
+
+    @staticmethod
+    def _switcher(app):
+        return app.query_one(Taskbar).switcher
+
+    @staticmethod
+    def _labels(switcher):
+        return [str(button.label) for button in switcher._buttons]
+
+    async def test_one_entry_per_workspace_at_every_supported_count(self):
+        for count in (1, 2, 3, 4):
+            with self.subTest(count=count):
+                config = default_config()
+                config.shell.workspaces = count
+                app = NhsdApp(config)
+                async with app.run_test(size=(100, 30)) as pilot:
+                    await pilot.pause()
+                    switcher = self._switcher(app)
+                    self.assertEqual(len(switcher._buttons), count)
+                    self.assertEqual(
+                        self._labels(switcher), [f"[{i + 1}]" if i == 0 else str(i + 1) for i in range(count)]
+                    )
+
+    async def test_a_window_opened_on_another_workspace_keeps_the_entry_count(self):
+        """Empty ≠ absent: the entries come from the workspace *count*, never from windows. The
+        established fact this guards: opening an app on workspace 2 places it there — and a hidden
+        workspace's number is still painted and still a door back."""
+        config = default_config()
+        config.shell.workspaces = 2
+        app = NhsdApp(config)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await app.screen.action_open_app("about")
+            await pilot.pause()
+            app.screen.action_switch_workspace(1)  # ws 2 is empty now
+            await pilot.pause()
+            switcher = self._switcher(app)
+            self.assertEqual(len(switcher._buttons), 2)
+            self.assertEqual(self._labels(switcher), ["1", "[2]"])
+            self.assertEqual(app.query_one(Taskbar).window_count(), 0, "the strip shows the empty workspace")
+            await pilot.click(switcher._buttons[0])
+            await pilot.pause()
+            self.assertEqual(app.screen.window_manager.workspace, 0)
+            self.assertEqual(app.query_one(Taskbar).window_count(), 1, "and the window is back with it")
+
+    async def test_a_click_leaves_the_keyboard_where_it_was(self):
+        """The chip is a mouse door, not a focus stop — like every other taskbar affordance.
+        A framework Button is focusable by default, which would let a click move the keyboard off
+        the desktop's tiles/window; `can_focus` is cleared so the WM's `tab` cycle and the app's
+        chords keep owning the keyboard after a switch (the house Static-chip behaviour)."""
+        app = NhsdApp(default_config())
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            before = app.focused
+            self.assertFalse(app.query_one(Taskbar).switcher._buttons[0].can_focus)
+            await pilot.click(self._switcher(app)._buttons[1])
+            await pilot.pause()
+            self.assertIs(app.focused, before, "switching workspace must not move keyboard focus")
+            self.assertEqual(app.screen.window_manager.workspace, 1)
+
+    async def test_the_current_workspace_is_marked_without_colour(self):
+        """The bracket is the second signal, guaranteed whatever colours the user pairs — the
+        fixed reason is the SSH wire: a colour-only marker can arrive unreadable with no
+        feedback that it failed. Deliberately unreadable pair here to prove the marker survives
+        it, which is also §'s no-contrast-validation rule seen from the other side."""
+        config = default_config()
+        config.shell.workspaces = 2
+        config.workspace.ws2_bg = "red"
+        config.workspace.ws2_fg = "red"  # the user's own unreadable choice: allowed, unblocked
+        app = NhsdApp(config)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.screen.action_switch_workspace(1)
+            await pilot.pause()
+            labels = self._labels(self._switcher(app))
+            self.assertTrue(labels[1].startswith("["), "the current entry is bracketed")
+            self.assertFalse(labels[0].startswith("["), "and only the current entry is")
+
+    async def test_a_click_switches_through_the_keyboard_path(self):
+        """One mechanism, not two: the click runs the *same action* the bindings run."""
+        config = default_config()
+        config.shell.workspaces = 3
+        app = NhsdApp(config)
+        calls: list[int] = []
+        original = WorkspaceScreen.action_switch_workspace
+
+        def spy(self, index: int) -> None:
+            calls.append(index)
+            original(self, index)
+
+        with mock.patch.object(WorkspaceScreen, "action_switch_workspace", spy):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await pilot.click(self._switcher(app)._buttons[2])
+                await pilot.pause()
+                self.assertEqual(app.screen.window_manager.workspace, 2)
+        self.assertEqual(calls, [2], "the click entered through the binding's own action")
+
+    async def test_a_single_workspace_desktop_offers_no_choice(self):
+        """`workspaces=1` renders the widget inert-but-visible: one bracketed `1` — the state it
+        tells is true ("there is exactly one, you are on it"), the click does nothing through
+        the same WM identity check the keyboard's `alt+1` already obeys, and nothing pretends to
+        be a switch. (The report names this as the chosen option: *render inert*, not hide — the
+        marker stays honest while §4's `ws n/1` panel logic keeps its silence.)"""
+        config = default_config()
+        config.shell.workspaces = 1
+        app = NhsdApp(config)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            switcher = self._switcher(app)
+            self.assertEqual(self._labels(switcher), ["[1]"])
+            await pilot.click(switcher._buttons[0])
+            await pilot.pause()
+            self.assertEqual(app.screen.window_manager.workspace, 0)
+
+    async def test_show_switcher_takes_effect_live(self):
+        config = default_config()
+        app = NhsdApp(config)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            switcher = self._switcher(app)
+            self.assertTrue(switcher.display, "ON by default: the widget is the discovery mechanism")
+            config.workspace.show_switcher = False
+            app.screen._on_config_changed(config)
+            await pilot.pause()
+            self.assertFalse(switcher.display)
+            config.workspace.show_switcher = True
+            app.screen._on_config_changed(config)
+            await pilot.pause()
+            self.assertTrue(switcher.display)
+
+    async def test_both_workspace_colour_settings_take_effect_live(self):
+        from textual.color import Color
+
+        config = default_config()
+        config.shell.workspaces = 2
+        app = NhsdApp(config)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            first, second = self._switcher(app)._buttons
+            self.assertEqual(first.styles.background, Color.parse("ansi_red"))
+            self.assertEqual(second.styles.background, Color.parse("ansi_blue"))
+            self.assertEqual(
+                first.styles.color, Color.parse("ansi_white"),
+                "the shipped defaults are readable pairs",
+            )
+            config.workspace.ws1_bg = "ansi_bright_green"
+            config.workspace.ws1_fg = "ansi_black"
+            app.screen._on_config_changed(config)
+            await pilot.pause()
+            self.assertEqual(first.styles.background, Color.parse("ansi_bright_green"))
+            self.assertEqual(first.styles.color, Color.parse("ansi_black"))
+
+    async def test_the_grown_count_reaches_the_switcher_live(self):
+        """`shell.workspaces` is LIVE (§11 P7) — the switcher must not be the one part that
+        misses it: growing the set paints the new numbers without a restart."""
+        config = default_config()
+        app = NhsdApp(config)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            config.shell.workspaces = 4
+            app.screen._on_config_changed(config)
+            await pilot.pause()
+            self.assertEqual(self._labels(self._switcher(app)), ["[1]", "2", "3", "4"])
+
+    async def test_the_switcher_sits_in_the_bottom_right_cluster_at_the_floor(self):
+        config = default_config()
+        config.shell.workspaces = 4
+        app = NhsdApp(config)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            taskbar = app.query_one(Taskbar)
+            strip = taskbar.region
+            switcher = taskbar.switcher
+            self.assertEqual(switcher.region.y, strip.y, "one row, no wrap")
+            self.assertLessEqual(
+                switcher.region.x + switcher.region.width,
+                strip.x + strip.width - 1,
+                "inside the row at the §7 floor, with four workspaces",
+            )
+            self.assertGreater(switcher.region.x, taskbar.tray.region.x, "right cluster, before the clock")
+            self.assertLess(switcher.region.x, taskbar.clock.region.x, "the clock still closes the row")
 
 
 if __name__ == "__main__":

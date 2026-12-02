@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
+from typing import Optional
 
 
 @dataclass
@@ -32,6 +33,23 @@ TERMINAL_MODES: tuple[str, ...] = ("screen", "line")
 #: spellings against each other, so the duplication cannot drift.
 LAYOUT_MODES: tuple[str, ...] = ("floating", "tiled")
 
+#: The 16 ANSI colour names — Textual's `ansi_*` family, which *is* the ANSI-16 palette: each
+#: name carries its terminal slot number and Textual paints it at every colour tier (the
+#: documented CSS spellings `bright_black` etc. do not parse on 8.2.8; `ansi_bright_black` does —
+#: measured this pass, and pinned by `tests/test_settings.py`). Offered as the workspace
+#: switcher's colour choices. The list is deliberately closed (no free RGB, no hex) and the
+#: reason is the §7 SSH rule the whole project runs on: NHSD paints into terminals nobody has
+#: seen, an arbitrary RGB value can arrive as unreadable mud on an unknown palette, while these
+#: sixteen names resolve to the exact slots that terminal already draws legibly, in its own
+#: theme's own colours. `theme.color_system`'s tiers (§6) decide how they arrive; the names
+#: never fail to render.
+ANSI_16_COLOURS: tuple[str, ...] = (
+    "ansi_black", "ansi_red", "ansi_green", "ansi_yellow", "ansi_blue",
+    "ansi_magenta", "ansi_cyan", "ansi_white",
+    "ansi_bright_black", "ansi_bright_red", "ansi_bright_green", "ansi_bright_yellow",
+    "ansi_bright_blue", "ansi_bright_magenta", "ansi_bright_cyan", "ansi_bright_white",
+)
+
 
 @dataclass
 class ShellSettings:
@@ -49,6 +67,49 @@ class ShellSettings:
     # default; `tiled` starts every untouched workspace on the grid. The consumer is the window
     # manager (`WindowManager.set_default_layout`), live for the workspaces nobody has toggled.
     layout: str = "floating"
+
+
+@dataclass
+class WorkspaceSettings:
+    """The taskbar's workspace switcher widget (post-P23 enhancement, 2026-12-01).
+
+    The switcher exists because §4's workspace feature was real but invisible: over SSH nobody
+    remembered `ctrl+pageup`/`ctrl+pagedown`, and a help line nobody opens is not a manual. One
+    entry per workspace, in the bottom-right cluster of the taskbar row, each a click door onto
+    exactly the same `WorkspaceScreen.action_switch_workspace` the keyboard bindings call — one
+    mechanism, never two.
+
+    Colours are *defaults, not constants*, and deliberately carry no contrast validation: the
+    user fixes his own combinations. What the schema guarantees is only that every shipped
+    default is a legible pair on an unknown ANSI-16 terminal — `ansi_red`/`ansi_white` and
+    `ansi_blue`/`ansi_white` for the two default workspaces, `ansi_magenta` and
+    `ansi_bright_black` backgrounds (white text) for workspaces three and four, so a box grown
+    to four never opens on mud. The values are the closed `ANSI_16_COLOURS` list above (§7's SSH
+    rule), never free RGB.
+
+    The current workspace is identifiable without colour by the widget's own mechanism — the
+    entry is bracketed — so this section can never paint a state the user cannot read; colour is
+    the second signal, not the only one.
+
+    Consumers: `shell/taskbar.py` (entries, colours, visibility) and `shell/workspace.py`
+    (the live hand on `config.changed`); `workspace.show_switcher` and all eight colours are
+    LIVE, `architecture/development-notes.md` 2026-12-01 records the wiring.
+    """
+
+    # Visibility of the whole widget. On by default: the widget *is* the discovery mechanism,
+    # and a feature that ships switched off repeats the mistake it was built to fix.
+    show_switcher: bool = True
+    # Per-workspace background/text colour pairs, ANSI-16 names. Workspaces 3 and 4 keep values
+    # even on a 2-workspace desktop — the schema is flat scalars (§6) and a grown count must
+    # find its colours ready, not defaulted mid-session.
+    ws1_bg: str = "ansi_red"
+    ws1_fg: str = "ansi_white"
+    ws2_bg: str = "ansi_blue"
+    ws2_fg: str = "ansi_white"
+    ws3_bg: str = "ansi_magenta"
+    ws3_fg: str = "ansi_white"
+    ws4_bg: str = "ansi_bright_black"
+    ws4_fg: str = "ansi_white"
 
 
 @dataclass(frozen=True)
@@ -218,7 +279,13 @@ class EditorSettings:
     # only the ones installed on this box plus `auto`, and `validate` checks *shape* — whether a
     # hand-edited name still resolves is the consumer's question (§6's split, same as
     # `theme.name`), answered by degrading to no squiggles with a status note, never an error.
-    spellcheck: bool = True
+    #
+    # The default flipped to **False** with §11 Phase B1: a first-time clone (or a rescue boot on
+    # someone else's box) must not open with red underlines through every source file it looks
+    # at — squiggles are opt-in now, a deliberate on-switch in the Editor category. Existing
+    # users who never touched the key move from on-by-default to off-by-default; the CHANGELOG
+    # names it, and one enter in Control Panel → Editor → Spelling puts them back.
+    spellcheck: bool = False
     spellcheck_dictionary: str = "auto"
 
 
@@ -249,9 +316,62 @@ class IdeSettings:
 
 
 @dataclass
+class AiSettings:
+    """One local model endpoint (§11 Phase B1: docs/ai-integration.md §0c).
+
+    The consumers are `services/ai.py` (the transport) reached through two UI doors: this panel
+    and the editor window's `f9` chat region. Nothing else in the desktop asks an endpoint
+    anything, and the section deliberately stops short of the deferred phases: no providers
+    list, no per-task model choice, no streaming knob — those join here additively when they
+    have consumers, exactly as the spelling pair once did.
+
+    * **`enabled` defaults False on purpose.** A first-time clone, or a desktop booted just to
+      fix something, must not knock on `127.0.0.1:11434` because a feature exists. With it off,
+      every door refuses to touch the network before any request is built (`services/ai.py`
+      gates there, and `tests/test_ai.py` proves it with an opener that fails the test if
+      called). The editor's chat panel still opens while off — it says so in one line instead.
+    * **`base_url` is one Ollama-compatible origin.** `validate` checks *shape* only
+      (`http(s)://host[:port]`, credentials refused outright — B1 is local and unauthenticated,
+      so a URL that carries a password can only be a mistake or a leak vector, §9); whether the
+      host *answers* and whether the named model exists are the endpoint's questions, asked per
+      request and degraded with one status line — the §6 `theme.name` split again.
+    * **`model` names one pulled model** (`qwen3.5:4b`, `library/foo:latest`). The panel cycles
+      the names discovered from `/api/tags` when the endpoint answers, and is free text when it
+      does not — discovered, never hardcoded, the dictionaries/themes rule applied to models.
+      Shape is checked here; existence is the endpoint's answer.
+    * **`api_key` is a reserved shape, not a feature.** Nullable, persisted, and *unread*: B1
+      builds no `Authorization` header with it (`services/ai.py` states this at the one place
+      headers are made, and a test pins that no header leaves even when a key is configured).
+      It exists so the provider-auth phase adds one line of use, not a schema refactor; with no
+      consumer yet it is deliberately **not** a panel row (§10: a knob without a consumer), and
+      `apps/settings/categories.py` carries it as the panel's one declared exemption — pinned
+      by `tests/test_settings_app.py`, so the reservation can neither drift nor multiply.
+    """
+
+    enabled: bool = False
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = ""
+    api_key: Optional[str] = None
+
+
+#: The one scheme `ai.base_url` accepts, and the reset target when its shape fails. The literal
+#: is this section's own default — kept here so `validate` and the section never disagree.
+AI_DEFAULT_BASE_URL = AiSettings.base_url  # the dataclass default is the single source
+
+#: `ai.model` shape ceiling: an Ollama model tag (`name:tag`, optional `library/` prefix).
+#: 128 characters is generous against any real tag; longer is not a typo, it is not a name.
+AI_MODEL_MAX_CHARS = 128
+
+#: `ai.api_key` shape ceiling — a bearer token is single-line ASCII; the bound exists so the
+#: reserved field can never become an unbounded blob store (§8).
+AI_API_KEY_MAX_CHARS = 256
+
+
+@dataclass
 class Config:
     terminal: TerminalSettings = field(default_factory=TerminalSettings)
     shell: ShellSettings = field(default_factory=ShellSettings)
+    workspace: WorkspaceSettings = field(default_factory=WorkspaceSettings)
     system: SystemSettings = field(default_factory=SystemSettings)
     launcher: LauncherSettings = field(default_factory=LauncherSettings)
     files: FilesSettings = field(default_factory=FilesSettings)
@@ -260,6 +380,7 @@ class Config:
     theme: ThemeSettings = field(default_factory=ThemeSettings)
     editor: EditorSettings = field(default_factory=EditorSettings)
     ide: IdeSettings = field(default_factory=IdeSettings)
+    ai: AiSettings = field(default_factory=AiSettings)
 
 
 def default_config() -> Config:
@@ -272,6 +393,7 @@ def default_config() -> Config:
 SECTIONS: tuple[type, ...] = (
     TerminalSettings,
     ShellSettings,
+    WorkspaceSettings,
     SystemSettings,
     LauncherSettings,
     FilesSettings,
@@ -280,6 +402,7 @@ SECTIONS: tuple[type, ...] = (
     ThemeSettings,
     EditorSettings,
     IdeSettings,
+    AiSettings,
 )
 
 
@@ -321,6 +444,7 @@ def _coerce(value: object, kind: type, path: str, warnings: list[str]) -> object
 
 def _build(cls: type, data: dict, prefix: str, warnings: list[str]):
     kwargs: dict[str, object] = {}
+    fields_by_name = {f.name: f for f in dataclasses.fields(cls)}
     field_types = {f.name: f.type for f in dataclasses.fields(cls)}
     for key, value in data.items():
         if is_note_key(key):
@@ -337,6 +461,11 @@ def _build(cls: type, data: dict, prefix: str, warnings: list[str]):
             kwargs[key] = _build(
                 nested_cls, value if isinstance(value, dict) else {}, f"{prefix}{key}.", warnings
             )
+        elif value is None and fields_by_name[key].default is None:
+            # An explicit JSON `null` on a nullable field IS its default (§11 B1 `ai.api_key`):
+            # silence, not a type warning — the shape stays reserved rather than warning every
+            # boot. A null on a non-nullable field still falls through to `_coerce`'s refusal.
+            continue
         else:
             coerced = _coerce(value, _resolve_scalar(expected), f"{prefix}{key}", warnings)
             if coerced is not None:
@@ -370,10 +499,12 @@ def validate(raw: dict) -> tuple[Config, list[str]]:
     return config, warnings
 
 
-#: §11 Phase A relocation: spellcheck settings moved from the (removed) `ai` section into
-#: `editor`, renamed to read in their new context. A file written during the AI-tab window
+#: §11 Phase A relocation: spellcheck settings moved from the (AI-category-era) `ai` section
+#: into `editor`, renamed to read in their new context. A file written during the AI-tab window
 #: keeps its values — silently reverting a user's setting to the default is a bug, not a
-#: migration. The mapping is this table; the behaviour is `_migrate_legacy_spellcheck`.
+#: migration. The mapping is this table; the behaviour is `_migrate_legacy_spellcheck`. (When
+#: §11 Phase B1 revived `ai` as a real section, this migration stayed: legacy spellcheck keys
+#: belong to `editor` no matter what else the `ai` block holds.)
 LEGACY_AI_SPELLCHECK_KEYS: dict[str, str] = {
     "spellcheck_enabled": "spellcheck",
     "spellcheck_language": "spellcheck_dictionary",
@@ -463,6 +594,21 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     # cannot show or refuse a configured single-workspace box, so out-of-range is clamped with a
     # warning, never honoured (§6: a bad value degrades, it does not brick the only UI).
     _bounded(config.shell, "workspaces", 1, 4, 2, warnings)
+    # Post-P23 enhancement (2026-12-01): the workspace switcher's colours. The list is closed to
+    # `ANSI_16_COLOURS` — not because other spellings are invalid CSS, but because an arbitrary
+    # colour can arrive unreadable on an SSH terminal nobody has seen (§7's wire rule), while
+    # these sixteen names are what that terminal already draws legibly. An unknown name is a
+    # typo: warned about and reset to the shipped default for *that* field — never blocked, and
+    # no contrast validation of any kind (the user fixes his own pairs; the defaults are what
+    # must be readable, the choices are what must be renderable).
+    _ws_defaults = WorkspaceSettings()
+    for _ws_field in ("ws1_bg", "ws1_fg", "ws2_bg", "ws2_fg", "ws3_bg", "ws3_fg", "ws4_bg", "ws4_fg"):
+        if getattr(config.workspace, _ws_field) not in ANSI_16_COLOURS:
+            warnings.append(
+                f"workspace.{_ws_field} must be an ANSI-16 colour name "
+                f"({', '.join(ANSI_16_COLOURS)}); reset to {getattr(_ws_defaults, _ws_field)}"
+            )
+            setattr(config.workspace, _ws_field, getattr(_ws_defaults, _ws_field))
     # §11 P20: the arrangement a workspace boots in. An unknown word is a typo, and the desktop has
     # to start somewhere honest — P1's free-floating contract — the same way `terminal.mode` resets
     # to the shipped face (§6: degrade, never brick).
@@ -484,6 +630,122 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     # `services/spellcheck.py`). A bad value resets to "auto" (pick a dictionary that exists),
     # so spellcheck degrades to sensible default behaviour or to no squiggles, never an error.
     _spellcheck_dictionary(config, warnings)
+    # §11 Phase B1: the AI endpoint, shape-only like every address-shaped setting. The host
+    # answering, and the model existing, are `services/ai.py`'s runtime questions (§6's split);
+    # what fails here is syntax a request could never use — including credentials, which B1
+    # refuses outright so the "no userinfo ever reaches an error string" rule starts at the door.
+    _ai_base_url(config, warnings)
+    _ai_model(config, warnings)
+    _ai_api_key(config, warnings)
+
+
+def _ai_base_url(config: "Config", warnings: list[str]) -> None:
+    """`ai.base_url`: `http(s)://host[:port]` and nothing else — no path, no query, no userinfo.
+
+    Hand-rolled rather than `urllib.parse` for the same reason `_colour_setting` is: the CLI
+    reads this module (`--version`) and the validator stays import-light (§11 P13). A trailing
+    slash is tolerated and stripped (the consumer appends `/api/…`); everything beyond the
+    origin is refused with a warning and the local-Ollama default, so a malformed URL can never
+    reach a request, a log line or a panel sentence (§6: degrade, never brick).
+    """
+    text = (config.ai.base_url or "").strip().rstrip("/")
+    scheme, sep, rest = text.partition("://")
+    host = ""
+    port = ""
+    ok = False
+    if sep and scheme.lower() in ("http", "https") and rest:
+        rest = rest.split("?", 1)[0].split("#", 1)[0]
+        if "@" not in rest:  # userinfo: B1 is local and unauthenticated (§9), refuse it
+            authority, slash, path = rest.partition("/")
+            if not path and authority:
+                if authority.startswith("["):  # IPv6 literal: [::1] or [::1]:port
+                    close = authority.find("]")
+                    if close != -1 and (
+                        close == len(authority) - 1 or authority[close + 1] == ":"
+                    ):
+                        host = authority[: close + 1]
+                        port = authority[close + 2:]
+                elif ":" in authority:
+                    host, _colon, port = authority.rpartition(":")
+                else:
+                    host = authority
+                ok = bool(host) and _host_shape_ok(host) and _port_shape_ok(port)
+    if ok:
+        config.ai.base_url = f"{scheme.lower()}://{host.lower()}" + (f":{port}" if port else "")
+        return
+    warnings.append(
+        "ai.base_url must be http(s)://host[:port] without credentials; "
+        f"reset to {AI_DEFAULT_BASE_URL}"
+    )
+    config.ai.base_url = AI_DEFAULT_BASE_URL
+
+
+def _host_shape_ok(host: str) -> bool:
+    """ASCII hostname or IPv6 literal: letters, digits and `. _ - : [ ]` only."""
+    if not host or len(host) > 128 or not host.isascii():
+        return False
+    return all(char.isalnum() or char in ".-_:[]" for char in host)
+
+
+def _port_shape_ok(port: str) -> bool:
+    return not port or (port.isascii() and port.isdigit() and 1 <= int(port) <= 65535)
+
+
+def _ai_model(config: "Config", warnings: list[str]) -> None:
+    """`ai.model`: one Ollama-style tag, or empty (= unset). Shape only.
+
+    `qwen3.5:4b`, `library/foo:latest` are the shape: ASCII, no whitespace, one word's worth of
+    characters. Whether such a name resolves on the endpoint is the service's runtime question,
+    answered with the panel's one-line "model missing" note (§6's dictionary/theme split again).
+    """
+    value = config.ai.model
+    if not isinstance(value, str):  # pragma: no cover - _coerce refused non-strings first
+        config.ai.model = ""
+        return
+    text = value.strip()
+    if not text:
+        config.ai.model = ""
+        return
+    if (
+        len(text) <= AI_MODEL_MAX_CHARS
+        and text.isascii()
+        and all(char.isalnum() or char in "._:-/" for char in text)
+    ):
+        config.ai.model = text
+        return
+    warnings.append(
+        "ai.model must be a model tag like qwen3.5:4b (or empty); "
+        "reset (pick it in Control Panel ▸ AI)"
+    )
+    config.ai.model = ""
+
+
+def _ai_api_key(config: "Config", warnings: list[str]) -> None:
+    """The reserved field's shape: single-line ASCII of bounded length, or None (unused).
+
+    Validation is *not* a consumer — the value is stored and never read in B1 (see the section's
+    docstring); this bound exists only so the reserved slot can never grow an unbounded blob.
+    """
+    value = config.ai.api_key
+    if value is None:
+        return
+    if not isinstance(value, str):  # pragma: no cover - _coerce refused non-strings first
+        config.ai.api_key = None
+        return
+    text = value.strip()
+    if not text:
+        config.ai.api_key = None
+        return
+    if len(text) > AI_API_KEY_MAX_CHARS or not text.isascii() or any(
+        char.isspace() for char in text
+    ):
+        warnings.append(
+            "ai.api_key must be a single-line ASCII string of at most "
+            f"{AI_API_KEY_MAX_CHARS} characters; reset (unused until a later phase)"
+        )
+        config.ai.api_key = None
+    else:
+        config.ai.api_key = text
 
 
 def _spellcheck_dictionary(config: "Config", warnings: list[str]) -> None:

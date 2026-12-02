@@ -105,7 +105,8 @@ separate; the workspace screen is the broker between them.
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
 | Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+^` / `ctrl+]` · `ctrl+end` (classic control bytes; literal search, no regex) |
 | Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → Editor; dictionaries from the machine); `f8` on an underlined word asks suggestions |
-| Switch workspace | — | `ctrl+pageup` / `ctrl+pagedown`; `alt+1..9` on kitty-protocol clients |
+| Editor: AI chat panel | — | `f9` toggles the prompt/answer region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); local Ollama only, off until Control Panel → AI enables it; too-small windows decline with a note |
+| Switch workspace | click a `[n]` chip in the taskbar's bottom-right cluster | `ctrl+pageup` / `ctrl+pagedown` (the classic-wire pair); `alt+1..9` on kitty-protocol clients |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
 | Terminal: run a line (line face) | — | type, `enter`; `ctrl+d`/`exit` ends the shell and the window |
 | Terminal: keys to the child (screen face) | — | everything the wire can carry — `tab` completes, arrows obey the child's DECCKM mode |
@@ -361,11 +362,29 @@ toggle removes squiggles from open windows without a restart) and the dictionary
 are (§6). No LLM, no network, no new dependency in the
 Python sense — hunspell is the machine's own.
 
+And §11 Phase B1 added the **local AI chat panel**: `f9` toggles a shared panel region inside the
+editor window (`widgets/ai_chat.py` — one widget, outside both app packages by design, so the
+later IDE pane re-uses it): one prompt line, one answer area, and exactly `Insert` and `Clear`.
+The transport is `services/ai.py` — stdlib `urllib.request` to a **local** Ollama, one POST, one
+complete answer (no streaming yet), run on a worker thread so the desktop never waits on a socket;
+every failure is a one-line note in the panel — assistant off, endpoint unreachable, model
+missing, request timed out — never a traceback, never a dialog. `Insert` places the answer at the
+cursor through the same edit door typing uses (it dirties and **undoes as one step**, and offsets
+hold in multibyte text). Below the panel's own size floor `f9` declines with one notification
+naming the fix instead of overlaying anything; a shrinking window closes the panel, never the
+text. Nothing the feature carries — prompt, answer, URL — is ever written to disk or logged, no
+auth header is ever sent (the `api_key` setting is reserved, unread), and the assistant ships
+**off**: Control Panel → AI turns it on, and clicking the model row opens a **picker** over the
+names the endpoint itself reports — verbatim from `/api/tags` (a bounded wait line shows while
+it probes; an offline or empty endpoint falls back to free text with the reason on one line),
+§6's discovery rule, third application. Spellcheck's default also flipped **off** in
+this change, so a first-time clone opens without red underlines.
+
 **Settings — the Control Panel** (`ctrl+g`, registry id `settings`) is the config schema wearing a
 UI (§6: "the settings app is the primary editor"). Post-P23 it is a panel, not a list: a category
 rail on the left — **General**, **Appearance**, **Desktop**, **Files**, **Search**, **Editor**,
-**IDE**, **System**, and an **AI** section (reserved for providers/models — spelling lives in the
-**Editor** category) — and one category's slice of the schema on the
+**IDE**, **System**, and an **AI** section (the local provider rows since §11 Phase B1 — spelling
+lives in the **Editor** category) — and one category's slice of the schema on the
 right, arrows browsing categories with the pane following, digits 1–9 jumping, `f6` moving the
 keyboard between rail and rows, `tab` deliberately left to the window manager's cycle. The panel
 opens on General; leaving a category mid-list and returning restores the cursor. `categories.py`
@@ -408,10 +427,15 @@ spellcheck pair, the IDE's tree, wrap,
 line numbers and highlighting — read by their windows (the spelling settings live, via
 `config.changed`; the face settings at construction) and *never* by the desktop:
 green-on-black in the editor is not a theme change, and no editor colour can repaint a panel (§4 of
-the redesign). The **AI** category is the declared reserve it was before Phase A and after it:
-information lines about what will land there — providers (local Ollama, network LM Studio), models
-per task, connection status — a pointer that the Phase A spelling controls moved to **Editor**
-(dictionary checks are not AI), and no controls, because no AI consumer exists to honour them yet.
+the redesign). The **AI** category carries real settings since §11 Phase B1: **enable** (off by default — with it
+off, nothing in the desktop touches the network, and the panel proves that with a transport that
+fails the test if called), the **endpoint URL** (`http(s)://host[:port]`; the validator refuses
+credentials outright, so they can never reach a log line or an error string), and the **model** —
+cycled over the names discovered from the endpoint's own `/api/tags` when it answers (probed off
+the loop when the panel opens), free text when it does not; never a hardcoded list (§6, third
+application). `api_key` exists in the schema as the one reserved nullable field for a later auth
+phase and is deliberately *not* a row (no consumer yet, §10). What the pane's info lines still
+defer: streaming, conversation history, remote providers, and the IDE panel.
 
 **Themes are files.** The service (`services/theme.py`) discovers `nhsd/themes/*.json` (built-ins) and
 `~/.config/nhsd/themes/*.json` (yours; same name wins), each a flat JSON map of semantic colour names —
@@ -444,7 +468,12 @@ re-mount cannot restore a window's composed children, so unmount-on-switch would
 what switching promises to keep (§0 P7 addendum). The taskbar shows the active workspace's windows
 plus a `ws 1/2` marker; `alt+1..9` jumps where the terminal protocol supports it, and the
 classic-wire pair — `ctrl+pageup` / `ctrl+pagedown` — works over plain xterm (§0 P6's key lesson
-again). `AppSpec.workspace` pins an app to a workspace.
+again). `AppSpec.workspace` pins an app to a workspace. Since the 2026-12-01 enhancement the strip
+also carries the **workspace switcher** at the bottom-right: one entry per workspace showing its
+number, the current one bracketed so the state reads without colour, and a click runs exactly the
+keyboard action (`[1] [2]` in the default two-workspace desktop; `workspace.*` settings, live). The
+`?` overlay's key table is now *derived* from the real `BINDINGS` — the hand-typed list is how a
+working feature advertised `alt+2` to terminals that cannot send that chord.
 
 **The session file** answers "what survives quitting": `~/.local/state/nhsd/session.json` — the
 *state* root, never the config one, and deleting it is the documented recovery (§6). The shell

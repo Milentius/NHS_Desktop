@@ -1166,6 +1166,43 @@ class KeyHelpTest(unittest.IsolatedAsyncioTestCase):
         }
         self.assertEqual(unbound, set())
 
+    def test_the_help_table_is_derived_from_the_real_bindings(self):
+        """2026-12-01, the structural half of the drift fix: every class binding with a
+        description lands in KEY_HELP automatically, with *its own* description text — a hand-
+        kept list is exactly how `alt+2` once read as a workspace binding the classic SSH wire
+        cannot even send. The one policy in the derivation is the `alt+digit` family line: the
+        keys still come from BINDINGS (the span is computed from them), the note says which wire
+        can deliver them, and the real pair names itself — that grouping is what the first half
+        of this test pins, and `test_every_documented_key_is_actually_bound` stays the backstop.
+        """
+        import re
+
+        documented = dict(KEY_HELP)
+        alt_digits = [
+            binding.key
+            for binding in WorkspaceScreen.BINDINGS
+            if re.fullmatch(r"alt\+\d", binding.key)
+        ]
+        self.assertTrue(alt_digits, "the derivation's family case presumes the bindings exist")
+        for screen in (NhsdApp, WorkspaceScreen):
+            for binding in screen.BINDINGS:
+                if not binding.description or binding.key in alt_digits:
+                    continue
+                self.assertIn(binding.key, documented, f"{binding.key} is bound but the overlay lost it")
+                self.assertEqual(documented[binding.key], binding.description)
+        # The family: exactly one derived line, keyed by the first digit binding it found.
+        for key in alt_digits[1:]:
+            self.assertNotIn(key, documented, "the family is grouped, not duplicated")
+        span_line = documented[alt_digits[0]]
+        for key in (alt_digits[0], alt_digits[-1]):
+            self.assertIn(key, span_line, f"{key} must appear in its family line")
+        self.assertIn("ctrl+pageup", span_line, "and the line must name the classic-wire pair")
+        # The confirmed defect, pinned as a sentence: the pair the owner verified on solaris is
+        # documented with the bindings' own words, whatever the file's prose later says.
+        described = {b.key: b.description for b in WorkspaceScreen.BINDINGS}
+        self.assertEqual(documented["ctrl+pageup"], described["ctrl+pageup"])
+        self.assertEqual(documented["ctrl+pagedown"], described["ctrl+pagedown"])
+
 
 class TerminalSizeTest(unittest.IsolatedAsyncioTestCase):
     async def test_three_windows_are_usable_at_the_minimum_supported_size(self):

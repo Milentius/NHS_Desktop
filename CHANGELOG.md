@@ -7,6 +7,296 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-P23 enhancement — the taskbar workspace switcher & a derived help overlay (2026-12-01)
+
+* **What ships.** A bottom-right **workspace switcher** joins the taskbar's right cluster (between
+  the tray and the clock): one `Button` per workspace showing its number, the current one **bracketed**
+  — `[1] 2 3 4` — so which workspace is on screen reads with **no colour at all**. This is the
+  discoverability half of a feature that worked silently all along: the owner verified on solaris that
+  `ctrl+pageup`/`ctrl+pagedown` switch workspaces, windows survive the round trip, and new windows
+  inherit the current workspace. A click on a chip runs **exactly** `WorkspaceScreen.action_switch_workspace`
+  — the keyboard's own action, one mechanism (the widget posts `Switched`, the screen handles it, §1:
+  the strip reports, the screen acts). An empty workspace's number is still painted and still a door
+  back; a single-workspace desktop renders one bracketed `1` (inert-but-visible — the honest state, not
+  a hidden or false choice). The switcher is **ON by default** and the default desktop is **two
+  workspaces**, because the widget *is* the discovery mechanism.
+* **Control Panel → Desktop → Workspace switcher.** A new `workspace` config section: a boolean
+  `show_switcher` and eight per-workspace colours (`ws1_bg`/`ws1_fg` … `ws4_bg`/`ws4_fg`), all **LIVE**
+  — the strip re-syncs on `config.changed`, flips `display`, and repaints. Colours are offered as the
+  closed **ANSI-16** table (`ansi_black` … `ansi_bright_white`), never a free RGB picker, for the §7
+  SSH reason: an arbitrary RGB can arrive as unreadable mud on a terminal nobody has seen, the sixteen
+  names are what that terminal already draws legibly. **No contrast validation** — an unreadable pair
+  is the user's to choose and fix; only the shipped *defaults* are guaranteed legible (red/white,
+  blue/white, and magenta + `ansi_bright_black` for 3–4). Persisted through the normal `Settings →
+  ConfigService.save → config.changed` path, never `session.json`.
+* **The help overlay is now DERIVED, not hand-typed (the root cause).** `widgets/keyhelp.py` builds its
+  key column from `NhsdApp.BINDINGS` + `WorkspaceScreen.BINDINGS` at import, so a binding and its help
+  line can no longer disagree — the exact class of drift that let the old table advertise `alt+2` as a
+  workspace binding to terminals whose classic wire cannot even send `alt+digit` (the §0 P7 addendum:
+  ESC-then-digit arrives as the bare digit; nothing binds bare digits on the desktop, so a bare `2`
+  does nothing — measured). The `alt+digit` family is grouped onto **one** derived line that says
+  "kitty-protocol terminals only; over SSH use ctrl+pageup / ctrl+pagedown"; the classic pair and the
+  new `[n]` chip are documented as the real doors. This is a small, contained change (one module, no
+  BINDINGS refactor), so scope item 4 shipped rather than stopping.
+* **Textual 8.2.8 facts measured this pass.** The documented CSS colour spellings `bright_black`/
+  `bright_red` **do not parse** (`Color.parse('bright_black')` raises; it suggests `ansi_bright_black`);
+  the ANSI-16 list therefore uses the `ansi_*` family (all sixteen parse, each carries its palette slot
+  so it survives every `color_system` tier). A framework `Button` renders three-to-five rows out of the
+  box (`-style-default` ships a `tall` top+bottom border); `border: none !important` + zero padding +
+  `min-width: 0` collapses it to the strip's one row — measured, so no bespoke widget was authored.
+* **Landmines respected.** `taskbar.py` stays a `TRAY_SURFACES` member with zero `set_interval` (the
+  widget is push-driven from `_sync_taskbar`); `workspace.py` still holds exactly `["nhsd-clock",
+  "nhsd-system"]`; `apps/settings/` stays three files; `settings.py` imports no textual/rich; every new
+  label is a literal `_()`. The one affordance-set pin (`test_taskbar_carries_the_documented_affordance_set`)
+  and the schema-coverage pins were **updated to the new expected list**, not deleted or weakened.
+* **Evidence.** 16 new tests (`test_workspace.WorkspaceSwitcherTest` ×10,
+  `test_settings.WorkspaceSectionTest` ×4,
+  `test_wm.KeyHelpTest.test_the_help_table_is_derived_from_the_real_bindings`,
+  `test_settings_app.test_the_switcher_visibility_row_reaches_the_taskbar_live`); 3 pins updated by
+  name. Full suite: **1995 tests, `OK`, zero failures, ~33.5 min**.
+* **Refused / not done.** No window-move-to-another-workspace gesture (non-goal 2; it is already trivial —
+  `WindowManager.move_to_workspace` exists and is session-tested — but it was not asked for, so it is
+  left alone), no popup/overview, no workspace-count clamp work, no renaming/labels. No STOP was needed:
+  `Button` collapses, and `apps/settings/` absorbed the rows inside its existing three files.
+
+## Post-P23 refinement — model picker: `ai.model` selects, plus the resize-focus finding (2026-12-01)
+
+* **What ships.** The Control Panel's AI **model row** became a discovered **selection**: one
+  physical left-click selects the row and opens `ModelPickerScreen` — the house dialog shape
+  (`ModalScreen`, bordered box, esc cancels at priority) with the framework's own `OptionList`
+  as its body, so arrows/enter/click behave like the rail and the Start menu (§0: no second
+  selection system). The lines are the endpoint's names **verbatim** (`qwen3.5:0.8b` on Ollama,
+  `qwen/qwen3.5:0.8b` on a LAN LM Studio): the user never types a name the server could list,
+  and provider spelling differences disappear because the list *is* the server's answer. The
+  theme/dictionary mechanism stands untouched: `build_rows` still receives `ai_models` from the
+  caller's mount-time probe (markers, the validate clamp, the yellow safety line all read that),
+  and the caller — never the schema — owns discovery (§6, third application of the rule).
+* **The accepted wait.** Opening the picker re-probes the endpoint so the dropdown is the
+  server's *now*, and it reads as a load: the busy line (`contacting {endpoint}…` over the
+  `waiting for the endpoint…` hint) stands until the answer lands. The wait is bounded by
+  `STATUS_TIMEOUT_SECONDS` (2.0 s, unchanged), runs off the loop (`asyncio.to_thread` — a real
+  `threading.Event`-gated test proves the loop stays live), and `ai.enabled` False answers
+  instantly without touching a socket (the service's own gate). No `REQUEST_TIMEOUT_SECONDS`
+  change, no new constant.
+* **The fallback says why.** Off / unreachable / reachable-but-empty: the picker hands off to the
+  **existing** free-text prompt so offline config editing still works, with the one-line reason
+  above the ordinary question (`cannot reach {endpoint} — type the model name` etc.), and the
+  typed value rides the same `validate → _apply → save → changed` path. A silent re-probe also
+  clears the cached option list — the last real answer is the truth, so a stale list cannot veto
+  a fallback-typed name — and `test_the_ai_pane_flags_a_model_the_endpoint_does_not_have` (the
+  §0d model guard, untouched) keeps surfacing a stale saved name.
+* **Apply tag: LIVE stands, decided.** Curating the value changed what can be chosen, not when a
+  choice lands: the consumer (`services/ai.py`) reads the live `config.ai` section per request,
+  and the open `f9` panel re-probes its status through the existing `config.changed` subscription
+  (pinned by `test_config_changes_move_the_open_panels_line_without_a_restart`). An editor-panel
+  refresh needs nothing new; `NEW_WINDOW` would state the false half — that the open window
+  keeps the old name. Recorded in docs/ai-integration.md §0e.
+* **The click guard now covers this feature too.** The new tests drive **physical**
+  `Pilot.click`s (button 1) on the model row, not enter: with the `event.stop()` fix in place one
+  click opens **exactly one** picker; remove the fix and the queued second `Selected` stacks a
+  second `ModelPickerScreen`, and `test_one_real_click_on_the_model_row_opens_the_picker_once`
+  fails on its count assertion. (The double-fire was previously only visible on bool rows, which
+  cancel themselves; here the modal cannot absorb the already-queued message, so the picker is
+  honest evidence for the fix.)
+* **Resize focus: investigated, reported, NOT patched (stop rule).** The box's repro — f9 (the
+  prompt holds focus), resize the window, and the prompt can never be clicked back — reproduces.
+  Measured cause, with a headless evidence script (`tmp_repro/repro_focus2.py`): it is **general
+  window-manager behaviour, not the panel's, and not the resize path's**. A plain click on
+  `#ai-prompt` already snapped focus to the text area *without any resize*; the layout doors
+  themselves (`apply_desired`, workspace `Resize` → `clamp_all_to_area`) leave focus alone; a
+  grip-drag "resize" resets focus because its first act is a mouse **press**, and so does any
+  other click in the window, including the title bar. The chain is
+  `Window.on_mouse_down → ActivateRequested → WindowManager.focus` (already-active branch)
+  `→ _keyboard_focus → Window.focus_content → EditorView.initial_focus → TextArea.focus` — the
+  §4 border-click re-assert, deliberately introduced with the P8-era WM (git: `bb5e75c`),
+  overriding the `Input` focus Textual set earlier in the same event (`Screen._forward_event`).
+  Every window with more than one focusable destination is affected — measured as a control in
+  the pre-B1 **Files** app: focus `#files-tree`, click it, focus lands on `#files-table`
+  (`initial_focus()` stole it; `tmp_repro/repro_files_control.py`). The f9 panel merely *exposed*
+  it in the editor, which previously had one focusable child. Per the brief's own instruction
+  this is delivered as a separately-filed finding, not
+  silently fixed inside this feature; the candidate fix is recorded in §0e: re-assert in the
+  already-active branch **only when focus was actually lost**.
+* **Files.** `nhsd/apps/settings/view.py` (picker screen, click-time probe worker, fallback
+  door, docstrings), `nhsd/apps/settings/categories.py` (category comment only),
+  `tests/test_settings_app.py`, `README.md`, `docs/ai-integration.md` §0e, this file. No service,
+  schema, widget-package, editor, geometry, or timeout change.
+* **Assertions modified (superseded, in place).**
+  `test_the_ai_model_row_cycles_endpoint_models_when_the_probe_answers` →
+  `test_the_model_row_opens_the_picker_and_applies_the_picked_name` (the row's truth is a picker
+  now; the same seams and the same persistence checks remain, plus verbatim-name and
+  one-modal checks); the pure `build_rows` test's docstring reworded (its assertions are
+  unchanged — the threading mechanism is intact). Four new tests: the physical-click one, the
+  busy-wait one, the two-reason fallback one, the esc-cancels one. Nothing deleted or weakened;
+  §0d's bool-click test and the model-guard test pass unmodified.
+* **Numbers.** Focused on this tree: settings-app 68 / 530.8 s OK (64 → 68, exactly the four new
+  tests); ai + editor + architecture run green apart from two pre-existing load-sensitive editor
+  perf-envelope cases on this box (5 MB timing, unrelated to this change, failing identically
+  before the patch). Full suite: **1 979 tests** — baseline 1 975, one test replaced in place
+  (the cycles test becomes the picker test; still one test), four new = +4; nothing removed.
+
+
+## Post-P23 refinement — B1 field fixes: the click double-fire, one real round trip, the model guard (2026-12-01)
+
+* **What the box found.** B1 shipped green in the harness and broken in the hand: on the real
+  desktop the Control Panel's **AI → enable** toggle could not be turned on — the "saved"
+  notification fired, the value stayed `off`, and the file never grew an `enabled` key (only the
+  hand-typed `model` persisted). `f9` therefore always said "AI is off", and no human had yet
+  completed a real chat. Three findings, one root cause plus one gap:
+* **Root cause (named, with evidence — not the bool/int trap).** One `pilot.click` on a
+  `SettingRow` (and one physical burst — the 8.2.8 double-delivery documented since the reset
+  dialog) produced **two** `ListView.Selected` messages for **one** `SettingRow._on_click`:
+  `events.Click` has `bubble=True`, the left-button path called `super()._on_click(event)`
+  without `event.stop()`, and the un-stopped click was re-delivered to the inherited
+  `ListItem._on_click` (`_list_item.py:30`) — a second `_ChildClicked`, a second `edit()`. For a
+  bool row that is toggle-then-untoggle: net no change; `overrides_of` then *correctly* omitted
+  `enabled` because `False == default`, which is exactly the box's file (`model` present — a
+  single apply — `enabled` absent). String/enum rows were masked because the first `Selected`
+  opens a modal that absorbs the second, so no pre-existing test ever caught it; the B1 tests
+  drove bool rows with **enter** (one `Selected`, clean). Each candidate trap was checked and
+  cleared before the fix: `_coerce` returns real `True`/`False`, `validate({"ai":{"enabled":
+  True}})` warns nothing, `overrides_of` writes `{'ai': {'enabled': True}}` when the value is
+  really True, and the null-on-None-default branch cannot match a field whose default is False.
+* **The fix** (one guard, `nhsd/apps/settings/view.py::SettingRow._on_click`): the left path now
+  `event.stop()` + `event.prevent_default()` before `super()._on_click(event)` — mirroring the
+  button-3 path that already did — so one gesture is exactly one edit for **every** row kind.
+  The new test `tests/test_settings_app.py::test_a_single_click_on_the_bool_row_toggles_once`
+  drives the full chain through the real event path — one click → one recorded change → the
+  Value cell renders `on` → the file holds `enabled: true` → a **freshly opened editor window**
+  reads the flip (its `f9` note is `unreachable`/`ready`, never `disabled`) → a restart's loader
+  sees it too. It fails verbatim (`changes` has two entries, the cell stays `off`, the file
+  never gains the key) with the `event.stop()` lines removed, and passes with them.
+* **One real round trip, on screen, no mocks.** With the toggle fixed, on this box (live Ollama,
+  `qwen3.5:0.8b`, correct name): click-enable → `{'ai': {'enabled': true, 'model':
+  'qwen3.5:0.8b'}}` on disk → fresh editor → `f9` → panel status `ready · qwen3.5:0.8b` → prompt
+  "Reply with exactly this word and nothing else: CHAIN_OK" → **`CHAIN_OK` rendered in the panel
+  in 4.6 s** (warm; the cold-load first run measured 9.2 s), `Insert` placed it at the cursor,
+  `dirty` flipped. The chat feature works end to end for a human path, not just a harness one.
+* **The model guard (minimal, no new UI).** Box finding #3 — the typed `qwen3.5:0:8b` persisted
+  with no indication it is unusable. The `f9` panel already names it (`model … is not on that
+  endpoint — pick one in Control Panel ▸ AI`, via the service's `MODEL_MISSING`); what was
+  missing was the pane where the name is set. The existing status line of the AI pane now shows
+  **one yellow segment** when — and only when — the last probe returned a non-empty discovered
+  list that excludes the configured name (`_ai_model_problem`). An endpoint down or holding zero
+  models produces no list, so hand-typed names stay unflagged and editable offline: discovery is
+  a check, never a requirement. No row added, no widget added, no modal, no traceback. Covered
+  by `tests/test_settings_app.py::test_the_ai_pane_flags_a_model_the_endpoint_does_not_have`
+  (reachable-list flags; valid name does not; silent endpoint does not).
+* **What was NOT changed, deliberately.** `REQUEST_TIMEOUT_SECONDS` stays 300 s — the real
+  measurements (0.7 s warm, 4.6–9.2 s cold for the 0.8B) show it is a stall guard with a wide
+  margin, not a live bottleneck. No schema/service/panel/geometry edits; spellcheck untouched;
+  the malformed `qwen3.5:0:8b` still passes the *shape* validator on purpose — the schema cannot
+  know real names, only the endpoint does, so the discovery-list check is the guard (§6's split
+  again), not a stricter regex that would reject legitimate registry-tagged names.
+* **Assertions modified: none.** This entry only *adds* tests; every pre-existing assertion
+  stands (the click-split tests for right-click and str rows pass unmodified — one `Selected`
+  per gesture is what they always assumed).
+* **Numbers.** Focused on the fixed tree: settings 46 / 0.04 s OK; architecture 66 / 11.4 s OK;
+  ai 47 / 83.7 s OK; editor 62 / 310.4 s OK; settings-app 64 / 477.5 s OK (62 → 64: the two new
+  bugfix tests; no test removed or weakened). Full suite on the fixed tree: **1 975 tests in
+  4 432.7 s — OK, 0 failures / 0 errors / 0 skips** (baseline 1 912 → B1 1 973 → +2 = 1 975;
+  drift is exactly the two new tests named above — the live Ollama round trip ran inside the
+  suite without skipping because the `think:false` request shape answers well inside its bound).
+
+
+## Post-P23 refinement — Phase B1: local AI chat — service, settings, and the editor's f9 panel (2026-11-30)
+
+* **What ships.** The §11 Phase B1 slice of `docs/ai-integration.md`, recorded there as §0c with
+  its measured findings: `nhsd/services/ai.py` (stdlib-`urllib.request` transport to a local
+  Ollama, worker-thread blocking calls, typed errors, hard bounds — **no new dependency**, no
+  child process, no streaming yet); a real `AiSettings` section (`enabled` **False**, `base_url`,
+  `model`, plus the reserved-and-unread nullable `api_key` that makes a later auth phase additive
+  rather than a refactor); the Control Panel's **AI** category converted from declared reserve to
+  provider rows through the exact spellcheck pattern (`build_rows → validate → _apply →
+  ConfigService.save → config.changed`), the model row cycling **discovered** names from
+  `/api/tags` when the endpoint answers and falling back to a free-text prompt when it does not;
+  `nhsd/widgets/ai_chat.py` — the shared chat panel living outside both app packages (§2's
+  three-file cap on `apps/editor` holds; the deferred IDE pane re-uses the same widget); and the
+  editor wiring: `f9` toggles the panel region (app-local like f2/f8 — no desktop keybinding, no
+  menu bar, no new window class), the hint line gained `f9 ai`, `Insert` places the answer at the
+  cursor through the same edit door typing uses (**one undo step**, character offsets that hold
+  in multibyte buffers), `Clear` empties the region and cancels the in-flight worker, busy state
+  ignores further submits, and a second `f9` closes mid-request. Per-app window defaults joined
+  the terminal and editor SPECs only — `terminal (72, 20)`, `editor (64, 16)` — with
+  `geometry.DEFAULT_SIZE`/`MINIMUM_SIZE` untouched; at the 80×24 floor the two windows open whole
+  and tile side by side (clamping is shrink-to-fit plus position cascade:
+  `clamp_size`→`clamp_position` in `manager.open`, never a trade of the 32×8 floor), and the
+  panel correctly *declines* inside a 40-column half-cell with one notification naming the fix.
+* **The panel's own floor.** 48×7 content plus 4 rows of editor chrome (status, hint, two of
+  text): below it the toggle does not open — no overlay, no hidden control, one one-line
+  notification ("widen and raise this editor window"); an open panel whose window shrinks below
+  the floor closes itself for the same reason. `MINIMUM_SIZE (32, 8)` and the 46×13 resilience
+  cases stay exactly as they were, and now also prove the decline.
+* **Behaviour change, called out: `editor.spellcheck` now defaults to False.** The same change
+  flips the spelling default — a first-time clone must not open with red underlines through every
+  source file it looks at. **Existing users who never touched the key lose their squiggles**:
+  one enter in Control Panel → Editor → Spelling (or `editor.spellcheck: true` in the config)
+  puts them back; the §0b legacy `ai.spellcheck_*` migration is untouched and still wins for
+  files that carry the old key. The feature's own tests opt in explicitly now — the assertions
+  after the opt-in are the Phase A ones, unchanged.
+* **The bounds, chosen and justified at their definitions** (`services/ai.py`): status probe
+  2.0 s (localhost: milliseconds when up, instant-refused when down — the cap is for the
+  pathological hang only); chat request 300 s (measured twice: a cold 2B model load costs ~43 s
+  and a one-word completion ~44 s, and a cold 4B reloaded under suite load blew a first 120 s
+  ceiling outright — the live test's own recorded failure moved the number; non-streaming
+  answers arrive whole or not at all, so the ceiling is generous and absolute; past it: typed
+  TIMEOUT) — and one deviation the measurement forced: the chat body carries `think: false`
+  (four keys total, pinned by test), because these box models are reasoning models and one cold
+  0.8B otherwise blew even the 300 s ceiling answering a single word — first as a recorded live
+  failure, fixed at the request, not by another ceiling raise; the panel renders no thinking
+  trace, so asking for one was pointless as well as slow; prompt cap 8 192 characters
+  (B1 asks a *question*; also the no-unbounded-body rule — refused before any socket opens);
+  response cap 16 384 characters *displayed* (truncation reported, never silent — the
+  `Launch.dropped` honesty pattern restated for HTTP) against a 128 KiB socket-read ceiling
+  (a flooding server cannot grow the desktop's memory). Every failure answers as a typed
+  `AiError` the panel renders in one line — off, unreachable, model missing, timed out, answered
+  badly — never a traceback, never a per-keystroke modal; an unexpected transport exception is
+  caught and typed too (the no-raise promise is total, and tested against five exception
+  shapes). Nothing user-written — prompt, answer, URL credentials — is ever written to disk (the
+  service imports no filesystem; a canary test proves it) or reaches the log (kind and origin
+  only; the URL is displayable without userinfo and the schema refuses credential-bearing URLs
+  at the door).
+* **Cancellation, stated honestly.** A thread blocked in `urllib` cannot be killed in stdlib
+  Python; what B1 delivers and measures is the whole of what "cancellable" can mean here: the
+  worker is cancelled on panel/window close and its result is discarded at the gate (a closed
+  panel never repaints), the parked thread drains on its own within the socket bound (a real
+  stalled opener + a window closed mid-request, timed in-test), and because the feature spawns
+  **no process**, the launcher table is provably untouched — asserted, not assumed.
+* **Assertions updated (superseded expectations, retargeted in place — none deleted, none
+  weakened).** `tests/test_settings.py`: `EditorSpellcheckTest::test_defaults` (spellcheck now
+  False; the "no `ai` section" half moved into the new ten-test `AiSectionTest`, which pins the
+  section *exists and ships off*), the override round trip (the interesting override is now
+  `True`), the unrelated-`ai`-keys test (stray keys report inside the revived section as
+  `ai.provider: unknown setting`), and the legacy-bool-garbage test ("the default stands" is
+  False now). `tests/test_settings_app.py`: the AI placeholder schema test became
+  `test_the_ai_category_carries_the_provider_rows_and_nothing_fake`; the partition test gained
+  the one **named** exemption the design demands — `RESERVED_PANEL_FIELDS`, exactly
+  `{"ai.api_key"}`, a row-less reserved field rather than a fake row (§10) — now checked as
+  `listed ∪ reserved == fields`, disjoint; the apply-tags test gained three `LIVE` lines; the
+  desktop reserve test became `test_the_ai_category_carries_the_real_rows_and_persists_them` and
+  gained the discovered-model cycling test (patched `AiService.models` only — the real probe
+  path runs); the moved-spelling desktop test's enter-toggle flipped with the default; the
+  no-headings heading test became `test_the_ai_pane_heads_its_two_groups`; and `PaneResilienceTest`
+  now demands **three real rows** from the AI pane at 80×24 and 46×13 instead of an info-only
+  pane. `tests/test_registry.py`: the audited geometry-override list grew from two apps to four
+  (terminal/editor) and two new geometry tests cover the spec sizes, the floor clamp, and the
+  tiled side-by-side audit. `tests/test_spellcheck.py`: `_open_editor` opts in explicitly.
+* **Numbers.** Focused on the final tree: settings 46 / 0.04 s OK; architecture 66 / 11.0 s OK;
+  spellcheck 24 / 35.8 s OK (real processes, zero skips); **ai 47 / 68.5 s OK** (offline fakes +
+  a real stalled socket server + live Ollama: model discovery, a 0.7 s real completion after the
+  `think:false` fix, a typed live `MODEL_MISSING`); registry 31 / 115.9 s OK; editor 62 / 314.2 s
+  OK (unchanged suite); settings-app 62 / 461.9 s OK. Test count vs the 1 912 baseline: **+61 →
+  1 973** — `tests/test_ai.py` adds 47 (7 bounds/shape, 15 typed-mapping, 2 real-socket timeout,
+  3 live-Ollama, 6 widget, 14 desktop-panel); settings 36→46 (the ten `AiSectionTest` methods);
+  settings-app 60→62 (the discovered-model options test + the discovered-model desktop test —
+  the two former AI-reserve tests were rewritten in place, not deleted); registry 29→31 (the two
+  new geometry tests). Nothing removed, nothing skipped. Full suite on the delivered tree:
+  **1 973 tests in 4 581.2 s — OK, 0 failures / 0 errors / 0 skips.** One live-run failure was
+  recorded and fixed during delivery (the 4B/2B reasoning-model timeout story, §0c) — not
+  dismissed: the first ceiling was raised by measurement, the request shape corrected, and both
+  the bound and the flag now have their own tests.
+
+
 ## Post-P23 refinement — spellcheck settings move home: the AI category yields to Editor (2026-11-30)
 
 * **Why.** Phase A (entry below, 2026-11-29) shipped the spelling controls in the AI category

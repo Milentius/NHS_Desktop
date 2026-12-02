@@ -10,17 +10,21 @@ lives here or in `view.py`:
   `view.build_rows` (§6: one settings system, and a knob with no consumer is still a review
   question, not a UI question).
 * **Coverage is asserted, not remembered.** `tests/test_settings_app.py` pins that every schema
-  field lands in exactly one category (or is *rendered* specially, declared in `renders`) — so an
+  field lands in exactly one category, or is *rendered* specially (declared in `renders`), or is
+  an explicitly *reserved* field (declared in `RESERVED_PANEL_FIELDS` with its reason — §10
+  refuses a row for a knob nobody reads, so B1's `ai.api_key` is listed there, not shown) — so an
   application that grows a config section cannot silently vanish from the panel, and a field
   cannot appear twice with two answers. A later app's settings join the panel by adding one
   `Category` line here plus its section in `settings.py`: no rewrite (§7's modularity rule).
 * **Nothing fake.** A category with no consumer behind it is not created. `ai` is the rule's
   full circle, proven in production: it shipped as an honest placeholder (declared lines, no
   rows, no config section), §11 Phase A converted it with exactly one line plus `AiSettings`,
-  and when spellcheck was re-homed to `editor` — dictionary checks are an editor behaviour,
-  not an AI provider (§2) — the section left and the line emptied again with no other change.
-  The table, the rail, the pane machinery and the coverage test absorbed the whole round trip
-  unmodified: precisely the "accommodate later without redesigning" requirement, exercised.
+  spellcheck was re-homed to `editor` — dictionary checks are an editor behaviour, not an AI
+  provider (§2) — and the section left with it, and §11 Phase B1 revived the same line with a
+  real section whose consumer exists first (`services/ai.py`, wired by `apps/editor`'s `f9`
+  panel) before any knob appeared. The table, the rail, the pane machinery and the coverage
+  test absorbed the whole round trip unmodified: precisely the "accommodate later without
+  redesigning" requirement, exercised twice.
 
 Labels are translation msgids (`_`), machine ids never are (§11 P21's split, the whole app's
 rule). `glyph` follows the taskbar/start-menu convention: one cell, present in console fonts.
@@ -98,9 +102,26 @@ CATEGORIES: tuple[Category, ...] = (
         label=_("Desktop"),
         glyph="▣",
         title=_("Desktop"),
-        blurb=_("Workspaces, the boot arrangement, and the size floor windows obey."),
+        blurb=_("Workspaces, the taskbar switcher, the boot arrangement, and the size floor windows obey."),
         groups=(
             Group(_("Workspaces"), ("shell.workspaces", "shell.layout")),
+            # Post-P23 enhancement (2026-12-01): the switcher's own slice. Nine rows, no contrast
+            # validation — the colours are what the widget paints; the bracketed current-workspace
+            # marker needs none of them to read (`architecture/development-notes.md`).
+            Group(
+                _("Workspace switcher"),
+                (
+                    "workspace.show_switcher",
+                    "workspace.ws1_bg",
+                    "workspace.ws1_fg",
+                    "workspace.ws2_bg",
+                    "workspace.ws2_fg",
+                    "workspace.ws3_bg",
+                    "workspace.ws3_fg",
+                    "workspace.ws4_bg",
+                    "workspace.ws4_fg",
+                ),
+            ),
             Group(
                 _("Terminal windows"),
                 (
@@ -214,22 +235,41 @@ CATEGORIES: tuple[Category, ...] = (
         label=_("AI"),
         glyph="✦",
         title=_("AI"),
-        blurb=_("Reserved for AI providers and models; the wiring arrives with that phase."),
+        blurb=_("One local model endpoint: what is on, where it lives, which model answers."),
+        groups=(
+            # §11 Phase B1: the category's first real rows, and the consumer exists first —
+            # `services/ai.py` is the transport, `apps/editor`'s `f9` panel is its mouthpiece.
+            # `ai.enabled` gates every network call at the service door; clicking `ai.model`
+            # opens a picker over the names discovered from `/api/tags` — the endpoint re-probed
+            # off the loop, a bounded wait line shown while it runs, names shown verbatim — and
+            # falls back to free text (with the one-line reason) when nothing answers (the
+            # `spell_languages` mechanism, threaded into `build_rows` as `ai_models`) —
+            # discovered, never hardcoded (§6). `ai.api_key` is the schema's reserved
+            # nullable field and deliberately NOT a row here: a knob nobody reads yet is exactly
+            # what §10 refuses, and `tests/test_settings_app.py` pins both halves of that — the
+            # exemption is named in the coverage test, so it can neither drift nor multiply.
+            Group(_("Assistant"), ("ai.enabled",)),
+            Group(_("Endpoint"), ("ai.base_url", "ai.model")),
+        ),
         placeholder=(
-            # §11 Phase A came and went through this pane: spelling was its first control pair,
-            # and the move to the Editor category (where dictionary checking belongs — §2's
-            # per-application rule) emptied it again without touching the table machinery. The
-            # lines below state what is NOT here, and where the spelling controls went: a pane
-            # that once held settings and now does not must say so, not silently re-appear as
-            # the promise it was before (§7: nothing fake, nothing stale).
-            _("Spelling settings moved to the Editor category — dictionary checks are not AI."),
-            _("Providers — local (e.g. Ollama) and network (e.g. LM Studio on another machine)."),
-            _("Models — several per provider, with capabilities and a choice per task."),
-            _("Connection — availability checked and shown before anything is asked."),
-            _("No model, provider, prompt or connection exists to configure yet; the first of those joins this panel as one category line, not a redesign."),
+            # Info lines stay honest about what B1 does NOT wire (the reserve's old rule, now
+            # applied beside real rows instead of instead of them).
+            _("Local models only: no remote providers, no streaming, no conversation history yet."),
+            _("The chat panel is the editor window's f9; the IDE panel is a later phase."),
         ),
     ),
 )
+
+
+#: Schema fields deliberately **not** shown as panel rows, each with its named reason. The
+#: coverage test in `tests/test_settings_app.py` asserts this set is exactly what it covers: a
+#: field may be reserved (persisted, no consumer yet — §10 forbids a *row* for that), but no
+#: setting may be neither shown nor declared, and nothing may join this list without a reason.
+#: §11 Phase B1's `ai.api_key` is the one member: a reserved nullable field whose consumer is a
+#: later auth phase (services/ai.py reads nothing with it today; a test pins no header leaves).
+RESERVED_PANEL_FIELDS: dict[str, str] = {
+    "ai.api_key": "reserved shape for a later provider-auth phase; unused in B1, no consumer, no row",
+}
 
 
 def category_ids() -> tuple[str, ...]:
@@ -237,4 +277,4 @@ def category_ids() -> tuple[str, ...]:
     return tuple(category.id for category in CATEGORIES)
 
 
-__all__ = ["CATEGORIES", "Category", "Group", "category_ids"]
+__all__ = ["CATEGORIES", "RESERVED_PANEL_FIELDS", "Category", "Group", "category_ids"]

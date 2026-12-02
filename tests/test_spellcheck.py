@@ -224,6 +224,11 @@ class SpellcheckEditorTest(unittest.IsolatedAsyncioTestCase):
     async def _open_editor(self, text: str, name: str = "spell.txt") -> EditorView:
         path = self.root / name
         path.write_text(text, encoding="utf-8")
+        # §11 Phase B1 flipped `editor.spellcheck` to False (a first-time clone must not open
+        # with red underlines through every source file). These tests exist to exercise the
+        # feature, so they switch it ON the way a user would — the live config object; the
+        # assertions after this point are exactly the Phase A ones, unchanged.
+        self.workspace.context.config.editor.spellcheck = True
         window = await self.workspace.context.open_app("editor")
         self.assertIsNotNone(window)
         await self.pilot.pause()
