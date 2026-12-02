@@ -134,6 +134,7 @@ recommended order; phases may be reordered when their prerequisites are met.
 | `future-expansion.md` | §13 | Postponed-work list and anti-goals (the new phases reorganise *from* it; the original text stays) |
 | `decisions.md` | §14 | Authoritative decision table, confirmed follow-ups, still-open item (the `/etc` open item is **recorded closed by `22-debian-packaging-system-config.md`** — the verbatim mirror in `decisions.md` stays as the original wrote it, per the split-file rule) |
 | `development-notes.md` | §11 intro/P8/cross-phase, trailer | Roadmap gates, cross-phase dev rules, document status — **plus** the 2026-10-08 P8+ reorganisation record and full original→new mapping |
+| `versioning.md` | — (**new 2026-12-02, not a split of the original**) | Release scheme: main/testing channels, the single declared source + guard tests, the tilde pre-release naming rule (dpkg-verified), the no-release-tooling decision |
 
 ## `§n` reference map
 

@@ -1,3 +1,28 @@
+nhsd (0.1.0) unstable; urgency=medium
+
+  * First versioned release: the delivered P0-P23 roadmap plus the
+    post-P23 enhancements that landed on main before the release.
+  * Roadmap: windowed TUI desktop over SSH (WM, workspaces, session
+    persistence, survival wrapper); bounded file manager with the trash
+    as the only deletion; xterm-subset terminal model, widget and
+    conformance hardening; bounded OSC 52 clipboard; notification tray;
+    copy/move/open-with file operations; global file-path index and
+    Search app; .desktop discovery; read-mostly package view; editor
+    find/replace/go-to; the shared metric widget and Dashboard app;
+    per-workspace tiling; gettext extraction plumbing; Debian packaging
+    and the integration-hardening sweep.
+  * Post-P23: categorised start menu and taskbar clock; two-strip layout
+    refactor; NHS IDE; Control Panel rebuild; compact desktop tiles;
+    taskbar workspace switcher with ANSI-16 colour settings; derived
+    key-help overlay; editor spellcheck via system hunspell; opt-in
+    local-Ollama AI chat panel with a discovered-model picker.
+  * Release engineering: version scheme 0.1.0, the main/testing channel
+    rule and the pre-release naming rule are recorded in
+    architecture/development-notes.md (2026-12-02) and
+    architecture/versioning.md.
+
+ -- Qwen 3.8 <qwen@nullhumanservices.com>  Wed, 02 Dec 2026 09:30:00 +0000
+
 nhsd (0.0.0) unstable; urgency=medium
 
   * P22: first Debian package. Ships the desktop as a self-contained

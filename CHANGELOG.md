@@ -7,6 +7,35 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Release 0.1.0 — first versioned release; main/testing channels (2026-12-02)
+
+* **Version 0.0.0 → 0.1.0.** `nhsd/__init__.py::__version__` is the single hand-edited source for
+  the Python side; `pyproject.toml` derives it (`dynamic` + `attr`, so no second literal), and
+  `debian/changelog` carries the same version as the package's sole source. `--version` and the
+  top-bar/About identity read `__version__` directly — `importlib.metadata.version("nhsd")` is
+  NOT usable from the development tree (nhsd is not installed into `.venv`; it raises
+  `PackageNotFoundError` there), which is why the runtime sites read the module attribute. The
+  agreement of the two hand-edited sites is guarded by tests (`test_packaging.py`'s existing pin
+  plus the new `test_version.py`: SemVer validity, dpkg-version validity, `--version` output).
+* **Channels.** `main` = proven work only; every release is an annotated tag `vX.Y.Z` on main,
+  pushed to both remotes (GitHub `origin`, Gitea `gitea`). `testing` = where the builder lands new
+  work; pre-releases from it are NOT tagged as releases. Debug is not a branch — `--debug` is a
+  flag on the same code (§14). Fact, not a fix: `start_nhsd.sh --testing` exports
+  `NHSD_TESTING=1` and nothing in `nhsd/` reads it; worse, the script passes its own flags through
+  (`exec python -m nhsd "$@"`), so `--testing` reaches the four-flag CLI and nhsd exits 2 with
+  "unrecognized arguments". Left wired as-is by instruction; recorded in
+  `architecture/development-notes.md`.
+* **Pre-release naming rule (verified, not assumed).** Debian orders a hyphenated pre-release
+  ABOVE the release: `dpkg --compare-versions 0.2.0 lt 0.2.0-alpha.1` succeeds, so
+  `0.2.0-alpha.1` would "upgrade" itself out of existence. The tilde form sorts BELOW
+  (`dpkg --compare-versions 0.2.0~alpha.1 lt 0.2.0` succeeds) and orders `~alpha < ~beta`.
+  Rule: Debian versions and `__version__` use `X.Y.Z~alpha.N` for pre-releases; the git tag stays
+  SemVer (`vX.Y.Z-alpha.N`), the two spaces are mapped at the boundary. Plain releases
+  (`0.1.0`) are identical strings in both.
+* **No new dependencies.** setuptools-scm / bump2version / tbump are refused under §10's
+  two-package policy (the version stays declared; consistency is enforced by a test, not a tool).
+
+
 ## Post-P23 enhancement — the taskbar workspace switcher & a derived help overlay (2026-12-01)
 
 * **What ships.** A bottom-right **workspace switcher** joins the taskbar's right cluster (between

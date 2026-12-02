@@ -1173,3 +1173,59 @@ derived). Full suite: **1995 tests, `OK`, zero failures, ~33.5 min wall** (log
 `/tmp/opencode/nhsd-full-final.log`). Sixteen new tests are mine (the 10 + 4 + 1 + 1 above); the
 tree also carries same-day uncommitted edits from the model-picker chunk I did not touch, which
 account for the rest of the delta over the 1973 baseline.
+
+---
+
+## Release engineering — version 0.1.0, the channel scheme, and the pre-release naming rule — 2026-12-02
+
+**What happened.** With the tree proven green across the P23 close and the post-P23 enhancements
+(start menu, layout refactor, NHS IDE, Control Panel rebuild, tiles, workspace switcher, derived
+key-help, spellcheck, local-AI chat), the owner directed the first versioned release: establish the
+version numbers and the release channels. `0.0.0` → `0.1.0`.
+
+**The scheme** (rules in `architecture/versioning.md`, new topic file, explicitly not a split of
+the original): `main` carries proven work only — every release is an annotated tag `vX.Y.Z` on a
+main commit, pushed to both remotes (GitHub `origin`, Gitea `gitea`); `testing` is where builder
+work lands, its pre-releases are **not** release tags. Debug is not a branch: `--debug` stays the
+§14 flag on the same code. Fact recorded, not fixed (by instruction): `start_nhsd.sh --testing`
+exports `NHSD_TESTING=1` and nothing in `nhsd/` reads it; the script also forwards its own flags
+(`exec python -m nhsd "$@"`), so `--testing` currently reaches the four-flag CLI and nhsd exits 2
+with `unrecognized arguments`.
+
+**The single source.** `nhsd/__init__.py::__version__` is the one hand-edited Python truth — read
+at runtime by `--version` (`__main__.version_text`), the top-bar identity (`shell/panel.py:_version`)
+and the About pane; `pyproject.toml` carries no literal (`dynamic = ["version"]` + `attr =
+"nhsd.__version__"`), and `tests/test_version.py` refuses one. `debian/changelog`'s top entry is the
+hand-edited dpkg truth (this package is `3.0 (native)`, so the dpkg version *is* that string); the
+existing pin `test_packaging.test_changelog_version_matches_the_package_version` keeps the pair
+agreeing. **`importlib.metadata.version("nhsd")` is not the runtime source** and cannot be: the
+development venv installs no `nhsd` distribution (measured 2026-12-02 — `PackageNotFoundError`), and
+`__main__` already uses metadata only for the *installed* dependencies (textual/rich). No release
+tooling: `setuptools-scm`/`bump2version`/`tbump` are refused under §10's two-package policy —
+they buy with a build dependency what a guard test gives free, and a git-derived version would let
+a moved tag silently move a release number, inverting what `main` = proven is for.
+
+**Pre-release naming, verified not assumed** (dpkg 1.22.22 on this box): Debian parses the first
+`-` as the upstream/revision separator, so `0.2.0-alpha.1` orders **above** `0.2.0` —
+`dpkg --compare-versions 0.2.0 lt 0.2.0-alpha.1` succeeds (exit 0) and the hyphen form is refused.
+The tilde sorts below the empty revision: `dpkg --compare-versions 0.2.0~alpha.1 lt 0.2.0` succeeds,
+as does `0.2.0~alpha.1 lt 0.2.0~beta.1`. Rule adopted: pre-release versions and `__version__` use
+`X.Y.Z~alpha.N`; git tags stay SemVer `vX.Y.Z-alpha.N`; the mapping is one substitution and
+plain-release strings are identical in both spaces. Now machine-guarded by
+`tests/test_version.PreReleaseOrderingRuleTest` (4 of its 10 tests).
+
+**Evidence.** `0.1.0` set in `nhsd/__init__.py`, `debian/changelog` (new top entry; the 0.0.0 entry
+kept as history), README's three current-instruction lines, and CHANGELOG's new release entry; the
+dated P22/P23 records' `nhsd_0.0.0_all.deb` mentions stand untouched as history. New tests:
+`tests/test_version.py` — 10 (SemVer validity, dpkg validity + `dpkg --compare-versions` self-eq,
+no-second-literal in pyproject, changelog-header agreement, `--version` first-line equals declared,
+installed-metadata agreement when an install exists — designed skip in the dev venv — plus the four
+ordering-rule tests). Full suite on the release tree: **`Ran 2005 tests in 3666.867s — FAILED
+(failures=2, skipped=1)`** (log `/tmp/opencode/nhsd-suite-0-1-0.log`): the skip is
+test_version's designed one; 2005 = the recorded 1995 + 10 new. Both failures are wall-time-sensitive
+tests that **pass in isolation minutes later** — `test_term_replay.TerminalReplayP95Test` ("the
+replay never finished", re-measured alone: 5 MB in 8.6 s, p95 22 ms) and `test_workspace.RunCommandTest`
+("q in the prompt quit the desktop", re-run alone: OK) — on a run that took 1.83× the 33.5-min
+baseline on a cool (43 °C) box with other interactive sessions present: load flake, not a code
+regression; neither subsystem is touched by this change. **Re-measure once more on an idle box
+before the tag is cut** (recorded as the remaining gate; nothing committed or pushed yet).

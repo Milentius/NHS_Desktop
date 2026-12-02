@@ -1090,14 +1090,14 @@ this is the operational note.
 
 ```
 .venv/bin/python -m pip download -r debian/vendor-requirements.txt -d debian/vendor
-dpkg-buildpackage -us -uc -b          # -> ../nhsd_0.0.0_all.deb
+dpkg-buildpackage -us -uc -b          # -> ../nhsd_0.1.0_all.deb
 ```
 
 **Install & run** (`apt` resolves the local file's deps; only `python3 (>=3.13, <3.14)` is needed
 at runtime, plus `tmux` as a Recommends):
 
 ```
-sudo apt install ./nhsd_0.0.0_all.deb
+sudo apt install ./nhsd_0.1.0_all.deb
 nhsd                                  # the same desktop, launched from /usr/bin
 nhsd-tmux                             # the P8 survival wrapper on the packaged interpreter
 ```
@@ -1132,7 +1132,7 @@ slow links) — and it is the one users can *see*, proving the layer applies.
    (`nhsd/settings.py` is the truth); a bad key warns and drops, a bad file degrades to defaults
    with a log warning naming the path — the desktop boots either way. Unknown *values* are clamped
    too (e.g. `workspaces` outside 1–4 resets to the built-in default with a warning).
-3. Upgrade: `apt install ./nhsd_0.0.0_<new>.deb` preserves the admin's edited conffile; dpkg
+3. Upgrade: `apt install ./nhsd_0.1.0_all.deb` preserves the admin's edited conffile; dpkg
    asks on conflict (same-version reinstalls keep the edit silently — proven on this box).
 4. Remove: `dpkg -r nhsd` deletes `/opt/nhsd` and the launchers, keeps a *modified* site file
    (and any user file — the package never reads or writes `~`), `dpkg -P nhsd` drops the conffile.

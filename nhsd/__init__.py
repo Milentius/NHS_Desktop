@@ -2,7 +2,7 @@
 
 import logging
 
-__version__ = "0.0.0"
+__version__ = "0.1.0"
 
 # Library idiom: never let an unconfigured parent logger fall back to stderr. setup_logging() in
 # nhsd.services.logging installs the real sinks; Textual owns stdout, and stray stderr writes from a

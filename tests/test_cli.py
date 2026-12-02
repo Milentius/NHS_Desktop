@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from nhsd import __main__ as nhsd_main
+from nhsd import __version__
 from nhsd.util import paths
 from tests.helpers import PROJECT_ROOT, XDGTestCase
 
@@ -38,7 +39,7 @@ class HelpVersionTest(unittest.TestCase):
     def test_version_exits_zero_and_reports_versions(self):
         result = run_module("--version")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("nhsd 0.0.0", result.stdout)
+        self.assertIn(f"nhsd {__version__}", result.stdout)
         self.assertIn("textual", result.stdout)
         self.assertIn("rich", result.stdout)
 
