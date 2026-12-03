@@ -7,6 +7,56 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release enhancement — the Calculator app and its chord (2026-12-03)
+
+* **What ships.** `apps/calculator` — a four-function calculator (`+ - * /`, equals, clear, decimal
+  point, backspace), registered as a proper `AppSpec` (`id` `calculator`, title `Calculator`, category
+  `tools` — the registry key the start menu renders as **Utilities**) and reachable from the palette,
+  the start menu, the desktop tiles and a new desktop chord, `ctrl+@` (Ctrl+Space sends the same key).
+  The whole addition touched **exactly the two places §3 names**: the app's own subpackage (two files,
+  under §2's cap) and one line in `APPS`. Nothing else was edited to make it appear — the menu buckets,
+  the tile rows and the palette commands all read the registry, and the `ctrl+@` key-help row arrived
+  by the 2026-12-01 derivation, unhandwritten. This is the first application added after the 0.1.0
+  release, i.e. the first real exercise of the full app contract.
+* **Keyboard-first, mouse-optional.** With the window focused, digits/operators/`.` type directly,
+  `enter` equals, `c`/`esc` clear, `backspace` deletes the last entry — every action is a key. The
+  button pad clicks route through the *same* state machine as the keys, and folds away below its own
+  height, so the view stays keyboard-usable at the WM's 32×8 window minimum; the default 48×12 shows
+  expression line, display line and full pad. Non-calculator keys (`?`, `tab`, `q`) are deliberately
+  *not* swallowed — the desktop keeps its bindings while the window is open.
+* **§9's hard rule: arithmetic, never Python.** No `eval`, no `exec`, no `compile`, no `ast`, no
+  name-based dispatch (`getattr` included) anywhere in the package: input is a keystroke-keyed
+  immediate-execution state machine whose entire reach is six methods behind two fixed lookup tables,
+  so `__import__('os')` or `1+1; print(2)` can only arrive as *rejected characters* — reported, never
+  executed. Divide by zero is a visible state answered in words (`Error` / `Cannot divide by zero`),
+  exited by clear alone.
+* **Decimal arithmetic.** Entries convert with `Decimal("…")` from digit keys — never `float` — under
+  a fixed 16-significant-digit context, so the owner's named defect is gone: `0.1 + 0.2` shows `0.3`,
+  `1.50 + 0` shows `1.5`, `2 + 3 * 4 =` chains immediately to `20` as on a real four-function
+  calculator.
+* **Key choice, measured not assumed.** `ctrl+@` is the only classic-wire (`0x00`, NUL —
+  `Keys.ControlAt` in 8.2.8's own table) ctrl key bound by nothing: every letter `a–z` is taken by the
+  desktop (`a/b/f/g/l/n/r/s/t/w`), the editor/IDE chords (`o/j/^/]/_`), or the framework (`Input`/
+  `TextArea`: `c/d/e/k/u/v/x/y/z`; App: `q`), or has no distinct byte (`h`/`i`/`j`/`m` arrive as
+  backspace/tab/enter — §0 P6's key-wire lesson again); ctrl+digit and ctrl+shift+letter do not exist
+  as classic keys. `pilot.press("ctrl+@")` fired through the real binding machinery before the choice
+  was made, and the documented-keys guards in `test_wm.py` pass over the new binding unchanged.
+* **Tests.** `tests/test_calculator.py` (39): arithmetic incl. the `0.1+0.2` case, divide-by-zero and
+  its single exit, chaining, clear, backspace, decimal handling, the entry cap; the security property
+  pinned twice (AST scan of the package, and the payloads through the live choke with an exact
+  accepted/rejected partition); the registry contract (spec fields, menu bucket, tile row, the one
+  chord, the derived help row); the desktop harness — launch *through the registry*, type `2+2=`, the
+  display answers `4` — incl. a real click on the pad and the 80×24 floor. Pre-existing guards
+  unmodified and green: `test_registry` + `test_architecture` + `test_settings_app` (**166 tests,
+  OK**), `test_wm` + `test_startmenu` + `test_tiles` (**139 tests, OK** — full outputs in the
+  dated record in `architecture/development-notes.md`). One defect the suite caught and the app
+  fixed: a size-driven
+  `display: none` could latch from a pre-layout mount — the fold now re-reads the settled size via
+  `call_after_refresh` (the same lesson `settings/view.py` records).
+* **Dependencies, CLI, settings: unchanged.** Still textual+rich, still four flags, no new config
+  key, no new service, no new interval (§8: one Decimal operation per keystroke, by construction).
+
+
 ## Release 0.1.0 — first versioned release; main/testing channels (2026-12-02)
 
 * **Version 0.0.0 → 0.1.0.** `nhsd/__init__.py::__version__` is the single hand-edited source for

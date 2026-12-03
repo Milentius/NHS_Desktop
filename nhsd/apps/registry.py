@@ -19,6 +19,7 @@ from textual.command import DiscoveryHit, Hit, Hits, Provider
 from nhsd.apps import (
     AppSpec,
     about,
+    calculator,
     dashboard,
     editor,
     files,
@@ -52,6 +53,12 @@ APPS: tuple[AppSpec, ...] = (
     settings.SPEC,
     packages.SPEC,
     dashboard.SPEC,
+    # Post-release enhancement (2026-12-03): the calculator joins the utilities family
+    # (`category="tools"` renders as *Utilities* in the start menu). Like `about` it owns
+    # no service — pure local arithmetic — and it keeps its own chord, the first app added
+    # through §3's contract after the roadmap closed: the two places this line proves are
+    # the subpackage and this tuple, nothing else.
+    calculator.SPEC,
 )
 
 

@@ -95,6 +95,7 @@ separate; the workspace screen is the broker between them.
 | Browse the apps by category | click `◆ start` in the taskbar, then `↑↓`/`enter`/`esc` in the menu | — (post-P23: the menu is the mouse door onto the same registry) |
 | Open About / System / Files / Terminal | — | `ctrl+a` / `ctrl+s` / `ctrl+f` / `ctrl+t` |
 | Open Editor / Control Panel | — | `ctrl+l` / `ctrl+g` |
+| Open Calculator | — | `ctrl+@` — Ctrl+Space sends the same key (post-release, 2026-12-03) |
 | Open NHS IDE (tree + tabs) | `◆ start` → *NHS IDE* | `ctrl+p`, type `NHS IDE` (no chord of its own — post-P23) |
 | IDE: new / open / save / save as | click the toolbar chips | `ctrl+s` / `ctrl+j` while the IDE text is focused (`Open` focuses the tree; `enter` opens) |
 | IDE: buffers in tabs | click a tab | `ctrl+w` closes the current buffer (the window, with the last one) · `f4` cycles buffers |
@@ -1347,6 +1348,42 @@ fill / reload / cap / rollback), per-buffer dirty honesty incl. tab labels, `ctr
 window, the save-all close with bytes on disk, live run/check through the real launcher (a
 script's stdout, a syntax error's exit code), the dirty-run dialog, dock release, find/goto,
 registration + Utilities + opener order, and the bar/pane/button regions at the 80×24 floor.
+
+## Calculator (post-release, 2026-12-03)
+
+The first application added after the 0.1.0 release, and the first exercised purely through
+the app contract: it touches exactly the two places §3 names — its own subpackage
+(`nhsd/apps/calculator/`, two of the allowed three files: the `SPEC` here and the view in
+`view.py`) and one line in `apps/registry.py::APPS` — and it appears in the palette, the
+start menu and the desktop tiles with no other change, because all three read that list
+(its `category="tools"` is the key the menu already labels *Utilities*). `ctrl+@` opens it;
+like every app key it is a registry id, so re-opening focuses the existing window (§3).
+
+The owner spec is deliberately boring: four functions (`+ - * /`), equals, clear and the
+decimal point — no memory, no scientific mode, no history. Keys first: digits and operators
+type directly, `enter` equals, `c`/`esc` clear, `backspace` deletes the last entry; the
+button pad is the same state machine under the mouse, and folds away below its own height
+so the keyboard keeps working at the WM's 32×8 minimum. The display carries the current
+entry, the pending expression and the answer; a zero divide shows the words
+(`Error` / `Cannot divide by zero`) as a state the `c` key leaves — never a crash, never
+`Infinity`. Arithmetic runs on `decimal.Decimal` built from the digit characters, at 16
+significant digits, so `0.1+0.2` answers `0.3` — the artifact a float calculator shows is
+the defect the spec names.
+
+The hard rule is §9's: **the calculator evaluates arithmetic, not Python**. There is no
+`eval`, `exec`, `compile` or `ast` in the package and there never may be — the design makes
+evaluation *impossible*, not filtered: every keystroke goes through one classification table
+whose whole codomain is six state-machine methods, so a payload shaped like source
+(`__import__('os')`, `1+1; print(2)`) cannot arrive as anything but individual rejected
+characters, and §8's no-blocking rule holds by construction (one Decimal operation per
+key, no timer, no worker, no import of anything that could reach the loop's way). Both
+halves are pinned by `tests/test_calculator.py` (39 tests: the arithmetic incl. the
+`0.1+0.2` case, chained ops, clear, backspace, decimals, divide-by-zero; the security scan
+and the payloads through the live choke; and the harness test that launches through the
+registry, types `2+2=` and reads `4` off the display). The existing registry and architecture
+guards (`test_registry.py`, `test_architecture.py`, `test_settings_app.py`) pass unchanged
+over the new rows, and the `ctrl+@` row lands in the key-help table by the 2026-12-01
+derivation with no hand-edit.
 
 ## Configuration
 

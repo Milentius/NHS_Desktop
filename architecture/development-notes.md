@@ -1229,3 +1229,76 @@ replay never finished", re-measured alone: 5 MB in 8.6 s, p95 22 ms) and `test_w
 baseline on a cool (43 °C) box with other interactive sessions present: load flake, not a code
 regression; neither subsystem is touched by this change. **Re-measure once more on an idle box
 before the tag is cut** (recorded as the remaining gate; nothing committed or pushed yet).
+
+---
+
+## Post-release enhancement — the Calculator: the first app through the full contract — 2026-12-03
+
+**What happened.** After the 0.1.0 release, the owner directed the first new application — a
+deliberately boring four-function calculator — added strictly as an app, which makes this the
+first real exercise of the whole §3 contract end to end: an `AppSpec` in the app's own
+subpackage, **one line** in `apps/registry.py::APPS`, and the desktop's own doors doing the
+rest. No numbered phase file was invented: this is an enhancement, and the append convention
+(the `00`–`23` freeze, records-only) is what §0/§11 says applies. The tree rule of the day
+mattered too: concurrent work in `apps/editor`/`widgets/ai_chat`/`wm` was left untouched, the
+`tools/` pipeline stayed untracked and unstaged, and staging named files only.
+
+**What the contract actually cost: nothing beyond the two places.** The palette lists the app
+(the registry is its only provider), the categorised start menu groups it, the desktop tiles
+row appears, `DesktopContext.open_app("calculator")` opens and singleton-refocuses it, and
+`ctrl+p` fuzzy-finds it — all by derivation; each was verified by *reading* the consumer
+(`group_apps`, `tile_entries`, `AppCommandProvider`) before claiming it. Geometry stayed the
+WM's: `test_registry.py`'s audit-pin allows a `default_size`/`min_size` override **only** in
+its hand-audited list, and that guard is not edited for a new app — the calculator keeps both
+`None`, fits the 48×12 default (expression line, display line, full 5-row pad), and its view
+folds the pad below the pad's own height so the keyboard alone carries the app down to the 32×8
+floor. The owner's "~30×12 minimum" suggestion is honoured as the view's own budget (2 display
+rows always visible; 30 content columns at the floor fit every value the 16-digit context can
+display, hence the 15-character entry/result caps).
+
+**The key choice: `ctrl+@`, measured like P15's `ctrl+backslash`.** A desktop chord must be
+one classic-wire byte bound by nothing. Enumerated against `WorkspaceScreen.BINDINGS`, every
+app view's own `BINDINGS`, and 8.2.8's `Input`/`TextArea`/`DataTable`/`Screen`/`App` tables:
+letters `a–z` are each either taken (desktop, editor/IDE, framework, `ctrl+p` instance, `ctrl+q`
+quit) or indistinct on the classic wire (`h`→backspace, `i`→tab, `j`→newline, `m`→CR — Textual's
+own `_ansi_sequences.py` maps those bytes to the other names, §0 P6's lesson); ctrl+digit and
+ctrl+shift+letter have no distinct classic bytes either (the P20 family lives on CSI navigation
+encodings, and all six `Ctrl+Shift`+nav chords are bound). `0x00` — Ctrl+Space, `Keys.ControlAt`
+in Textual's table, already recognised as `ctrl+@` by `apps/terminal/surface.py`'s own encoder
+map — is bound nowhere, was proven live through the binding machinery (`pilot.press("ctrl+@")`)
+before the choice was committed, and lands in the key-help table by the 2026-12-01 derivation
+with no hand-edit — the bound↔`KEY_HELP` guards in `test_wm.py` pass unchanged over it.
+
+**The no-eval decision (§9, recorded as binding on this app forever).** The owner's contract
+sentence — *the calculator evaluates ARITHMETIC, not Python* — was implemented as
+impossibility, not filtering: no `eval`, no `exec`, no `compile`, no `ast`, no `open`, and no
+name-based dispatch (the model's choke is an explicit six-branch table, so even `getattr` is
+absent and a guard can ban it outright). Input arrives one keystroke at a time through
+`classify()` → two fixed lookup tables → `digit/dot/operator/equals/clear/backspace`; anything
+else is **rejected as invalid input**, collected in the `FeedReport` — `__import__('os')` and
+`1+1; print(2)` partition exactly, never raise, and reach no evaluator because no evaluator
+exists. The decision is cited in the module docstring and pinned twice in the tests: an AST/
+tokenise scan of the package (which also proves §8's no-blocking-by-construction: no
+`asyncio`/`subprocess`/`threading`/`time` imports, no timers, no workers), and the payloads
+through the live choke. The float defect the owner named is answered the same absolute way:
+`Decimal` from digit strings under a fixed 16-digit context, never `float` — `0.1 + 0.2`
+displays `0.3`.
+
+**A measured discovery (the app's own bug, caught by its own test).** Hiding the button pad at
+small heights started as an `on_resize`-only rule — and the click test went intermittently red:
+a window whose first laid-out size arrives *before* the compositor settles can deliver the
+mount-time fold on a provisional `0×0`, `display: none` latches, and no further resize event
+ever comes to undo it (the pad stayed hidden at the settled 46×9 — region width 0, clicks dead).
+Fixed by re-reading the settled size through Textual's own `call_after_refresh` at mount (the
+`settings/view.py` lesson — re-plan from the *settled* layout, not the event value), stable
+4/4 after. Recorded because it is the kind of 8.2.8 fact the phase addenda exist for.
+
+**Guards: added rows, edited none.** No existing test or guard was modified anywhere in this
+change; the new app contributes rows to existing derivations (registry tuple, `BINDINGS` →
+derived `KEY_HELP`, menu bucket, tile entries). Targeted verification, all green, full output
+in the delivery report: `tests/test_calculator.py` **39 tests OK**; the brief's named set
+`test_registry` + `test_architecture` + `test_settings_app` **166 tests OK**; the surfaces this
+change actually touches `test_wm` + `test_startmenu` + `test_tiles` **139 tests OK**.
+No full-suite run was taken — concurrent work in the tree (Agent 1's editor/AI focus
+fixes, the untracked `tools/` pipeline) makes a whole-tree number misleading, which §11's
+cross-phase rule notes the same way about baselines.
