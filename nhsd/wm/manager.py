@@ -804,9 +804,23 @@ class WindowManager:
             # §4's promise is "the window under the click owns the keyboard" — measured on a real
             # pty, pressing the border of the window that is *already* active made Textual drop
             # focus (the border is not focusable) while this early branch skipped re-focusing, so
-            # the keyboard went nowhere until the next activation. Re-assert it; `initial_focus`
-            # on the widget that already has it is a no-op.
-            self._keyboard_focus(record)
+            # the keyboard went nowhere until the next activation. Re-assert it — but only when the
+            # press actually *lost* the keyboard (docs/ai-integration.md §0e): Textual 8.2.8 has
+            # already focused the clicked widget itself while routing the event (`Screen.
+            # _forward_event`), before this handler runs, so when that widget is a focusable
+            # descendant of this window it is the user's deliberate choice — re-asserting here
+            # overrode it, which is the AI chat prompt that "can never be clicked back" (and the
+            # Files tree/table control: any press anywhere re-homed the keyboard to `initial_focus`).
+            # A press on chrome — border, title, a non-focusable body region — leaves focus at None
+            # or at the frame, and re-asserts exactly as the §4 P7 fix demands. `focused.ancestors`
+            # excludes the node itself, so the frame does not count as "under the window".
+            window = record.widget
+            focused = window.app.focused if window is not None else None
+            click_chose_target = (
+                focused is not None and focused is not window and window in focused.ancestors
+            )
+            if not click_chose_target:
+                self._keyboard_focus(record)
             self._publish()
             return True
         for other in self._records.values():
