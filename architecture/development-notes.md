@@ -1302,3 +1302,93 @@ change actually touches `test_wm` + `test_startmenu` + `test_tiles` **139 tests 
 No full-suite run was taken — concurrent work in the tree (Agent 1's editor/AI focus
 fixes, the untracked `tools/` pipeline) makes a whole-tree number misleading, which §11's
 cross-phase rule notes the same way about baselines.
+
+---
+
+## Post-release relocation — the session door moves from the taskbar to the top panel — 2026-12-03
+*(new content; not from the original document)*
+
+**What happened.** The owner directed that the `⏻ session` affordance leave the bottom row:
+a machine-power door sat there one stray click from the window buttons, in the row's busiest,
+most casually-clicked strip. The top panel's far corner — the position the ` cfg <path>` text
+occupied — is deliberate-access space. The taskbar becomes exactly
+`[ ◆ start · window buttons ⋯ · ▲ n · [ws] · clock ]`; the top bar becomes
+`identity · hint line · ⏻ session`. This is a **relocation, not a redesign**: `SessionButton`
+moved from `shell/taskbar.py` to `shell/panel.py` whole (same label `⏻ session`, same
+`Clicked`-on-press contract, same `on_mouse_down` post-up rule — the message bubbles through
+`DesktopPanel` to the identical `WorkspaceScreen.on_session_button_clicked`), and the session
+menu itself did not move one pixel: same four verbs (`r` restart, `s` suspend, `b` reboot,
+`p` power off), same individual `ConfirmScreen`s naming the machine, same §9 elevation ban and
+print-the-command refusal path, same `ctrl+delete` chord (the binding and its `_("Session
+menu")` description are untouched, so the 2026-12-01 derived key-help table follows with no
+edit — checked), and no new shortcut was added anywhere: the two existing doors are all the
+deliberation the owner asked for.
+
+**The `cfg` text it replaced — where the fact lives now.** `PanelHints.build_text` no longer
+paints ` · cfg:<path>`; `set_context(*, source, debug)` keeps its P0 signature and still stores
+the source (the debug marker still lands), but the config-source *fact* reaches the user where
+it was always authoritative anyway: About's report carries the source line
+(`apps/about`: `build_report(..., config_source=…)`, pinned by
+`test_apps.py::test_config_source_replaces_the_default_path`), and the Control Panel's status
+line prints the write target (`apps/settings/view.py:_status_text`, `saved to {path}`). The
+hint line got shorter, which is what made the door's reachability arithmetic work at the floor.
+
+**The geometry, measured (8.2.8, 2026-12-03).** The naïve append — `[info, gap, hints, session]`
+with the old gap `1fr` / hints `auto` CSS — **cannot host the door**: probed at the 80-column
+floor, the trailing `width: auto` child lands at region width 0–11 past the edge (measured before
+any product change: a tight row clips the last auto child, exactly the squeeze P23 fixed in the
+bottom row). So `#panel-gap` was retired and `PanelHints` became the row's only stretchable
+child — `width: 1fr; overflow-x: hidden`, the bottom strip's `#window-buttons` doctrine one
+storey up, and simultaneously the mechanism the hint line itself used in the strip before the
+2026-10-18 refactor ("its long tail yielded *inside its own box*", README's history bullet):
+head survives (`ws n/m`, `q quit`), tail clips, door always in. Re-measured post-change with
+five windows and the default config (2026-12-01 conditions): the door ends flush inside the
+right padding at **80/100/140/200** (79/99/139/199), the hint box takes what's left
+(32/52/92/152), and `#window-buttons` grows to **46/66/106/166** cells — 11 wider at the floor
+than the 35 the 2026-12-01 record named, the freed chip, the two-button floor holding with more
+slack than ever. The one visible trade: when the row has slack the hint line now sits beside the
+identity instead of flush right (the gap is inside its own box) — accepted, because a
+color-optional, click-optional *door* outranks an alignment habit of *text*.
+
+**Guards rewritten to the new approved sets, not weakened.**
+`tests/test_architecture.py::test_taskbar_carries_the_documented_affordance_set` — old:
+taskbar children `[StartButton, WindowButtons, SessionButton, TrayButton, WorkspaceSwitcher,
+ClockChip]`, panel `info, gap, hints` with `[info.id, type(hints).__name__] == ["panel-info",
+"PanelHints"]`; new: taskbar children `[StartButton, WindowButtons, TrayButton,
+WorkspaceSwitcher, ClockChip]`, panel `info, hints, session` with
+`[info.id, type(hints).__name__, type(session).__name__] == ["panel-info", "PanelHints",
+"SessionButton"]` — exact sets both times, changed by owner decision, which is what §11 P23
+item C's condition ("a documented decision, never drift") means. `test_wm.py`'s two-button-floor
+chip list (`StartButton, TrayButton, SessionButton[, ClockChip]`) retargets to
+(`StartButton, TrayButton, WorkspaceSwitcher[, ClockChip]` — the row's real children);
+`test_wm.py::test_panel_keeps_the_p0_hint_surface` asserts the moved surface (source stored,
+not painted; door a panel child); `test_workspace.py`'s two config-text pins
+(`test_panel_names_the_config_source`, `test_panel_shows_defaults_when_no_file_was_read`)
+became the relocation pins (`…no_longer_names_the_config_source`,
+`test_panel_session_door_takes_the_config_texts_position`); `test_startmenu.py`'s ordering and
+containment lists swapped `SessionButton` for `WorkspaceSwitcher` (same assertions over the
+row's actual chips); `test_survival.py` re-points its import and keeps its real guard — the
+click-the-door-opens-the-menu pin, now performed on the panel chip. No guard was deleted,
+no assertion widened. The frozen records stay untouched: `architecture/08`'s taskbar sentence,
+the 2026-10-18 and 2026-12-01 records' row listings, and the numbered `00`–`23` files all keep
+their dated wording as history; this record supersedes them with a date, the established
+pattern. `architecture/architecture-and-layout.md`'s shell-file tree lines were kept current
+as the 2026-12-01 pass set the precedent for (they name composition, not rules).
+
+**Rules honoured.** No new app, registry line, settings key, interval, signal, session field,
+binding, dependency or privilege surface; no dialog change (the menu, its choices, its
+confirmations and its `POWER_SETTLE_SECONDS` wait are byte-identical); the taskbar's own
+compose-set rule held (five children, constant; the switcher stays display-gated); §4 overlay
+rules untouched.
+
+**Evidence (targeted set, solo run 2026-12-03).** `tests.test_architecture` **66 OK**;
+`tests.test_session` **32 OK** (dialog behaviour proof: nothing in it noticed);
+`tests.test_survival` **37 OK** (incl. the re-pointed door-click pin); `tests.test_workspace`
+**53 OK**; `tests.test_startmenu` **27 OK**; `tests.test_wm.TaskbarSyncTest` **8 OK** (floor +
+surface pins rewritten); plus `tests.test_i18n` **41 OK** (the `cfg:` msgid left, `session`/
+`defaults only` msgids moved with the widget, catalogue surface clean) and
+`tests.test_wm.KeyHelpTest` **4 OK** and `tests.test_tray` **21 OK** as the adjacent-surface
+check. No full-suite run: concurrent work in the tree (Agent 1's calculator grid/history,
+the untracked `tools/` pipeline) makes a whole-tree number misleading, as the Calculator record
+above says the same way.
+

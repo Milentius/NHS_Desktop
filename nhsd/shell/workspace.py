@@ -56,9 +56,8 @@ from nhsd.services.system import SystemService
 from nhsd.services.theme import ThemeService
 from nhsd.settings import Config, tile_shortcuts
 from nhsd.shell.context import DesktopContext
-from nhsd.shell.panel import DesktopPanel
+from nhsd.shell.panel import DesktopPanel, SessionButton
 from nhsd.shell.taskbar import (
-    SessionButton,
     StartButton,
     Taskbar,
     TrayButton,
@@ -231,7 +230,8 @@ class WorkspaceScreen(Screen):
         # ctrl+d`, Input has neither), so the screen's own binding is reached whatever has
         # focus, without shadowing a child's future chord. It is deliberately *not* a palette
         # entry either (§14 P3: the palette is the app launcher; a restart is not an app),
-        # and the taskbar's `⏻ session` button is the mouse door to the same action.
+        # and the top panel's `⏻ session` button (moved up from the taskbar on 2026-12-03,
+        # `shell/panel.py:SessionButton`) is the mouse door to the same action.
         Binding("ctrl+delete", "session_menu", _("Session menu")),
         # §11 P13: the notification tray. `ctrl+b` is free (measured against 8.2.8's `Input`,
         # `TextArea` and `ListView` binding tables — none takes it), the palette stays the
@@ -1059,8 +1059,9 @@ class WorkspaceScreen(Screen):
             self.window_manager.focus(record)
 
     def on_session_button_clicked(self, event: SessionButton.Clicked) -> None:
-        # The taskbar's `⏻` is a click on the same door `ctrl+delete` opens (§1: the strip
-        # reports, the screen acts).
+        # The top panel's `⏻` is a click on the same door `ctrl+delete` opens (§1: the strip
+        # reports, the screen acts; the door moved from the taskbar to the panel on
+        # 2026-12-03 — the action and its confirmations did not change).
         self.action_session_menu()
 
     def on_tray_button_clicked(self, event: TrayButton.Clicked) -> None:
@@ -1325,8 +1326,9 @@ class WorkspaceScreen(Screen):
 
         Deliberately reachable two ways and *not* through the palette (§14 P3: the palette
         lists applications, and none of these is one): `ctrl+delete`, bound on this screen,
-        and the taskbar's `⏻ session` button. A dialog already on top owns the keys — the
-        modal screens above this one keep its bindings out of their chains — but the guard
+        and the top panel's `⏻ session` door (relocated there from the taskbar on
+        2026-12-03). A dialog already on top owns the keys — the modal screens above this
+        one keep its bindings out of their chains — but the guard
         says it plain rather than leaving it to the binding chain's structure.
         """
         if isinstance(self.app.screen, (ChoiceScreen, ConfirmScreen, PromptScreen)):

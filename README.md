@@ -113,7 +113,7 @@ separate; the workspace screen is the broker between them.
 | Terminal: keys to the child (screen face) | — | everything the wire can carry — `tab` completes, arrows obey the child's DECCKM mode |
 | Terminal: scroll the held history | — | `shift+pageup` / `shift+pagedown`; `shift+home`/`shift+end` jump, any key returns |
 | Run a command in a window | — | `ctrl+r`, type, `enter` (`esc` cancels) |
-| Session menu: restart desktop / suspend / reboot / power off | click `⏻ session` in the taskbar | `ctrl+delete` |
+| Session menu: restart desktop / suspend / reboot / power off | click `⏻ session` in the top panel's right corner (moved there from the taskbar on 2026-12-03) | `ctrl+delete` |
 | Focus / raise | click anywhere in the window | `tab` / `shift+tab` |
 | Move | drag the title bar | — |
 | Resize | drag the bottom-right corner (2-cell zone) | — |
@@ -529,9 +529,12 @@ an idle link in the first place. On the wire: `Ctrl-b d` detaches (client exits 
 untouched); re-running the wrapper attaches again. Nothing in nhsd automates reconnect — §7
 decides the client owns the link.
 
-**Restart desktop** (`architecture.md` §11 P8): `ctrl+delete` — or the taskbar's `⏻ session`
-button — opens a session menu whose first option is *Restart the desktop*. The mechanism is the
-existing single shutdown path with one remembered answer: the session save runs on the decision
+**Restart desktop** (`architecture.md` §11 P8): `ctrl+delete` — or the top panel's `⏻ session`
+door (the button moved up from the taskbar on 2026-12-03, owner decision recorded in
+`architecture/development-notes.md`: a machine-power door does not belong one stray click from
+the window buttons) — opens a session menu whose first option is *Restart the desktop*. The
+mechanism is the existing single shutdown path with one remembered answer: the session save runs
+on the decision
 (the P7 veto still asks first if a dirty buffer cannot ride the file; saying "no" cancels the
 restart too), `nhsd` exits cleanly with the terminal restored, and the launch path then re-execs
 itself — fresh interpreter, same tty, windows restored from the session file. It kills nothing:
@@ -1228,24 +1231,35 @@ established shapes:
 
 The two bars each took one job off the other, so each reads as one thing:
 
-- **Top bar** — system identity **left**, session and keys **right**:
+- **Top bar** — system identity **left**, session keys and the session door **right**:
   `[ nhsd <version> · hostname · terminal · load · mem · cpu ]` … `[ ws n/m · q quit · ? help ·
-  ctrl+p apps · ctrl+r run · cfg <path> ]`. `DesktopPanel` became a `Horizontal` with three
-  constructor children (`#panel-info`, a `1fr` `#panel-gap`, `PanelHints`), so the hint line is
-  flush right whenever it fits and yields its *tail* at the screen edge when it does not — the
-  same priority order it had in the strip, one storey up.
-- **Bottom bar** — `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`. Start stays
+  ctrl+p apps · ctrl+r run ]⏻ session`. `DesktopPanel` is a `Horizontal` whose children — as
+  amended 2026-12-03 — are `#panel-info` (auto), `PanelHints` (`1fr`, `overflow-x: hidden`) and
+  `SessionButton` (auto, flush right). The original refactor shape was `#panel-info`, a `1fr`
+  `#panel-gap`, `PanelHints` (auto): when the ` cfg <path>` text gave up its position to the
+  session door, the gap retired with it, because with a machine-power door at the row's end it
+  is the *hint line* that must yield — its tail now clips inside its own box (the old in-strip
+  mechanism, one storey up), and the door is reachable at every width (measured 2026-12-03:
+  flush inside the right padding at 80/100/140/200; the config-source fact moved to About and
+  the Control Panel status line).
+- **Bottom bar** — `[ ◆ start · window buttons ⋯ · ▲ n · [ws] · clock ]` (2026-12-03: `⏻ session`
+  left the row for the top panel, and the 2026-12-01 `[ws]` switcher sits between tray and clock;
+  the post-refactor row was `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`). Start stays
   bottom-left, the clock stays the flush-right anchor, and the notification tray moved from the
   row's head to **beside the clock**. `#window-buttons` is the row's only `1fr` child again.
-- **Measured at the floor** (five windows, 80 columns): the buttons area keeps 43 cells against
-  its 28-cell two-button floor, every chip sits inside the strip, the clock is flush with the
-  right-hand padding, and the hints clip head-first (the config path is what yields). At 100,
-  140 and 200 columns the same holds with more slack.
-- **What moved with the hint line**: the `ws n/m` marker and the config-source text are now
-  `PanelHints` on the panel, written by the same two workspace calls (`set_context` at start-up,
-  `set_workspace` on every window sync) — no new signal, no new interval. The P0 surface
+- **Measured at the floor** (five windows, 80 columns; re-measured 2026-12-03): the buttons area
+  keeps 46 cells against its 28-cell two-button floor (it was 35 with the session chip in the
+  row, 43 before the switcher), every chip sits inside the strip, the clock is flush with the
+  right-hand padding, the session door is flush at the top bar's right edge, and the hints yield
+  their tail inside their own box (the config path yielded first until the 2026-12-03 relocation
+  removed it from the line). At 100, 140 and 200 columns the same holds with more slack.
+- **What moved with the hint line**: the `ws n/m` marker — and until 2026-12-03 the config-source
+  text — are `PanelHints` on the panel, written by the same two workspace calls (`set_context` at
+  start-up, `set_workspace` on every window sync) — no new signal, no new interval. The P0 surface
   (`set_context` / `set_workspace` / `build_text` / `refresh_text`) moved with the widget, so the
   tests that read those facts simply query `DesktopPanel` / `PanelHints` instead of `Taskbar`.
+  `set_context` still accepts the source (signature unchanged); since 2026-12-03 it stores rather
+  than paints it, and the path reads on About's report and the Control Panel status line.
 - **Guards rewritten, not weakened.** `tests/test_architecture.py` now pins *both* affordance
   sets — the taskbar's `[StartButton, WindowButtons, SessionButton, TrayButton, ClockChip]` and
   the panel's `[info, gap, hints]` — so the next thing that wants a bar still arrives through a
@@ -1559,7 +1573,8 @@ threshold crossings, so dragging a terminal edge does not thrash repaints.
 - **The taskbar's window-button row keeps a two-button floor (P20 measured the squeeze;
   P23 fixed it; the post-P23 clock/start row was measured against it).** `#window-buttons` and
   the hint line are the strip's two `1fr` children — the fixed chips (`◆ start`, `▲ n`, `⏻ session`,
-  the clock) are `width: auto` — so at 100 columns with five windows the
+  the clock — `⏻ session` left the row for the top panel on 2026-12-03, which only frees 11 cells
+  for this region; the switcher joined the cluster the day before) are `width: auto` — so at 100 columns with five windows the
   row once showed one truncated button (measured: 1 cell at 80 columns) — which is also why a
   `· tiled` marker P20 first built there was removed. The sweep gave the button region a
   `min-width` of two full buttons: restore-by-click is reachable, extra windows clip inside

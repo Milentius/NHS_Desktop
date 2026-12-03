@@ -20,7 +20,7 @@ from textual.widgets import Static
 
 from nhsd.app import NhsdApp
 from nhsd.settings import default_config
-from nhsd.shell.panel import DesktopPanel, PanelHints
+from nhsd.shell.panel import DesktopPanel, PanelHints, SessionButton
 from nhsd.shell.taskbar import Taskbar, WindowButton
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
@@ -1285,8 +1285,8 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
         opening order. Regions are the layout state — this asserts geometry, not pixels.
         """
         from nhsd.shell.taskbar import (
-            BUTTON_WIDTH, ClockChip, SessionButton, StartButton,
-            TrayButton, WindowButtons,
+            BUTTON_WIDTH, ClockChip, StartButton, TrayButton,
+            WindowButtons, WorkspaceSwitcher,
         )
 
         for size in ((80, 24), (100, 30)):
@@ -1315,14 +1315,16 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
                     chips = [
                         taskbar.query_one(StartButton),
                         taskbar.query_one(TrayButton),
-                        taskbar.query_one(SessionButton),
+                        taskbar.query_one(WorkspaceSwitcher),
                     ]
                     clock = taskbar.query_one_optional(ClockChip)  # make_app runs with the clock off
                     if clock is not None:
                         chips.append(clock)
                     for chip in chips:
                         self.assertLessEqual(chip.region.x + chip.region.width, strip_right,
-                                             "the start, tray, session and clock chips keep their reach")
+                                             "the start, tray, switcher and clock chips keep "
+                                             "their reach (the `⏻ session` chip left the row "
+                                             "for the panel on 2026-12-03 — development-notes)")
                     # The hint text itself is unchanged by the layout fix (P20's contract).
                     # It rides the panel's right section since the 2026-10-18 refactor — the
                     # same sentence, one storey up.
@@ -1402,20 +1404,26 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one(Taskbar).window_count(), 2)
 
     def test_panel_keeps_the_p0_hint_surface(self):
-        """The surface moved storeys, not shape: `set_context` in, `build_text` out.
+        """The surface moved storeys, and the door moved into it — shape otherwise kept.
 
-        P0's contract was that the hint line names the config source and the debug flag —
-        the 2026-10-18 layout refactor moved the line from the taskbar to the panel's right
-        section but kept both methods, so this unmounted check reads the same way it always
-        did, one widget up.
+        P0's contract was that `set_context` feeds the hint line; the 2026-10-18 layout
+        refactor moved the line from the taskbar to the panel keeping both methods. The
+        2026-12-03 relocation (owner decision, recorded in
+        `architecture/development-notes.md`) changed *what the row ends with*: `set_context`
+        still accepts and stores the source (signature unchanged — the workspace still hands
+        it down), the hint line stops painting the ` cfg …` tail, the debug marker still
+        lands, and `SessionButton` — the door whose position the text gave up — is a panel
+        child. The config source itself is shown by About and the Control Panel status line.
         """
         panel = DesktopPanel(show_hostname=True, show_terminal_info=True)
         panel.set_context(source=None, debug=False)
-        self.assertIn("defaults only", panel.hints.build_text())
+        text = panel.hints.build_text()
+        self.assertNotIn("defaults only", text)
         panel.set_context(source="/tmp/x.json", debug=True)
         text = panel.hints.build_text()
-        self.assertIn("/tmp/x.json", text)
+        self.assertNotIn("/tmp/x.json", text, "the cfg text was replaced by the session door")
         self.assertIn("debug", text)
+        self.assertIsInstance(panel.session, SessionButton)
 
 
 if __name__ == "__main__":

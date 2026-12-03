@@ -21,7 +21,7 @@ from textual.widgets import Input, Static
 
 from nhsd.app import NhsdApp
 from nhsd.settings import Config, default_config
-from nhsd.shell.panel import DesktopPanel, PanelHints
+from nhsd.shell.panel import DesktopPanel, PanelHints, SessionButton
 from nhsd.shell.taskbar import ClockChip, Taskbar, WorkspaceSwitcher
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
@@ -305,19 +305,32 @@ class WarningTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             app.notify.assert_not_called()
 
-    async def test_panel_names_the_config_source(self):
-        # Layout refactor: the hint line — and this sentence about it — moved to the panel's
-        # right section (`shell/panel.py:PanelHints`); the strip below now ends in tray and clock.
+    async def test_panel_no_longer_names_the_config_source(self):
+        # 2026-12-03 relocation (owner decision, architecture/development-notes.md): the
+        # ` cfg …` text was replaced at the row's right end by the session door. The fact is
+        # not lost — About's report carries the source (`build_report(config_source=…)`,
+        # pinned by `test_apps.py::test_config_source_replaces_the_default_path`) and the
+        # Control Panel status line prints where settings save
+        # (`apps/settings/view.py:_status_text`). The hint line no longer paints it.
         app = NhsdApp(config_source="/tmp/somewhere/config.json")
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            self.assertIn("/tmp/somewhere/config.json", app.query_one(PanelHints).build_text())
+            text = app.query_one(PanelHints).build_text()
+            self.assertNotIn("/tmp/somewhere/config.json", text)
+            self.assertNotIn("cfg:", text)
 
-    async def test_panel_shows_defaults_when_no_file_was_read(self):
+    async def test_panel_session_door_takes_the_config_texts_position(self):
+        # The relocated door is the panel's far-right child — where `cfg …` used to end the
+        # line — and it opens the same menu (`test_survival.py`'s click pin); the old test's
+        # subject ("defaults only" wording) left the hint line with the cfg text.
         app = NhsdApp()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            self.assertIn("defaults only", app.query_one(PanelHints).build_text())
+            panel = app.query_one(DesktopPanel)
+            children = list(panel.children)
+            self.assertIs(children[-1], panel.query_one(SessionButton),
+                          "the session door is the row's rightmost child")
+            self.assertNotIn("defaults only", app.query_one(PanelHints).build_text())
 
     async def test_debug_flag_is_visible_in_the_shell(self):
         app = NhsdApp(debug=True)

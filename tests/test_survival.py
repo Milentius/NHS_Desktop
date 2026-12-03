@@ -8,7 +8,8 @@ Three halves, matching the phase's three surfaces:
   live desktop" half is not headless and lives in the real-pty harness
   (`.qwen/tmp/pty_validate.py`, P8 section).
 * The restart tests run the real `NhsdApp`: the menu opens on `ctrl+delete` and from the
-  taskbar button, a restart saves the session through the *existing* single quit path and
+  panel's session door (moved up from the taskbar on 2026-12-03), a restart saves the
+  session through the *existing* single quit path and
   arms the re-exec, the dirty-changes veto can stop it and unarms it, and `main()` re-execs
   exactly when — and only when — the flag is True.
 * `DesktopSurvivalTest`/`PowerArgvTest` keep §9 honest: the argv tables are pinned verbatim,
@@ -40,7 +41,7 @@ from nhsd.app import NhsdApp
 from nhsd.services.launcher import POWER_ACTIONS, ProcessState, power_argv
 from nhsd.services.session import SessionService
 from nhsd.settings import default_config
-from nhsd.shell.taskbar import SessionButton
+from nhsd.shell.panel import SessionButton
 from nhsd.shell.workspace import SESSION_CHOICES, WorkspaceScreen, power_confirmation_text
 from nhsd.tmux_wrapper import inside_tmux, tmux_available, wrapper_argv
 from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen
@@ -358,7 +359,7 @@ class DesktopSurvivalTest(unittest.IsolatedAsyncioTestCase):
 
     # -- the door -------------------------------------------------------------------
 
-    async def test_the_menu_opens_from_the_key_and_the_taskbar_button(self):
+    async def test_the_menu_opens_from_the_key_and_the_panel_button(self):
         app, pilot = await self._boot()
         await self._menu(pilot)
         self.assertIsInstance(app.screen, ChoiceScreen)
@@ -372,7 +373,8 @@ class DesktopSurvivalTest(unittest.IsolatedAsyncioTestCase):
         button = app.screen.query_one(SessionButton)
         await pilot.mouse_down(button)
         await pilot.pause()
-        self.assertIsInstance(app.screen, ChoiceScreen, "the taskbar `⏻` opens the same door")
+        self.assertIsInstance(app.screen, ChoiceScreen,
+                              "the top panel's `⏻` opens the same door (relocated 2026-12-03)")
 
     async def test_the_session_menu_says_it_once_and_says_it_plain(self):
         """§11 P23 item B: the dialog's four text surfaces carry no duplicated composition.

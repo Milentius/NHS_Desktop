@@ -15,8 +15,13 @@ and rebalanced the row to `[ ◆ start · window buttons ⋯ · ⏻ session · �
 bottom-left, and the clock and the tray — notifications beside the clock — share the right end.
 The 2026-12-01 enhancement added the workspace switcher to that right-end cluster, between the
 tray and the clock: `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · [ws] · clock ]`.
+The 2026-12-03 relocation took `⏻ session` out of the row and up to the top panel's far right
+(owner decision, recorded in `architecture/development-notes.md`: a machine-power door does not
+belong one stray click from the window buttons): the row is
+`[ ◆ start · window buttons ⋯ · ▲ n · [ws] · clock ]`, the affordance set of this file is exactly
+those five, and the session's mouse door is now `shell/panel.py:SessionButton`.
 `#window-buttons` is once again the row's only `1fr` child; everything fixed sits behind it, and
-the right-hand chips together claim about 34 cells with the switcher's two default entries, so
+the right-hand chips together claim about 23–29 cells with the switcher's default two entries, so
 the window list — never a chip — takes the squeeze at the §7 floor (see `WindowButtons`).
 """
 
@@ -93,37 +98,6 @@ class WindowButton(Static):
             self.update(label)
 
 
-class SessionButton(Static):
-    """§11 P8: the taskbar's door to the session menu (restart / suspend / reboot / power off).
-
-    One small button, because the actions behind it are *chosen in a menu and confirmed naming
-    the machine* — the affordance only has to be discoverable. `ctrl+delete` opens the same menu
-    without the mouse (§7: mouse optional), and `widgets/keyhelp.py` documents both.
-    """
-
-    DEFAULT_CSS = """
-    SessionButton {
-        width: auto;
-        height: 1;
-        padding: 0 1;
-    }
-    SessionButton:hover {
-        background: $boost;
-    }
-    """
-
-    LABEL = "⏻ " + _("session")
-
-    class Clicked(Message):
-        """Post up, never act sideways (§1): the screen owns menus, the strip owns clicks."""
-
-    def __init__(self) -> None:
-        super().__init__(self.LABEL)
-
-    def on_mouse_down(self, event) -> None:
-        self.post_message(SessionButton.Clicked())
-
-
 class TrayButton(Static):
     """§11 P13: the notification tray affordance — the unread count, always visible.
 
@@ -175,7 +149,7 @@ class TrayButton(Static):
 class StartButton(Static):
     """Post-P23 enhancement: the taskbar's door to the categorised start menu.
 
-    The same shape as `SessionButton` and for the same reason — the button is only the
+    The same shape as the panel's `SessionButton` and for the same reason — the button is only the
     discoverable affordance; what it opens is chosen and keyed inside the menu (§1: the strip
     owns clicks, the screen owns menus). It leads the row at the bottom-left, and `ctrl+p`
     stays the keyboard's door to the same registry list (§14: confirmed decisions own the
@@ -326,8 +300,9 @@ class WorkspaceSwitcher(Horizontal):
             self._painted.pop()
         while len(self._buttons) < count:
             button = Button("", name=f"workspace-{len(self._buttons) + 1}")
-            # The strip's chips are never keyboard stops (`WindowButton`/`SessionButton` are
-            # Statics; the WM's `tab` cycle and the app's chords own the keyboard). 8.2.8 keeps
+            # The strip's chips are never keyboard stops (`WindowButton` here and the panel's
+            # `SessionButton` are Statics; the WM's `tab` cycle and the app's chords own the
+            # keyboard). 8.2.8 keeps
             # `can_focus` an instance attribute, so the framework Button honours the house rule
             # without a subclass: a click switches, focus stays where it was — pinned by
             # `test_workspace.WorkspaceSwitcherTest.test_a_click_leaves_the_keyboard_where_it_was`.
@@ -357,12 +332,12 @@ class WindowButtons(Horizontal):
         width: 1fr;
         /* §11 P23: the floor the squeeze at 100 columns taught, and the layout refactor kept it.
            The hint line — the row's long, intrinsically ~95-cell child — moved to the top bar, so
-           every fixed thing left here is `◆ start` (9) plus the right-hand chips `⏻ session` (11),
-           `▲ n` (5), the workspace switcher (8 at the two-workspace default, 14 at four — 2026-12-01)
-           and the clock (10), plus 4 cells of padding: 47–53 at 80×24 — the two-button floor fits
-           with room to spare even at four workspaces (measured with five windows: this area is 35
-           cells at the 80-column floor with the default two workspaces, 63 at 100, 103 at 140, 163
-           at 200). P23's lesson stands: the window list, never a chip,
+           every fixed thing left here is `◆ start` (9) plus the right-hand chips `▲ n` (5), the
+           workspace switcher (8 at the two-workspace default, 14 at four — 2026-12-01) and the
+           clock (10), plus 4 cells of padding — the two-button floor fits with room to spare
+           (re-measured 2026-12-03 after the relocation took `⏻ session` (11) up to the panel,
+           five windows, default config: this area is 46 cells at the 80-column floor, 66 at
+           100, 106 at 140, 166 at 200). P23's lesson stands: the window list, never a chip,
            takes the squeeze — slack still flows here, anything past the floor clips here in order
            of opening, and the keyboard cycle (`tab`) reaches every window whatever the strip can
            show. */
@@ -416,19 +391,21 @@ class Taskbar(Horizontal):
         self._pending_sync: tuple[tuple[WindowRecord, ...], str | None] | None = None
 
     def compose(self):
-        # The refactored row: `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · [ws chips] · clock ]`.
+        # The post-2026-12-03 row: `[ ◆ start · window buttons ⋯ · ▲ n · [ws chips] · clock ]`.
         # Start leads so the menu's door stays the bottom-left corner. The hint line left for
         # the top bar; everything fixed now sits behind the row's single `1fr` child
-        # (`#window-buttons`), and session, tray, the switcher and the clock claim the right end —
+        # (`#window-buttons`), and the tray, the switcher and the clock claim the right end —
         # reachable at the §7 floor, with the window list taking the squeeze instead (§11 P23's
         # doctrine, see `WindowButtons`). The tray answers "notifications beside the clock":
         # `▲ n` sits left of the workspace chips, and the clock closes the row right (the
         # 2026-12-01 record in `architecture/development-notes.md` places the switcher between
         # them, inside the measured budget: `workspace.show_switcher` hides it by `display`,
-        # which is why the compose set is constant).
+        # which is why the compose set is constant). The `⏻ session` chip is gone from this
+        # row by the 2026-12-03 relocation — the affordance set pinned in
+        # `tests/test_architecture.py` is the five below, and the session door lives in
+        # `shell/panel.py` at the screen's top-right corner.
         yield StartButton()
         yield self.buttons_area
-        yield SessionButton()
         yield self.tray
         yield self.switcher
         if self.clock is not None:

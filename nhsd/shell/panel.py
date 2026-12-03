@@ -4,11 +4,17 @@ One row, two sections. The left half proves what the desktop is — version, hos
 identity, and the load/mem/cpu numbers §12 asks the panel to show, pushed in by the workspace
 from the system service's cached snapshot; the panel never reads `/proc` itself (§1: services
 own the outside world). The right half is the session hint line: the `ws n/m · q quit · ? help
-· ctrl+p apps · ctrl+r run · cfg …` sentence that led the bottom strip from P0 until the layout
-refactor moved it up here, where the taskbar's right end belongs to the tray and the clock.
-`DesktopPanel` composes `#panel-info` (auto), a `1fr` gap and `PanelHints` (auto), so the hint
-line sits flush right whenever it fits and yields its *tail* at the screen edge when it does not
-— the same §7 discipline the strip always kept.
+· ctrl+p apps · ctrl+r run` sentence that led the bottom strip from P0 until the layout
+refactor moved it up here — plus, since the 2026-12-03 relocation, the `⏻ session` door that
+took the `cfg …` text's position at the row's far right (owner decision, recorded in
+`architecture/development-notes.md`: a machine-power affordance belongs in the deliberate
+corner of the top bar, not one stray click from the window buttons; the config-source *fact*
+lives on in About's report and the Control Panel's status line).
+`DesktopPanel` composes `#panel-info` (auto), `PanelHints` (`1fr`, `overflow-x: hidden`) and
+`SessionButton` (auto): the hint line is the row's only stretchable child, so its *tail* is
+what yields — inside its own box, exactly the discipline `#window-buttons` keeps in the strip
+below (the old `#panel-gap` did the yielding job; the session door now needs it done *behind*
+the chips' side, so the gap was retired rather than let the door clip).
 
 Still one row of content, one write per change, normal flow, no dock (§4) — plus, since the
 desktop-tiles enhancement, one row of *space* under it (`margin-bottom`): the panel and the
@@ -29,6 +35,7 @@ from typing import TYPE_CHECKING, Optional
 
 from rich.markup import escape
 from textual.containers import Horizontal
+from textual.message import Message
 from textual.widgets import Static
 
 from nhsd.util.i18n import _
@@ -56,19 +63,27 @@ class PanelHints(Static):
 
     Moved from `taskbar.py` whole, not rewritten: the words changed owner, not content, and
     the two ways to update them stay the workspace's calls (`set_context` for the config
-    source, `set_workspace` for the `ws n/m` marker — both event-driven, never polled, §8).
-    Like every strip widget it writes only when something actually changed.
+    source and the debug flag, `set_workspace` for the `ws n/m` marker — both event-driven,
+    never polled, §8). Like every strip widget it writes only when something actually changed.
+
+    The 2026-12-03 relocation dropped the ` cfg …` tail: `SessionButton` takes that position
+    at the row's right end. `set_context` still *accepts and stores* the source (the P0
+    surface is unchanged in signature), and the config-source fact is not lost — About
+    reports it (`apps/about`: the `config_source` line of `build_report`) and the Control
+    Panel prints the write target on its status line (`apps/settings/view.py:_status_text`,
+    `saved to {path}`).
     """
 
     DEFAULT_CSS = """
     PanelHints {
-        /* The row's *last* child with `width: auto`: the `1fr` gap before it flushes the line
-           right whenever it fits, and when the 80-column floor forces it off the edge the gap
-           collapses to nothing and the compositor clips the tail at the screen edge — the head
-           (`ws n/m`, `q quit`) survives and the config path yields first, exactly the order the
-           old in-strip box enforced with its own `1fr` + `overflow-x: hidden`. */
-        width: auto;
+        /* Since 2026-12-03 the row's *only* stretchable child, taking the squeeze so the
+           session door behind it is reachable at every width the WM can deliver — the
+           `#window-buttons` doctrine one storey up. `overflow-x: hidden` clips the text's
+           tail inside this box (the head — `ws n/m`, `q quit` — survives), which is exactly
+           how the old in-strip box behaved before the 2026-10-18 gap took over the job. */
+        width: 1fr;
         height: 1;
+        overflow-x: hidden;
     }
     """
 
@@ -81,9 +96,15 @@ class PanelHints(Static):
         self._workspace: Optional[tuple[int, int]] = None
 
     def set_context(self, *, source: str | None, debug: bool) -> None:
-        """Show which config file is in force — the first thing to check when settings look ignored."""
-        # The path in `source` is machine data (§9) and is escaped for display below; only the
-        # fallback *word* is a fixed UI label.
+        """Record the config source and the debug flag (the P0 surface, signature unchanged).
+
+        Since 2026-12-03 the source is *stored but not painted* — the ` cfg …` tail became
+        the `⏻ session` door's position (§1: what the panel shows is the screen's business;
+        the path itself reaches the user through About and the Control Panel status line).
+        The debug marker still lands here: `build_text` reads both, exactly as before.
+        """
+        # The path in `source` stays machine data (§9) — and since 2026-12-03 it is stored,
+        # never painted here; only the fallback *word* is a fixed UI label.
         self._source = str(source) if source else _("defaults only")
         self._debug = debug
         self.refresh_text()
@@ -105,19 +126,65 @@ class PanelHints(Static):
         if self._workspace is not None:
             index, count = self._workspace
             head = _("[b]ws {current}/{total}[/b] · ").format(current=index + 1, total=count)
-        return f"{head}{HINTS} · " + _("cfg:") + f"[dim]{escape(self._source)}[/dim]{marker}"
+        # 2026-12-03: the ` · cfg:<path>` tail left this line — the session door took its
+        # position (§11 record in development-notes.md); the source lives on in About and
+        # the Control Panel status line, so nothing stored here is painted.
+        return f"{head}{HINTS}{marker}"
 
     def refresh_text(self) -> None:
         self.update(self.build_text())
 
 
+class SessionButton(Static):
+    """§11 P8: the door to the session menu (restart / suspend / reboot / power off).
+
+    Moved from `shell/taskbar.py` whole on 2026-12-03 (owner decision, recorded in
+    `architecture/development-notes.md`): on the bottom row the machine-power door sat one
+    stray click away from the window buttons; the top panel's far corner — where the `cfg …`
+    text used to sit — is deliberate access. The relocation moved the *position*, not the
+    policy: one small button, because the actions behind it are *chosen in a menu and
+    confirmed naming the machine* (§9's individual confirmations and elevation ban are
+    untouched), `ctrl+delete` opens the same menu without the mouse (§7: mouse optional),
+    and `widgets/keyhelp.py` documents both doors unchanged.
+    """
+
+    DEFAULT_CSS = """
+    SessionButton {
+        width: auto;
+        height: 1;
+        padding: 0 1;
+    }
+    SessionButton:hover {
+        background: $boost;
+    }
+    """
+
+    LABEL = "⏻ " + _("session")
+
+    class Clicked(Message):
+        """Post up, never act sideways (§1): the screen owns menus, the strip owns clicks."""
+
+    def __init__(self) -> None:
+        super().__init__(self.LABEL)
+
+    def on_mouse_down(self, event) -> None:
+        self.post_message(SessionButton.Clicked())
+
+
 class DesktopPanel(Horizontal):
-    """One non-wrapping row with a left identity section and a right hint section.
+    """One non-wrapping row: identity left, the hint line stretching, the session door right.
 
     ``refresh_text`` only writes when the text actually changed (§8); the hint child writes
     only when the shell says something changed. The panel is a normal-flow widget at the top
     of the screen (§4: no dock layout in 8.2.8, and overlaying the panel would force every
     window to recompute its height).
+
+    Constructor children since the 2026-12-03 relocation: `#panel-info` (auto), `PanelHints`
+    (`1fr`, the child that takes the squeeze) and `SessionButton` (auto, the far-right door).
+    The old `#panel-gap` is retired — with a machine-power door at the row's end, the hint
+    line itself must be what yields (the bottom strip's own doctrine, one storey up), and a
+    gap plus an auto hint line would have clipped the door off the edge at the §7 floor
+    (measured: a trailing `width: auto` child lands at row width 0 when the row is tight).
     """
 
     DEFAULT_CSS = """
@@ -135,10 +202,6 @@ class DesktopPanel(Horizontal):
     }
     DesktopPanel > #panel-info {
         width: auto;
-        height: 1;
-    }
-    DesktopPanel > #panel-gap {
-        width: 1fr;
         height: 1;
     }
     """
@@ -161,18 +224,22 @@ class DesktopPanel(Horizontal):
         # Constructor children (the `#start-box > Static` lesson): the `>` selectors match and
         # the workspace can reach both sections before the first frame.
         self.info = Static("", id="panel-info")
-        self.gap = Static("", id="panel-gap")
         self.hints = PanelHints()
+        self.session = SessionButton()
 
     def compose(self):
         yield self.info
-        yield self.gap
         yield self.hints
+        yield self.session
 
     # -- P0-compatible surface -------------------------------------------------------
 
     def set_context(self, *, source: Optional[str], debug: bool) -> None:
-        """The hint line's config source, handed down from the workspace (§1: the screen speaks)."""
+        """The hint line's context, handed down from the workspace (§1: the screen speaks).
+
+        The source arrives for the panel to *hold* (P0 surface); since 2026-12-03 the hint
+        line no longer paints it — the session door took that position.
+        """
         self.hints.set_context(source=source, debug=debug)
 
     def set_workspace(self, index: int, count: int) -> None:

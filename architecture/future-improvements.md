@@ -135,16 +135,24 @@ were not captured on 2026-12-03.**
 then each splits into its own PROPOSED item. Until then nothing is scheduled — this entry
 exists so the *fact* of the annoyances survives the conversation.
 
-### 1.9 Workspace switcher visual polish — PROPOSED, **NEEDS-OWNER-INPUT**
-**What.** The owner dislikes something about the switcher's `[1] 2` bracket rendering (the
-2026-12-01 taskbar widget) — **the specific was not captured on 2026-12-03.**
-**Why it matters.** It is the desktop's always-visible identity strip; a disliked marker is
+### 1.9 Workspace switcher visual polish — PROPOSED (diagnosis captured 2026-12-03, fix HELD)
+**What.** The switcher's `[1] 2` rendering mispositions: the bracketed current-workspace label
+**renders as `1 [`** — the entry reads shifted, not as `[1]`. The captured diagnosis (owner,
+2026-12-03): the bracket pair makes the current workspace's label **two characters wider** than
+its plain siblings (`[1]` vs `2`), and that shift is **not compensated in the width
+arithmetic** — the cluster budgets the chip row for single-digit entries (`min-width: 0`,
+`width: auto` labels, the ~23–29-cell right-cluster claim in `shell/taskbar.py`'s own
+measurement note), so the extra two cells land inside the rendered label instead of being
+carried by the layout. The fix belongs to the switcher's width math, not the bracket rule.
+**Why it matters.** It is the desktop's always-visible identity strip; a mis-rendered marker is
 seen every second.
-**Size.** Presumed small (a rendering change on `WorkspaceSwitcher` in `shell/taskbar.py`),
-but unschedulable without the specific.
-**Constraint.** Whatever replaces the bracket must keep the 2026-12-01 recorded rule: **the
-current-workspace state reads with zero colour** (the no-colour marker law the ●/○ tray and
-window buttons share — §6/§14). **NEEDS-OWNER-INPUT**: record the complaint, then redesign.
+**Size.** Small (width arithmetic on `WorkspaceSwitcher.sync` / its CSS), pending confirmation
+when scheduled.
+**Status.** **KNOWN and HELD** — deliberately *not* fixed by the 2026-12-03 session-door
+relocation task, which changed only which chips sit in the row; recorded here so the held
+state is on file.
+**Constraint.** Whatever the fix, the 2026-12-01 recorded rule stands: **the current-workspace
+state reads with zero colour** (the bracket is the marker; no colour-only substitute — §6/§14).
 
 ### 1.10 Network config viewer — read-only first — PROPOSED
 **What.** Show the machine's network state (addresses, routes, interfaces, what is listening).
