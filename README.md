@@ -96,6 +96,7 @@ separate; the workspace screen is the broker between them.
 | Open About / System / Files / Terminal | — | `ctrl+a` / `ctrl+s` / `ctrl+f` / `ctrl+t` |
 | Open Editor / Control Panel | — | `ctrl+l` / `ctrl+g` |
 | Open Calculator | — | `ctrl+@` — Ctrl+Space sends the same key (post-release, 2026-12-03) |
+| Calculator: the keys, and its history | click any cell of the 4×5 grid (hover raises it) | digits and `. + - * /` type, `enter` equals, `c`/`esc` clear, `backspace` deletes the entry · `h` toggles the last-ten strip — in memory only, never written (post-release, 2026-12-03) |
 | Open NHS IDE (tree + tabs) | `◆ start` → *NHS IDE* | `ctrl+p`, type `NHS IDE` (no chord of its own — post-P23) |
 | IDE: new / open / save / save as | click the toolbar chips | `ctrl+s` / `ctrl+j` while the IDE text is focused (`Open` focuses the tree; `enter` opens) |
 | IDE: buffers in tabs | click a tab | `ctrl+w` closes the current buffer (the window, with the last one) · `f4` cycles buffers |
@@ -1374,11 +1375,21 @@ start menu and the desktop tiles with no other change, because all three read th
 like every app key it is a registry id, so re-opening focuses the existing window (§3).
 
 The owner spec is deliberately boring: four functions (`+ - * /`), equals, clear and the
-decimal point — no memory, no scientific mode, no history. Keys first: digits and operators
-type directly, `enter` equals, `c`/`esc` clear, `backspace` deletes the last entry; the
-button pad is the same state machine under the mouse, and folds away below its own height
-so the keyboard keeps working at the WM's 32×8 minimum. The display carries the current
-entry, the pending expression and the answer; a zero divide shows the words
+decimal point — no memory, no scientific mode, no percent, no ±. Keys first: digits and
+operators type directly, `enter` equals, `c`/`esc` clear, `backspace` deletes the last entry.
+The pad is the same state machine under the mouse, and since 2026-12-03 it is what a
+calculator looks like rather than a text list: **a grid of four columns and five rows of
+bordered keys** (`C ⌫ ÷` over `7 8 9 ×` over `4 5 6 −` over `1 2 3 +` over `0 . =`, with `C`
+and `0` doubling their cells, and the operators down the right column in Windows Calculator's
+order). A short window folds it back to the old one-row-per-key list, and the WM's 32×8
+minimum folds the pad away entirely so the keyboard alone still computes. The grid's room is
+declared rather than seized: the app's `SPEC` line carries an audited `default_size` of 48×24 (§14's
+mechanism, the one `ide`/`settings`/`terminal`/`editor` already use) and the window manager clamps it
+like every other geometry request, so a terminal with the room opens 48×24 while the 80×24 floor opens
+48×21 — and a tiled workspace keeps its cell. `h` toggles a
+three-line strip of the **last ten calculations, newest first, in memory only**: nothing is
+written, nothing is restored, and closing the window forgets them. The display carries the
+current entry, the pending expression and the answer; a zero divide shows the words
 (`Error` / `Cannot divide by zero`) as a state the `c` key leaves — never a crash, never
 `Infinity`. Arithmetic runs on `decimal.Decimal` built from the digit characters, at 16
 significant digits, so `0.1+0.2` answers `0.3` — the artifact a float calculator shows is
@@ -1391,9 +1402,11 @@ whose whole codomain is six state-machine methods, so a payload shaped like sour
 (`__import__('os')`, `1+1; print(2)`) cannot arrive as anything but individual rejected
 characters, and §8's no-blocking rule holds by construction (one Decimal operation per
 key, no timer, no worker, no import of anything that could reach the loop's way). Both
-halves are pinned by `tests/test_calculator.py` (39 tests: the arithmetic incl. the
+halves are pinned by `tests/test_calculator.py` (50 tests: the arithmetic incl. the
 `0.1+0.2` case, chained ops, clear, backspace, decimals, divide-by-zero; the security scan
-and the payloads through the live choke; and the harness test that launches through the
+and the payloads through the live choke; the layout cases added with the grid
+(button-per-button key equivalence, the ten-line history and its `h` toggle, the folds, and the
+geometry the WM is allowed to refuse), and the harness test that launches through the
 registry, types `2+2=` and reads `4` off the display). The existing registry and architecture
 guards (`test_registry.py`, `test_architecture.py`, `test_settings_app.py`) pass unchanged
 over the new rows, and the `ctrl+@` row lands in the key-help table by the 2026-12-01

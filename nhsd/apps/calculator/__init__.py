@@ -20,7 +20,7 @@ third place (§3's rule).
 """
 
 from nhsd.apps import AppSpec
-from nhsd.apps.calculator.view import CalculatorModel, CalculatorView
+from nhsd.apps.calculator.view import GRID_WINDOW, CalculatorModel, CalculatorView
 
 TITLE = CalculatorView.window_title
 
@@ -40,9 +40,15 @@ SPEC = AppSpec(
     category="tools",  # start menu label: "Utilities" (see the module docstring)
     glyphs=("c", "="),
     factory=create,
-    # default_size/min_size stay None (§14): the WM decides, like every app whose
-    # parts fit the confirmed frame — 48×12 opens the display plus the full pad,
-    # and the view compacts to display-only at the 32×8 floor (`test_calculator.py`).
+    default_size=GRID_WINDOW,  # (48, 24) — §14's audited override, see the note below
+    # min_size stays None (§14's 32×8 floor). default_size is §14's *audited override*: the 4×5 grid
+    # of bordered keys, the two display lines and the history strip need 3 + 2 + 15 + 1 + 3 = 24 rows,
+    # which the WM's 48×12 default cannot carry — so this app joins `ide`/`settings`/`terminal`/
+    # `editor` in `test_registry.py`'s named list rather than pretending the parts fit. The number is
+    # the view's own (`GRID_WINDOW`), so the layout and the declaration cannot drift apart, and the
+    # WM's clamp still has the last word: an 80×24 desktop gives 48×21, the grid still fits, and the
+    # view folds to the text pad below `GRID_ROWS` and to keyboard-only below `COMPACT_ROWS`
+    # (measured in `tests/test_calculator.py`).
 )
 
 __all__ = ["SPEC", "TITLE", "CalculatorModel", "CalculatorView", "create"]

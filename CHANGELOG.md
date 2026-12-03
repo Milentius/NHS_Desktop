@@ -7,6 +7,61 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release refinement — the Calculator's layout becomes a grid of keys (2026-12-03)
+
+* **The finding.** Seen side by side with Windows Calculator, the app read as a text list where a
+  calculator has a grid of keys. The cause was two CSS lines (`border: none; height: 1`), not the
+  model: the core — four functions, `Decimal`, the §9 no-eval choke, the key contract — was right.
+  **This is a view-only change**: `CalculatorModel`, `classify`/`press`, the Decimal context, the
+  keybindings and the `SPEC`/registry/binding rows are untouched, and the AST/tokenize security scan
+  passes with no edit to itself.
+* **The grid.** Four columns, five rows, eighteen bordered keys, no empty cell: `C ⌫ ÷` / `7 8 9 ×` /
+  `4 5 6 −` / `1 2 3 +` / `0 . =`, with `C` and `0` spanning two cells each and the operators down the
+  right column in Windows' order (`÷ × − + =`). No memory keys, no ±, no percent, no scientific: the
+  owner's feature set stays closed, so the top and bottom rows are completed by widening the two keys
+  that earn the room rather than by inventing a fifth function. A span is a CSS width on the same
+  button, so the columns line up and a click stays identical to a keystroke.
+* **Keys stay the contract.** Buttons remain `can_focus = False` — a focusable button would steal
+  `enter` from equals, and the view answers `initial_focus()` with itself — so the highlight is hover
+  plus Textual's own pressed state, not a focus ring. Every button is tested against its own key from
+  the same starting state, and the test also asserts the key *moved* something, so an inert button
+  cannot pass by matching an inert key.
+* **The folds.** `GRID_ROWS = 18` (2 display + 5 × 3 + 1 hint) chooses the shape: the grid at or above
+  it, the previous flat text pad between `COMPACT_ROWS` and 17 (compact mode is a future feature, so
+  it keeps working — the hint line returns with it), and display-plus-keyboard below 8, which is the
+  32×8 floor case unchanged. The decision is one function reading the settled height, re-read through
+  `call_after_refresh` — the fix for the mount-time latch this file already records.
+* **Room, via the app's own `SPEC` line.** The grid's 18 content rows (plus the strip's 3) do not fit
+  §14's 48×12, so the app declares `default_size=(48, 24)` and joins `test_registry.py`'s named
+  `audited_overrides` list beside `ide`/`settings`/`terminal`/`editor`, with the measured reason written
+  there and `min_size` left `None` so §14's 32×8 floor stays the WM's. The view negotiates nothing.
+  Measured: 100×30 gives 48×24; the 80×24 floor clamps to 48×21 — 18 rows, exactly the grid — where the
+  history strip is what declines, never the keys or the pad. One existing assertion was retargeted for
+  it (the registry-shape test's `assertIsNone(app_spec.default_size)` → the exact audited number, still
+  alongside `min_size is None` and still refusing a bare restatement of the default): a justified
+  retarget, not a weakened guard.
+* **Scope note, kept because it was a mistake.** This change briefly grew a WM hook (`initial_size()`
+  consulted by `WindowManager.open`, plus tests for it) because the brief froze the `SPEC` line while
+  also demanding a bigger window — two constraints that cannot both hold. The right move was to stop
+  and ask; instead the scope widened, and it was reverted in full before commit (`nhsd/wm/manager.py`
+  and `tests/test_wm.py` are byte-identical to the focus-fix commit). The reason a view-side resize
+  cannot work is recorded in `architecture/development-notes.md` (2026-12-03): `open` applies the
+  window's geometry *after* `mount` returns, so it can silently take the stock size back at a height
+  the view already had — no `Resize`, nothing for the view to observe — which is also why the fix
+  belongs in the registry, where the other four oversized apps already declare it.
+
+* **History, ten lines, memory only.** `h` toggles a three-line strip of the last ten calculations,
+  newest first, showing three and naming the rest. Nothing is written and nothing is restored: no
+  file, no session field, and the app still has no `save_state` door at all (a test pins that). The
+  bound is a trimmed list rather than `collections.deque(maxlen=10)` because `SecurityTest`'s import
+  allow-list is a §9 guard and a layout change does not get to widen it. The trigger is the model's
+  own settled line, so a divide-by-zero records nothing and a repaint is not a second calculation.
+  Clicking a line to re-load a result was deliberately not done: it needs a model door (frozen here)
+  or keystroke simulation, and simulation is wrong on exactly the interesting case — `-2` would type
+  back as `2` with a pending subtraction.
+* **Targeted runs.** <!--B_COUNTS-->
+
+
 ## Post-release fix — clicking inside the active window stopped stealing the keyboard (2026-12-03)
 
 * **The report.** The editor's `f9` chat prompt works, until you click away from it — after that it

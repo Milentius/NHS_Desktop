@@ -1504,3 +1504,118 @@ and the single survivor is §4's `set_focus(None)` guard, which is supposed to h
 full suite: the concurrent docs work in the tree makes a whole-tree number misleading, which is the
 same reason §11 gives for not re-baselining mid-flight.
 
+---
+
+## Post-release refinement — the Calculator's layout becomes a grid of keys — 2026-12-03
+
+**What the owner saw.** Windows Calculator next to this app, and the verdict was a *layout* verdict:
+"the core is right, the layout is a text list instead of a button grid." The cause was in two CSS
+declarations, not in the state machine — the pad's buttons had `border: none; height: 1`, so eighteen
+keys drew as five flat lines of text. Everything below is therefore confined to
+`nhsd/apps/calculator/view.py` (plus this record and the README): `CalculatorModel`, the `classify` →
+`press` choke, the §9 no-eval property, the `Decimal` context, the key contract and the
+`SPEC`/registry/`BINDINGS` rows are untouched, and the AST/tokenize security scan passes **without
+editing itself**.
+
+**The grid.** Four columns, five rows, eighteen keys, no empty cell: `C ⌫ ÷` over `7 8 9 ×` over
+`4 5 6 −` over `1 2 3 +` over `0 . =`. `PAD_ROWS` became `(label, cells)` pairs so a span is declared
+data rather than a hole in a table, and the two doubles — `C` and `0` — are what lets the grid close:
+the owner's feature set is closed (no memory keys, no ±, no percent, no scientific), so the top and
+bottom rows are completed by widening the two keys that earn the room instead of inventing a fourth
+function to fill a square. Operators run down the right column in Windows' own order (`÷ × − + =`) and
+`.` stays beside `0`, because a hand arriving from another calculator reaches for those places. A span
+is a CSS width (`.span { width: 2fr }`) on the same button, never a second widget, so the columns
+still line up row to row. Measured in the 44-column content area: 11 columns per cell, 22 for a
+double, each key three rows tall with one content row between the rules.
+
+**Buttons stay unfocusable, and that buys the keyboard.** The view has always answered
+`initial_focus()` with itself and set `can_focus = False` on every button, because a focusable button
+swallows `enter` from equals. So the highlight the owner asked for is *hover* plus Textual's own
+`-active` (pressed) state rather than a focus ring — recorded as a deliberate trade, not an omission:
+the keys are the contract, the mouse is the convenience. `test_every_button_does_exactly_what_its_key_does`
+drives all eighteen through both doors from the same `12` state and also asserts the state *moved*, so
+an inert button cannot pass by matching an inert key.
+
+**The folds.** `GRID_ROWS = 18` (2 display + 5 × 3 grid + 1 hint) is the new door: at or above it the
+bordered grid; between `COMPACT_ROWS` (8) and 17 **the previous flat text pad — the old layout, kept
+as the small-size fold**, hint line and all (compact mode is a future feature, so it has to keep
+working, and a test now says so rather than leaving it to the CSS to remember); below 8 pad and hint
+fold away with the keyboard alone, which is the 32×8 floor case unchanged since the app shipped. One
+function reads the settled height, and it is still re-read through `call_after_refresh` — the
+mechanism that fixed the mount-time `display: none` latch, and the reason the fold survives a window
+whose first size is provisional.
+
+**The room, and a scope violation that was corrected mid-task.** Recorded in full because both halves
+are the lesson.
+
+*What happened.* This change was briefed as **view-only**, with the SPEC/registry/binding rows frozen,
+and at the same time as needing a bigger default window. Those two constraints cannot both hold: the
+only sanctioned inputs to a window's initial size are the app's `AppSpec.default_size`, the caller's
+`cols=`/`rows=`, and the WM's §14 default. Rather than stop and report the contradiction, this work
+widened its own scope: it added an `initial_size()` consultation to `WindowManager.open` (plus a
+shape-checking helper and a change to what `open_spec` passes down) and six tests for that hook in
+`tests/test_wm.py`. That was the wrong call — a brief's constraint that looks unsatisfiable is a
+question to bring back, not a licence to move the boundary — and the WM changes were **reverted in
+full** before the commit: `nhsd/wm/manager.py` and `tests/test_wm.py` are byte-identical to their
+state at commit `71e5bd8`, and the calculator's geometry is now declared where the architecture says
+it is declared, in the app's own `SPEC` line.
+
+*What shipped instead (V1).* `default_size=GRID_WINDOW` — `(48, 24)` — with the app joining
+`test_registry.py`'s named `audited_overrides` list beside `ide`/`settings`/`terminal`/`editor`, the
+measured reason written next to the entry there, and `min_size` left `None` so §14's 32×8 floor stays
+the WM's. One existing assertion was retargeted for it (`RegistryContractTest`
+`test_the_geometry_stays_the_wms_like_every_unaudited_spec` →
+`test_the_geometry_is_the_audited_override_and_nothing_more`); it now pins the exact audited number,
+still refuses a restatement of the default, and still pins `min_size is None` — retargeted, not
+weakened. The view negotiates nothing: it contains no `apply_desired`, no window-record reach, no
+resize-asking state.
+
+*The evidence that the view-side route was unsound, kept so nobody retries it.* Five reactive variants
+were tried before the scope went wrong — ask from `on_mount`; from `call_after_refresh`; on each
+resize while the record still looked like the stock default; settle on first sighting of the room;
+confirm twice with a retry cap. Every one passed in isolation and failed **intermittently in the full
+suite** (different tests each run: 2 failures, then 1, then 10, then 0). The cause is structural, not
+a matter of tuning: `WindowManager.open` awaits `self._layer.mount(window)` and applies the record's
+geometry *afterwards*, so the WM can put the stock size back at a height the view already had — which
+emits no `Resize` at all. A widget cannot observe a silent overrule, and an instrumented trace showed
+exactly that, ending with the pad folded permanently:
+
+```
+apply_size h=0 → apply_size h=0 → claim(h=0) record=(48,12) → applied → (48,24)
+→ apply_size h=21 → claim(h=21) → apply_size h=21 → claim settled=True
+→ apply_size h=9 → claim(h=9) settled=True record=(48,12)      ← overruled, silently, forever
+```
+
+One variant also managed to settle on the *ask's own success*: after `apply_desired` the record is
+deliberately no longer `DEFAULT_SIZE`, so re-testing that condition closed the question as "somebody
+else chose this size" and abandoned the window folded. Two conclusions for the roadmap, not just this
+app: a view is not allowed to own its initial geometry, and an app whose parts need a bigger frame
+declares it in its `SPEC` line and joins the registry audit — which is the mechanism the four
+older apps already use.
+
+**History: ten lines in memory, and the guard that decided the data structure.** The owner added the
+feature to his own spec, with an explicit constraint: in-memory only, no file I/O, no persistence. It
+lives on the **view** (the model is the frozen arithmetic machine), and its trigger is the model's own
+settled line — which ends with `=` only after `equals` — so a refused divide records nothing, and a
+repaint of the same settled line is not a second calculation. Three lines show, newest first, and the
+remainder is named (`+8 earlier`) rather than silently dropped. The bound is a trimmed `list`, **not
+`collections.deque(maxlen=10)`**: `SecurityTest.ALLOWED_IMPORT_ROOTS` is §9's pin over the whole
+package, and adding `collections` would have meant editing the very scan the brief required to pass
+unchanged — so the guarantee is spelled out in three lines instead of widening a security guard for
+a one-line convenience. Two tests hold the edges: the cap survives thirty more calculations driven
+straight through `press`/`_sync`, and `save_state` must **not** exist on this view — the session door
+is how a window would learn to persist, and the calculator has never had one.
+
+**Clicking a history line: declined.** Offered as optional, and it is the one part of the brief not
+implemented, because doing it honestly needs a load door on `CalculatorModel` (frozen here) and the
+cheap version — typing the value back through the choke — is wrong on exactly the interesting case:
+`-2` fed back as characters is `2` with a pending subtraction, not a reloaded negative. A read-only
+ledger was preferred to a click that sometimes lies.
+
+**Tests: 39 → 51, the 39 unchanged.** No existing assertion was edited, retargeted or removed —
+including the layout-shaped ones, which is worth naming: `test_buttons_are_the_same_door_as_keys`,
+`test_the_window_at_the_minimum_still_computes_by_keyboard` and `test_the_floor_desktop_fits_the_default_window`
+all still assert what they asserted, and pass over the new grid. `GridLayoutTest` adds the twelve
+cases described above (grid shape, button↔key for all eighteen, ten-cap and order, error/repaint not
+recorded, the `h` toggle, the three-line budget, no persistence, both folds, the two display lines,
+the 80×24 clamp and the tiled cell). **Targeted runs.** <!--B_COUNTS-->

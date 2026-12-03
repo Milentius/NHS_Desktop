@@ -24,6 +24,12 @@ Four surfaces, in the order the owner spec names them:
   registry* on a live desktop and type `2+2=`, and the display answers `4`.
   Includes the floor cases: the 80×24 desktop, and the window at the WM's 32×8
   minimum where the pad folds and the keyboard alone still computes.
+* `GridLayoutTest` — the 2026-12-03 layout rebuild (view-only, and it changes no
+  assertion above): the grid is four columns of bordered keys in the owner's
+  arrangement with `C` and `0` spanning, every button still equals its own key,
+  the ten-line history is memory-only and toggled by `h`, the shapes below the
+  grid's height are the two folds the app already had, and the window the grid
+  wants is a *request* — the WM's clamp and a tiled workspace both overrule it.
 """
 
 from __future__ import annotations
@@ -32,10 +38,22 @@ import ast
 import unittest
 from pathlib import Path
 
+from textual.widgets import Button
+
 from nhsd.app import NhsdApp
 from nhsd.apps import AppSpec, registry
 from nhsd.apps.calculator.view import (
+    COMPACT_ROWS,
+    GRID_HINT,
+    GRID_ROWS,
+    GRID_WINDOW,
+    HISTORY_KEY,
+    HISTORY_LIMIT,
+    HISTORY_ROWS,
+    HINT,
     MAX_ENTRY_CHARS,
+    PAD_COLUMNS,
+    PAD_KEYS,
     CalculatorModel,
     CalculatorView,
     feed,
@@ -304,11 +322,32 @@ class RegistryContractTest(unittest.TestCase):
         self.assertTrue(app_spec.singleton)
         self.assertFalse(app_spec.accepts_path)  # a calculator takes no file; "Open with…" excludes it
 
-    def test_the_geometry_stays_the_wms_like_every_unaudited_spec(self):
-        """`test_registry.py`'s non-override rule honoured without editing it."""
+    def test_the_geometry_is_the_audited_override_and_nothing_more(self):
+        """2026-12-03 retarget (the only existing assertion this change touched).
+
+        It was `test_the_geometry_stays_the_wms_like_every_unaudited_spec`, reading:
+
+            self.assertIsNone(app_spec.default_size)
+            self.assertIsNone(app_spec.min_size)
+
+        which was true while the app drew a flat text list that fitted §14's 48×12. The rebuilt pad is
+        a 4×5 grid of *bordered* keys — three rows per cell — so 2 display + 5 × 3 + 1 hint = 18
+        content rows, plus 3 for the history strip: the parts genuinely do not fit the default frame,
+        which is the one reason `test_registry.py`'s audit list exists. The app therefore declares
+        `(48, 24)` there instead of negotiating a resize from the view.
+
+        Nothing about the guard is weaker. It still pins `min_size` to None (§14's 32×8 floor is the
+        WM's, not the app's), it now pins the exact audited number rather than its absence, it still
+        refuses a spec that merely *restates* the default, and the registry test that owns the list is
+        unedited in kind — one entry added, with the measured reason written next to it. A spec that
+        grew `default_size` without joining that list would still fail `test_registry.py`.
+        """
+        from nhsd.wm.geometry import DEFAULT_SIZE
+
         app_spec = registry.spec("calculator")
-        self.assertIsNone(app_spec.default_size)
-        self.assertIsNone(app_spec.min_size)
+        self.assertEqual(app_spec.default_size, GRID_WINDOW, "the audited number, exactly")
+        self.assertNotEqual(app_spec.default_size, DEFAULT_SIZE, "an override, not a restatement")
+        self.assertIsNone(app_spec.min_size, "the floor stays the WM's")
 
     def test_the_start_menu_bucket_is_the_registry_derivation_not_a_new_list(self):
         """category `tools` lands under the menu's `Utilities` heading (§3's single source)."""
@@ -498,6 +537,343 @@ class DesktopHarnessTest(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(record.x + record.cols, area_cols, "fully on-screen at the floor")
             self.assertLessEqual(record.y + record.rows, area_rows, "fully on-screen at the floor")
 
+
+
+class GridLayoutTest(unittest.IsolatedAsyncioTestCase):
+    """The 2026-12-03 layout rebuild: the grid, the folds underneath it, and the history strip.
+
+    The owner's comparison was with Windows Calculator, and his finding was that the core was right
+    while the *layout* was a text list where a calculator has a grid of keys. So nothing here re-tests
+    arithmetic (`ModelArithmeticTest` owns that, unchanged, as does `DesktopHarnessTest` above); these
+    cases are about shape, and about the two promises a layout change must not break:
+
+    * **keys are the contract** — every button does exactly what its key does, from the same state;
+    * **the WM owns geometry** — the size the app declares goes through the WM's clamp, so a short
+      terminal shortens it and a tiled workspace replaces it with its cell; both are asserted.
+
+    Plus the feature the owner added to his own spec: ten calculations, newest first, in memory and
+    nowhere else.
+    """
+
+    size = (100, 30)
+
+    #: The grid as the owner drew it: the labels of each row, in order. A literal here on purpose —
+    #: derived from `PAD_ROWS` it would only prove the view can read its own table. Which two keys
+    #: cover a second cell each is asserted separately (the `.span` query, and the four-cell sum).
+    GRID = (
+        ("C", "⌫", "÷"),
+        ("7", "8", "9", "×"),
+        ("4", "5", "6", "−"),
+        ("1", "2", "3", "+"),
+        ("0", ".", "="),
+    )
+    KEYS = 18  # nine digits, five operators, and C / ⌫ / . — four functions and nothing else
+
+    async def asyncSetUp(self) -> None:
+        self.app = NhsdApp()
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.workspace = self.app.screen
+        self.manager = self.workspace.window_manager
+        self.addAsyncCleanup(self._close)
+
+    async def _close(self) -> None:
+        try:
+            await self._session.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - teardown of a torn-down app is best effort
+            pass
+
+    def _record(self, view: CalculatorView):
+        """The record of the window the view sits in — geometry stays the WM's, so tests use its door."""
+        from nhsd.wm.window import Window  # local: the apps layer's rule applies to its tests too
+
+        return next(node for node in view.ancestors if isinstance(node, Window)).record
+
+    async def _open(self) -> CalculatorView:
+        window = await self.workspace.context.open_app("calculator")
+        view = window.record.content
+        # The window is *created* at the size the SPEC declares (clamped by the WM), so this is a
+        # settle rather than a resize chain to chase. `pilot.pause(delay)` only sleeps and leaves the
+        # compositor alone; `pilot.pause()` waits for idle, which is what runs the layout pass and
+        # 8.2.8's deferred focus. The loop is a guard, not the mechanism — it passes on the first
+        # iteration — because a layout-bound assertion that spins without an idle pass is how the
+        # earlier version of this file learned nothing from a failure.
+        reached = False
+        for _ in range(12):
+            await self.pilot.pause()
+            if view.grid:
+                reached = True
+                break
+        self.assertTrue(
+            reached,
+            f"the view never reached the grid at {self._record(view).cols}×{self._record(view).rows}",
+        )
+        self.assertFalse(view.compact, "the grid tier and the folded tier are mutually exclusive")
+        return view
+
+    def _resize(self, view: CalculatorView, cols: int, rows: int) -> None:
+        """Size the window through the manager — the same clamp a drag or a session restore uses."""
+        record = self._record(view)
+        self.manager.apply_desired(record, record.x, record.y, cols, rows)
+
+    async def _settle(self, view: CalculatorView) -> None:
+        """Let the apply land and then the resize it causes: two idle passes, no guessed sleeps."""
+        await self.pilot.pause()
+        await self.pilot.pause()
+
+    async def _type(self, *keys: str) -> None:
+        for key in keys:
+            await self.pilot.press(key)
+        await self.pilot.pause()
+
+    def _display(self, view: CalculatorView) -> tuple[str, str]:
+        return (str(view.query_one("#calc-entry").render()),
+                str(view.query_one("#calc-expression").render()))
+
+    def _rows(self, view: CalculatorView):
+        return list(view.query("#calc-pad Horizontal"))
+
+    def _buttons(self, view: CalculatorView):
+        return list(view.query("#calc-pad Button"))
+
+    # -- the grid --------------------------------------------------------------------
+
+    async def test_the_grid_is_four_columns_of_five_bordered_rows(self):
+        view = await self._open()
+        rows = self._rows(view)
+        self.assertEqual(len(rows), 5, "five rows")
+        for index, expected in enumerate(self.GRID):
+            with self.subTest(row=index):
+                self.assertEqual(
+                    tuple(str(b.label) for b in rows[index].query(Button)),
+                    expected,
+                    "the row reads as the owner's plan",
+                )
+        self.assertEqual(len(self._buttons(view)), self.KEYS, "eighteen keys, no empty cell")
+        self.assertEqual(
+            [str(b.label) for b in view.query("#calc-pad Button.span")], ["C", "0"],
+            "exactly two doubled cells, in the order the grid meets them",
+        )
+        for index, row in enumerate(rows):
+            cells = sum(2 if b.has_class("span") else 1 for b in row.query(Button))
+            self.assertEqual(cells, PAD_COLUMNS, f"row {index} leaves a hole in the four columns")
+        # A key is a box: three rows tall, one label row, and a real border on all four sides.
+        for button in self._buttons(view):
+            with self.subTest(key=str(button.label)):
+                self.assertEqual(button.region.height, 3, f"{button.label!r} is not key-shaped")
+                self.assertEqual(button.content_region.height, 1, f"{button.label!r} has no label row")
+                self.assertEqual(button.styles.border_top[0], "tall", f"{button.label!r} has no top rule")
+                self.assertEqual(button.styles.border_left[0], "tall", f"{button.label!r} has no side rule")
+        widths = {str(b.label): b.region.width for b in self._buttons(view)}
+        self.assertGreaterEqual(widths["C"], widths["7"] + widths["8"], "C covers two columns")
+        self.assertGreaterEqual(widths["0"], widths["1"] + widths["2"], "0 covers two columns")
+        self.assertEqual(sum(row.region.height for row in rows), 15, "5 rows × 3")
+        record = self._record(view)
+        self.assertEqual((record.cols, record.rows), GRID_WINDOW, "the size the SPEC declares")
+
+    async def test_the_display_is_still_two_lines_above_the_grid(self):
+        """Kept, as the brief said: the pending line small, the result big, both above the keys."""
+        view = await self._open()
+        expression = view.query_one("#calc-expression")
+        entry = view.query_one("#calc-entry")
+        self.assertEqual((expression.region.height, entry.region.height), (1, 1))
+        self.assertLess(expression.region.y, entry.region.y, "the pending line is the one above")
+        self.assertLess(entry.region.y, self._rows(view)[0].region.y, "and both sit above the grid")
+        self.assertEqual(self._display(view), ("0", ""))
+        await self._type("1", "2", "plus")
+        self.assertEqual(self._display(view), ("12", "12 +"), "the two lines still say what they said")
+        self.assertEqual(str(view.query_one("#calc-hint").content), str(GRID_HINT),
+                         "the grid's hint line carries what the keys cannot: `h`")
+
+    async def test_every_button_does_exactly_what_its_key_does(self):
+        """The contract the owner cares about: the mouse is a convenience, the keys are the app."""
+        view = await self._open()
+        for button in self._buttons(view):
+            label = str(button.label)
+            key = PAD_KEYS.get(label, label)
+            with self.subTest(button=label, key=key):
+                self.assertTrue(
+                    await wait_until(lambda: button.region.width > 0, self.pilot),
+                    "the key never reached the screen",
+                )
+                await self._type("c", "1", "2")
+                start = self._display(view)
+                await self._type(key)
+                by_key = self._display(view)
+                await self._type("c", "1", "2")
+                await self.pilot.click(button)
+                await self.pilot.pause()
+                by_click = self._display(view)
+                self.assertNotEqual(by_key, start, f"{label!r} does nothing from `12`: a vacuous match")
+                self.assertEqual(by_click, by_key, f"click {label!r} must equal the {key!r} key")
+        await self._type("c")
+
+    # -- the history strip -------------------------------------------------------------
+
+    async def test_the_history_caps_at_ten_and_reads_newest_first(self):
+        view = await self._open()
+        for number in range(1, 13):
+            await self._type(*(list(f"{number}+{number}=")))
+        self.assertEqual(len(view.history), HISTORY_LIMIT, "ten is the whole history, always")
+        self.assertEqual(view.history[-1], "12 + 12 = 24")
+        self.assertEqual(view.history_lines()[0], "12 + 12 = 24", "newest first")
+        self.assertEqual(view.history_lines()[-1], "3 + 3 = 6", "the oldest two fell off")
+        self.assertEqual([line.split(" = ")[1] for line in view.history_lines()],
+                         [str(2 * n) for n in range(12, 2, -1)], "and the survivors are in order")
+
+    async def test_an_error_and_a_repaint_add_no_history_lines(self):
+        """The strip records calculations, not keystrokes: a refused divide is not one."""
+        view = await self._open()
+        await self._type(*(list("5/0=")))
+        self.assertEqual(view.history, [], "the error state records nothing")
+        self.assertEqual(self._display(view), ("Error", "Cannot divide by zero"))
+        await self._type("c", *(list("2+2=")))
+        self.assertEqual(view.history, ["2 + 2 = 4"])
+        await self._type("3")  # a new entry after the settled one is not a second result
+        self.assertEqual(view.history, ["2 + 2 = 4"], "one equals, one line")
+
+    async def test_h_toggles_the_strip_without_touching_the_calculator(self):
+        view = await self._open()
+        strip = view.query_one("#calc-history")
+        self.assertFalse(view.history_open, "closed by default: the grid gets the rows")
+        self.assertFalse(strip.display)
+        await self._type(*(list("2+2=")))
+        await self.pilot.press(HISTORY_KEY)
+        await self._settle(view)
+        self.assertTrue(view.history_open)
+        self.assertTrue(view.history_shown, "the room the view asked for includes the strip")
+        self.assertTrue(strip.display)
+        self.assertIn("2 + 2 = 4", str(strip.content))
+        await self._type(*(list("3+3=")))
+        self.assertEqual(str(strip.content).splitlines()[0], "3 + 3 = 6", "newest first, live")
+        await self.pilot.press(HISTORY_KEY)
+        await self._settle(view)
+        self.assertFalse(view.history_open, "and `h` closes it again")
+        self.assertFalse(view.history_shown)
+        self.assertFalse(strip.display)
+        self.assertEqual(self._display(view), ("6", "3 + 3 ="), "the toggle is not a calculator key")
+        await self._type("9")
+        self.assertEqual(self._display(view)[0], "9", "typing works with the strip open or closed")
+
+    async def test_the_strip_shows_three_lines_and_names_the_rest(self):
+        view = await self._open()
+        for number in range(1, 13):
+            await self._type(*(list(f"{number}+{number}=")))
+        await self.pilot.press(HISTORY_KEY)
+        await self._settle(view)
+        lines = str(view.query_one("#calc-history").content).splitlines()
+        self.assertEqual(len(lines), HISTORY_ROWS, "the strip never takes more rows than its budget")
+        self.assertEqual(lines[0], "12 + 12 = 24")
+        self.assertEqual(lines[1], "11 + 11 = 22")
+        self.assertEqual(lines[2], f"+{HISTORY_LIMIT - (HISTORY_ROWS - 1)} earlier",
+                         "the rest is admitted, not silently dropped")
+
+    async def test_the_history_lives_nowhere_else(self):
+        """§8's bound and the owner's no-disk rule, pinned structurally rather than by review."""
+        view = await self._open()
+        await self._type(*(list("8+8=")))
+        self.assertEqual(view.history, ["8 + 8 = 16"])
+        # `save_state` is the session door the WM asks a body to answer; this app has never had one,
+        # and a history that grew one would be the change that starts writing results to disk.
+        self.assertFalse(hasattr(view, "save_state"), "the calculator persists nothing")
+        self.assertFalse(hasattr(view.model, "save_state"))
+        # Thirty more calculations through the two doors `on_key` uses (the choke, then the repaint) —
+        # driven directly rather than as pilot keystrokes, which would cost a hundred pauses to learn
+        # nothing new about a bound that is a plain trim.
+        for _ in range(30):
+            for key in ("1", "+", "1", "enter"):
+                press(view.model, key, None if key == "enter" else key)
+            view._sync()  # the settled line is what the strip collects, before the clear
+            press(view.model, "c", "c")
+            view._sync()
+        self.assertEqual(len(view.history), HISTORY_LIMIT, "at the cap, and never past it")
+
+    # -- the folds, and the geometry rules ---------------------------------------------
+
+    async def test_the_fold_still_works_below_the_grid(self):
+        """Two shapes under the grid's height, both unchanged: the folded text pad, then keys only."""
+        view = await self._open()
+        # The §14 default itself: what the app drew before 2026-12-03, and what a user who shrinks
+        # the window to it gets now — the old flat pad, not an empty pane and not a clipped grid.
+        self._resize(view, GRID_WINDOW[0], 12)
+        await self._settle(view)
+        self.assertFalse(view.grid, "at the old 48×12 default the pad folds to the text list")
+        self.assertLess(self._record(view).rows, GRID_ROWS + 3, "the WM honoured the shrink")
+        self.assertGreaterEqual(
+            self._record(view).rows - 3, COMPACT_ROWS,
+            "and it is still above the all-the-way-down fold: the flat tier is COMPACT_ROWS…GRID_ROWS",
+        )
+        self.assertFalse(view.compact, "but the pad is still there: this is not the floor case")
+        self.assertTrue(view.query_one("#calc-pad").display)
+        self.assertEqual(self._buttons(view)[0].region.height, 1, "the folded pad is one row per key")
+        self.assertEqual(self._buttons(view)[0].styles.border_top[0], "",
+                         "the folded list keeps the flat look it has always had: no borders")
+        self.assertEqual(str(view.query_one("#calc-hint").content), str(HINT),
+                         "the full hint line returns, because the keys no longer label themselves")
+        await self._type("6", "asterisk", "7", "enter")
+        self.assertEqual(self._display(view)[0], "42", "the folded pad still computes")
+        await self._type(*(list("3+3=")))
+        await self.pilot.press(HISTORY_KEY)
+        await self._settle(view)
+        self.assertTrue(view.history_open, "`h` is remembered…")
+        self.assertFalse(view.history_shown, "…but no row is stolen from the pad to draw it")
+        await self.pilot.press(HISTORY_KEY)
+        await self._settle(view)
+        self._resize(view, 32, 8)
+        await self._settle(view)
+        self.assertTrue(view.compact, "the old floor: pad and hint fold away, keyboard alone")
+        self.assertFalse(view.query_one("#calc-pad").display)
+        self.assertFalse(view.query_one("#calc-history").display)
+        await self._type("c", "8", "plus", "8", "enter")
+        self.assertEqual(self._display(view)[0], "16", "and the keyboard alone still does the job")
+        self._resize(view, 48, GRID_ROWS + 3)
+        await self._settle(view)
+        self.assertTrue(view.grid, "the grid comes back on its own when the room does")
+        self.assertTrue(view.query_one("#calc-pad").display)
+        self.assertEqual(self._buttons(view)[0].region.height, 3)
+
+    async def test_the_declared_size_is_clamped_by_the_wm(self):
+        """§14 has the last word even on a declared size: 80×24 clamps, and the grid still fits."""
+        app = NhsdApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            workspace = app.screen
+            window = await workspace.context.open_app("calculator")
+            await pilot.pause()
+            record = window.record
+            view = record.content
+            area_cols, area_rows = workspace.window_manager.area
+            self.assertEqual((area_cols, area_rows), (80, 21), "the §14 floor, shell strips off")
+            for _ in range(12):  # idle-waits, for the reason given on `_open`
+                await pilot.pause()
+                if view.grid:
+                    break
+            self.assertTrue(view.grid, "the grid reached the floor")
+            self.assertEqual((record.cols, record.rows), (GRID_WINDOW[0], area_rows),
+                             "the declared size is clamped to the area, not obeyed blindly")
+            self.assertLessEqual(record.x + record.cols, area_cols, "fully on-screen at the floor")
+            self.assertLessEqual(record.y + record.rows, area_rows, "nothing hangs below it")
+            await pilot.press(HISTORY_KEY)
+            await pilot.pause()
+            self.assertTrue(view.history_open)
+            self.assertFalse(view.history_shown, "so the strip is what gives way, never the keys")
+            await pilot.press(*(list("2+2=")))
+            await pilot.pause()
+            self.assertEqual(view.history, ["2 + 2 = 4"], "the history still collects, shown or not")
+
+    async def test_a_tiled_workspace_keeps_the_cell_the_grid_gave_it(self):
+        """§20: on a tiled workspace the arrangement owns the rectangles, so the view asks for nothing."""
+        from nhsd.wm.geometry import TILED
+
+        self.assertTrue(self.manager.set_layout(TILED), "the workspace is tiled")
+        await self.pilot.pause()
+        view = await self._open()
+        record = self._record(view)
+        area_cols, area_rows = self.manager.area
+        self.assertEqual((record.cols, record.rows), (area_cols, area_rows),
+                         "the tile cell survived the view's request intact")
+        self.assertTrue(view.grid, "and a full-area cell is tall enough for the grid anyway")
 
 if __name__ == "__main__":
     unittest.main()

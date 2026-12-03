@@ -26,9 +26,25 @@ statically; the rule stays absolute even where the work is trivial.
 
 Owner spec, deliberately boring and implemented exactly: digits, `+ - * /`,
 equals, clear, decimal point, backspace. No memory keys, no scientific mode, no
-history. Every action has a key; the buttons are the optional mouse door onto the
-same state machine and fold away below the size the display itself needs, so the
-keyboard keeps working down to the WM's 32×8 window minimum (§14).
+percent, no ±. Every action has a key; the buttons are the optional mouse door
+onto the same state machine and fold away below the size the display itself needs,
+so the keyboard keeps working down to the WM's 32×8 window minimum (§14).
+
+**The 2026-12-03 layout rebuild.** The owner saw this app next to Windows Calculator and
+named the gap: the core was right, the *layout* was a text list where a calculator has a grid of
+keys. The pad is now a real 4-column × 5-row grid of bordered cells (`PAD_ROWS` below) with the
+operators down the right column in Windows' own order, and the flat list that used to be the only
+shape survives as the fold for windows too short for the grid (`COMPACT_ROWS` … `GRID_ROWS`); the
+fold all the way away (keyboard and display alone, below `COMPACT_ROWS`) is untouched, because the
+compact window is a future feature and it has to keep working. The grid's room is **declared by the
+app's `SPEC` line** (`default_size=(48, 24)`, §14's audited override mechanism) and clamped by the
+WM — the view never resizes its own window, because a view that asks after `mount` can be overruled
+by `WindowManager.open`'s own apply without seeing an event that says so; measured, and recorded in
+`architecture/development-notes.md` (2026-12-03). History joins as the one thing the
+owner added to his own spec: **the last ten calculations, in memory only** — no file, no session
+field, nothing on disk (§8's bounded RAM; and the reason the view trims a plain list instead of
+importing `collections.deque` is that §9's import pin in `tests/test_calculator.py` is a guard a
+layout change does not get to widen).
 
 Floating point is the owner's named defect: **0.1 + 0.2 must show 0.3**. It does,
 because entry text is converted with `Decimal("0.1")` — from digits, never from a
@@ -44,6 +60,7 @@ from typing import Optional
 
 from rich.markup import escape
 from textual import events
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.reactive import var
 from textual.widgets import Button, Static
@@ -375,43 +392,85 @@ def feed(model: CalculatorModel, text: str) -> FeedReport:
     return FeedReport(tuple(applied), tuple(ignored), tuple(rejected))
 
 
-#: The button pad: the same feature set, mouse-sized. Every entry maps through
-#: `PAD_KEYS` to a keystroke, so a click and a key are the same door (§7).
-PAD_ROWS: tuple[tuple[str, ...], ...] = (
-    ("7", "8", "9", "÷"),
-    ("4", "5", "6", "×"),
-    ("1", "2", "3", "−"),
-    ("0", ".", "=", "+"),
-    ("C", "⌫"),
+#: The grid the owner asked for: four columns, five rows, every cell a key. Each entry is
+#: `(label, cells)`, and `cells` is the width the key takes in its row, so a span is declared
+#: here instead of left as a gap someone has to remember. The shape is Windows Calculator's,
+#: minus everything the owner refused (no memory keys, no ±, no percent, no scientific): chrome
+#: across the top, the four operators and equals down the right column in Windows' own order
+#: (`÷ × − + =`), the digits in the 7-8-9 / 4-5-6 / 1-2-3 pyramid, and `0 . =` along the bottom.
+#: Two cells are doubles — `C`, the key a hand finds in a hurry, and `0`, wide on every hardware
+#: calculator — which is what lets eighteen keys fill twenty cells with no empty square and no
+#: fifth function invented to fill one.
+PAD_COLUMNS = 4
+PAD_ROWS: tuple[tuple[tuple[str, int], ...], ...] = (
+    (("C", 2), ("⌫", 1), ("÷", 1)),
+    (("7", 1), ("8", 1), ("9", 1), ("×", 1)),
+    (("4", 1), ("5", 1), ("6", 1), ("−", 1)),
+    (("1", 1), ("2", 1), ("3", 1), ("+", 1)),
+    (("0", 2), (".", 1), ("=", 1)),
 )
 
 #: Button label → the key the click presses. The display glyphs (`÷ × −`) map to
-#: the ASCII characters the choke accepts; `⌫` is the backspace key.
+#: the ASCII characters the choke accepts; `⌫` is the backspace key. This table *is* the
+#: contract: a click and a keystroke are one door, so the grid adds no behaviour (§7).
 PAD_KEYS = {
     "÷": "/", "×": "*", "−": "-", "⌫": "backspace", "C": "c", "=": "enter",
 }
 
-#: The view compacts (pad and hint fold away, keyboard stays whole) below this
-#: content height: 2 display rows + 5 pad rows + 1 hint = 8.
+#: Content heights the three shapes are chosen by. Below `COMPACT_ROWS` the pad folds away
+#: entirely and the keyboard alone carries the window down to the WM's 32×8 floor (2 display
+#: rows + 5 flat pad rows + 1 hint = 8) — the pre-2026-12-03 behaviour, unchanged, because the
+#: compact window is a feature the owner wants to keep working. From `COMPACT_ROWS` the *folded
+#: text pad* shows: the layout that used to be the only one. At `GRID_ROWS` the bordered grid
+#: fits (2 display + 5 × 3 grid rows + 1 hint = 18).
 COMPACT_ROWS = 8
+GRID_ROWS = 18
+
+#: History: ten settled results kept, three of them shown, in memory and nowhere else (§8).
+HISTORY_LIMIT = 10
+HISTORY_ROWS = 3
+
+#: `h` toggles the strip. It is not calculator input (the §9 tables reject it) and the desktop
+#: binds plain `h` nowhere, so claiming it shadows nothing; `ctrl+h` is the spelling that means
+#: backspace on a classic wire, which is why the binding is the bare key (§0 P6's lesson).
+HISTORY_KEY = "h"
+
+#: The window this layout needs, in the WM's outer units (three chrome rows included): 3 + 2 display
+#: + 15 grid + 1 hint + 3 history = 24, and 48 across so each of the four columns is 11 cells —
+#: near-square keys at three rows tall. The view does not ask for it and never resizes anything: the
+#: app's `SPEC` line declares it as `default_size` (`apps/calculator/__init__.py`), which is §14's
+#: audited mechanism for an app whose parts do not fit the 48×12 frame, and `WindowManager.open`
+#: clamps it against the 32×8 floor and the desktop area like every other geometry request. The fold
+#: constants above are what a smaller (or user-shrunk) window gets.
+GRID_WINDOW = (48, 24)
 
 HINT = _("0-9 . + - * / · enter = · c/esc clear · backspace")
+#: The grid labels every key, so the hint line is free to carry what the grid cannot say.
+GRID_HINT = _("h history · enter = · c/esc clear · ⌫ del")
 
 
 class CalculatorView(Vertical):
-    """The window body: expression line, display line, and the button pad.
+    """The window body: two display lines, the history strip, and a grid of keys.
 
     The view is its own keyboard target — `initial_focus()` answers with `self`,
     so `Window.focus_content` hands it the keys directly, and the buttons are
     `can_focus=False` (they are mouse doors only; a focused button would steal
-    `enter` from equals). Keys the calculator is not — `?`, `tab`, `q` — are left
-    un-stopped so the desktop keeps its bindings while this window is focused.
+    `enter` from equals). That is also why a grid cell lights up on hover and on the button's
+    own pressed state rather than on focus: the keyboard belongs to the body, which is exactly
+    what keeps every key working as a key. Keys the calculator is not — `?`, `tab`, `q` — are
+    left un-stopped so the desktop keeps its bindings while this window is focused. `h` is the
+    one key the view claims for itself, and §9's tables reject it, so it takes nothing away.
     """
 
     window_title = _("Calculator")
 
-    #: Only the live tests read it; it makes the compact switch assertable.
+    #: Only the live tests read these; they make each shape assertable.
     compact = var(False)
+    grid = var(False)
+    history_open = var(False)
+    history_shown = var(False)
+
+    BINDINGS = [Binding(HISTORY_KEY, "toggle_history", _("Calculator history"))]
 
     DEFAULT_CSS = """
     CalculatorView {
@@ -422,6 +481,7 @@ class CalculatorView(Vertical):
     CalculatorView > #calc-expression {
         height: 1;
         color: $text-muted;
+        text-align: right;
     }
     CalculatorView > #calc-entry {
         height: 1;
@@ -432,12 +492,19 @@ class CalculatorView(Vertical):
         color: $error;
         text-align: left;
     }
+    CalculatorView > #calc-history {
+        height: auto;
+        display: none;
+        color: $text-muted;
+    }
     CalculatorView > #calc-pad {
         height: auto;
     }
     CalculatorView > #calc-pad > Horizontal {
         height: 1;
     }
+    /* The folded shape, which is the app as it was before 2026-12-03: one row per key, no
+       border, five rows for the whole pad — what a window too short for the grid still gets. */
     CalculatorView #calc-pad Button {
         height: 1;
         width: 1fr;
@@ -450,12 +517,38 @@ class CalculatorView(Vertical):
     CalculatorView #calc-pad Button:hover {
         background: $primary;
     }
+    /* The grid: a key is a bordered cell three rows tall, a spanned key twice as wide. Every
+       colour is a theme role through a variable (§6: never a literal), so all five shipped
+       themes — the 8-colour ANSI tier included — paint it without a special case. */
+    CalculatorView.grid > #calc-pad > Horizontal {
+        height: 3;
+    }
+    CalculatorView.grid #calc-pad Button {
+        height: 3;
+        border: tall $surface-lighten-1;
+        background: $surface;
+    }
+    CalculatorView.grid #calc-pad Button:hover {
+        border: tall $primary;
+        background: $primary;
+        color: $text;
+    }
+    CalculatorView.grid #calc-pad Button.-active {
+        background: $primary-darken-2;
+    }
+    CalculatorView.grid #calc-pad Button.span {
+        width: 2fr;
+    }
+    CalculatorView.history > #calc-history {
+        display: block;
+    }
     CalculatorView > #calc-hint {
         height: 1;
         color: $text-muted;
     }
     CalculatorView.compact > #calc-pad,
-    CalculatorView.compact > #calc-hint {
+    CalculatorView.compact > #calc-hint,
+    CalculatorView.compact > #calc-history {
         display: none;
     }
     """
@@ -464,6 +557,13 @@ class CalculatorView(Vertical):
         super().__init__()
         self.model = model if model is not None else CalculatorModel()
         self.can_focus = True
+        #: The last ten settled results, oldest first, as `"2 + 2 = 4"`. A trimmed list rather
+        #: than `collections.deque(maxlen=10)`, deliberately: `tests/test_calculator.py` pins this
+        #: package's whole import surface (§9), and a layout change does not get to widen that
+        #: guard for a one-line convenience. Same guarantee, one less import — bounded length, in
+        #: memory, written nowhere.
+        self.history: list[str] = []
+        self._settled_line = ""
 
     def initial_focus(self) -> "CalculatorView":
         """The body takes the keys itself (§4's chooser hook); the buttons never do."""
@@ -472,10 +572,11 @@ class CalculatorView(Vertical):
     def compose(self):
         yield Static("", id="calc-expression")
         yield Static(self.model.entry, id="calc-entry")
+        yield Static("", id="calc-history")
         with Vertical(id="calc-pad"):
             for row in PAD_ROWS:
                 with Horizontal():
-                    for label in row:
+                    for label, cells in row:
                         # No widget ids: the unicode labels would not survive a CSS
                         # selector; the handler reads `event.button.label` instead.
                         # `can_focus` is an attribute, not a Button constructor
@@ -483,6 +584,10 @@ class CalculatorView(Vertical):
                         # `enter` from the equals key this app answers itself.
                         button = Button(label)
                         button.can_focus = False
+                        if cells > 1:
+                            # A span is a CSS width, not a second widget: the row stays four
+                            # cells across, so the columns line up with every other row.
+                            button.add_class("span")
                         yield button
         yield Static(HINT, id="calc-hint")
 
@@ -515,16 +620,36 @@ class CalculatorView(Vertical):
         press(self.model, key, key)
         self._sync()
 
+    def action_toggle_history(self) -> None:
+        """`h`: the strip is there, or it is not. What it shows is what fits."""
+        self.history_open = not self.history_open
+        self._apply_size(self.size)
+
     def watch_compact(self, compact: bool) -> None:
         self.set_class(compact, "compact")
+
+    def watch_grid(self, grid: bool) -> None:
+        self.set_class(grid, "grid")
+
+    def watch_history_shown(self, shown: bool) -> None:
+        self.set_class(shown, "history")
+        if self.is_mounted:
+            self._paint_history()
 
     def _recheck(self) -> None:
         """Re-read the settled size after the compositor finished (see `on_mount`)."""
         self._apply_size(self.size)
 
     def _apply_size(self, size) -> None:
-        """Below `COMPACT_ROWS` the pad folds: the display and the keyboard remain."""
-        self.compact = size.height < COMPACT_ROWS
+        """Pick the shape this height can carry, and the hint line that goes with it."""
+        height = size.height
+        self.compact = height < COMPACT_ROWS
+        self.grid = height >= GRID_ROWS
+        self.history_shown = self.history_open and height >= GRID_ROWS + HISTORY_ROWS
+        if not self.is_mounted:
+            return
+        self.query_one("#calc-hint", Static).update(escape(GRID_HINT if self.grid else HINT))
+        self._paint_history()
 
     def _sync(self) -> None:
         """Repaint both lines from the model. Keys are O(1); no batching needed (§8)."""
@@ -533,3 +658,47 @@ class CalculatorView(Vertical):
         entry.update(escape(self.model.entry))
         entry.set_class(self.model.error, "error")
         expression.update(escape(self.model.expression))
+        self._collect_history()
+        self._paint_history()
+
+    # -- history: ten lines, in memory (§8's bound, the owner's no-disk rule) ------------
+
+    def history_lines(self) -> list[str]:
+        """The stored calculations, newest first — the order the strip shows them in."""
+        return list(reversed(self.history))
+
+    def _collect_history(self) -> None:
+        """One settled equals is one history line, and ten lines is all any window keeps.
+
+        The trigger is the model's own settled line, which ends with `=` only after `equals`: an
+        error answers in words, so a refused divide records nothing, and a repaint of the same
+        settled line (a resize, an ignored key) is not a second calculation. The cap is a trim, so
+        a session of a thousand calculations still holds ten strings — the §8 "never grow
+        unbounded" rule applied to a feature that is explicitly not allowed to reach the disk.
+        """
+        line = self.model.expression
+        if not line.endswith("="):
+            self._settled_line = ""
+            return
+        if line == self._settled_line:
+            return
+        self._settled_line = line
+        self.history.append(f"{line} {self.model.entry}")
+        if len(self.history) > HISTORY_LIMIT:
+            del self.history[: len(self.history) - HISTORY_LIMIT]
+
+    def _paint_history(self) -> None:
+        """The strip: newest first, three rows, and an honest line when there is nothing to show."""
+        strip = self.query_one("#calc-history", Static)
+        if not self.history_shown:
+            strip.update("")
+            return
+        if not self.history:
+            strip.update(escape(_("no calculations yet · h hides this")))
+            return
+        lines = self.history_lines()[:HISTORY_ROWS]
+        if len(self.history) > HISTORY_ROWS:
+            lines[HISTORY_ROWS - 1] = _("+{count} earlier").format(
+                count=len(self.history) - (HISTORY_ROWS - 1)
+            )
+        strip.update(escape("\n".join(lines)))
