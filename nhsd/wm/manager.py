@@ -801,19 +801,24 @@ class WindowManager:
         if self._active is record:
             self._raise(record)
             self._workspace_active[self._workspace] = record
-            # §4's promise is "the window under the click owns the keyboard" — measured on a real
-            # pty, pressing the border of the window that is *already* active made Textual drop
-            # focus (the border is not focusable) while this early branch skipped re-focusing, so
-            # the keyboard went nowhere until the next activation. Re-assert it — but only when the
-            # press actually *lost* the keyboard (docs/ai-integration.md §0e): Textual 8.2.8 has
-            # already focused the clicked widget itself while routing the event (`Screen.
-            # _forward_event`), before this handler runs, so when that widget is a focusable
-            # descendant of this window it is the user's deliberate choice — re-asserting here
-            # overrode it, which is the AI chat prompt that "can never be clicked back" (and the
-            # Files tree/table control: any press anywhere re-homed the keyboard to `initial_focus`).
-            # A press on chrome — border, title, a non-focusable body region — leaves focus at None
-            # or at the frame, and re-asserts exactly as the §4 P7 fix demands. `focused.ancestors`
-            # excludes the node itself, so the frame does not count as "under the window".
+            # §4's promise is "the window under the click owns the keyboard". What this branch has to
+            # decide is *who chose the current focus*, and the measured invariant is this (the §0e
+            # bug, fixed 2026-12-03; pinned by `tests/test_wm.py::ActiveWindowFocusTest`):
+            #
+            # * Textual 8.2.8 focuses the clicked widget itself while it routes the press
+            #   (`Screen._forward_event` → `get_focusable_widget_at`, which walks up from the widget
+            #   under the point to the first focusable ancestor) — before this handler ever runs.
+            # * So focus sitting on a focusable **descendant** of this window means the click *chose*
+            #   that widget: a deliberate in-window decision, which the WM must not overrule. Doing
+            #   exactly that is what made the AI chat prompt impossible to click back, and — the §0e
+            #   control, with no panel anywhere near it — moved Files' tree focus to the table.
+            # * **Chrome re-asserts**, which is what §4's P7 fix exists for: the border, the title bar
+            #   and a non-focusable body region all resolve to the frame (`Window.can_focus`), and on
+            #   a classic pty such a press can also leave focus at None. Neither is a choice, and a
+            #   keyboard with no home stays dead until the next activation.
+            #
+            # `focused.ancestors` excludes the node itself, hence the separate `focused is not window`
+            # — the frame is chrome, not a descendant that picked something.
             window = record.widget
             focused = window.app.focused if window is not None else None
             click_chose_target = (

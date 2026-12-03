@@ -1230,6 +1230,8 @@ baseline on a cool (43 °C) box with other interactive sessions present: load fl
 regression; neither subsystem is touched by this change. **Re-measure once more on an idle box
 before the tag is cut** (recorded as the remaining gate; nothing committed or pushed yet).
 
+
+
 ---
 
 ## Post-release enhancement — the Calculator: the first app through the full contract — 2026-12-03
@@ -1391,4 +1393,114 @@ surface pins rewritten); plus `tests.test_i18n` **41 OK** (the `cfg:` msgid left
 check. No full-suite run: concurrent work in the tree (Agent 1's calculator grid/history,
 the untracked `tools/` pipeline) makes a whole-tree number misleading, as the Calculator record
 above says the same way.
+
+
+---
+
+## Post-release defect fix — the already-active window stopped overruling deliberate clicks — 2026-12-03
+
+**The report, and why it was already on file.** The owner's sentence: the editor's `f9` chat prompt
+works, until you click away from it — then it can never be clicked back, the caret appears for a
+moment and the keyboard is in the document again. §0e (2026-12-01) had investigated the same symptom
+arriving after a *resize* and closed it as "a general WM behaviour, **reported not fixed**", naming
+the mechanism and the candidate repair, and stopping there because its own brief said to. This
+section records the repair, the correction to §0e's wording that measurement forced, and the tests
+that make the rule WM-wide rather than panel-shaped. `8b43d28` is the branch plus the owner's-case
+test; the hardening follow-ups (this section's second half) came the same day.
+
+**Diagnosis, in the order the event travels.** `Window.on_mouse_down` posts `ActivateRequested` for
+*every* press inside the window — chrome and content alike, because the hit-test cannot know whether
+the window was already active. `WorkspaceScreen` hands that to `WindowManager.focus`, whose
+already-active branch re-asserted `_keyboard_focus(record)` unconditionally. That was §4's P7 fix for
+a real bug (a border press left the keyboard with no home until the next activation), but it assumed
+nothing else had claimed focus. Textual 8.2.8 has already done so: `Screen._forward_event` calls
+`get_focusable_widget_at` and focuses the result **while routing the event**, before any handler of
+ours runs. So in a window with more than one focusable destination, every deliberate click inside it
+was answered by re-homing the keyboard on `initial_focus()` — the chat `Input` back onto the
+`EditorTextArea`, and nothing about that is resize-specific or panel-specific.
+
+**§0e's prescribed fix is what shipped.** Re-assert only when the press did not itself choose a
+target: `focused is not None and focused is not window and window in focused.ancestors` names the
+user's own choice, and that case is left alone; everything else re-asserts exactly as §4 demands.
+Window-to-window activation, tab-cycle semantics, `_keyboard_focus` and `Window.focus_content` are
+untouched — the change is confined to the already-active branch, which is also why the taskbar
+re-click of an active window whose keyboard is already inside it now genuinely does nothing (§4's
+2026-10-03 decision that a re-click must not re-home or reorder).
+
+**One correction, measured.** §0e phrases the condition as "re-assert when focus was actually lost
+(`app.focused is None`, or `focused` not under this window)", and the comment that first landed with
+`8b43d28` said "re-assert only when the press actually *lost* the keyboard". In this harness a chrome
+press does not lose the keyboard. Measured with `Screen.get_focusable_widget_at` on the live desktop
+— border, title bar, and a non-focusable body region (Files' status line) — all three resolve to the
+**`Window` frame**, because `Window.can_focus` is True and the walk up from the widget under the
+point stops at the first focusable ancestor. Focus is the frame, not `None`; `None` is what a classic
+pty produces, where 8.2.8 delivers the initial `MouseDown` with `widget=None` (the same fact §4's
+hit-test note records). Both states belong on the re-asserting side, so §4's promise survives either
+way — but the invariant is *"re-assert unless the click chose a focusable descendant"*, not *"re-assert
+when the keyboard was lost"*. The comment in `wm/manager.py` now says the measured thing (that was
+follow-up item 3), and the WM test asserts the routing itself rather than a stand-in.
+
+**The bug predates the AI panel: the Files control case.** §0e had measured it as a control
+(`tmp_repro/repro_files_control.py`) and said so; the follow-up pins it as a test. `FilesView` has no
+panel, no `Input` and no Phase B1 code in it, and its `initial_focus()` deliberately names the
+`DataTable` — so focusing `#files-tree` and clicking it moved the keyboard to `#files-table` before
+the fix and keeps it on the tree after. With the pre-fix branch restored for the purpose the control
+measures out at **seven of the eight new cases failing verbatim** (`Ran 8 tests in 54.847s —
+FAILED (failures=7)`), which is the point of writing them. The single survivor is
+`test_a_press_that_left_the_keyboard_nowhere_still_homes_it` — §4's `set_focus(None)` case — and that
+one has to hold on both sides of the fix, so its passing is the correct result, not a gap.
+
+**The truth table, and where each row lives.** `PlaceholderBody` cannot express any of this — with
+the frame as the only focusable thing in a window, "re-assert" and "leave it alone" paint identically
+— so `tests/test_wm.py` gains `TwoTargetBody` (two focusable children plus an `initial_focus()`), the
+minimum shape that separates the branches, and `ActiveWindowFocusTest` pins the predicate's states on
+it: focus on a focusable descendant (kept), on the frame (re-asserted, driven by three real chrome
+presses — border, title bar, non-focusable body region), at `None` (re-asserted, §4 P7's own
+measurement, kept at the WM layer as well as in `test_session.py`), and in *another* window
+(re-asserted). Two of the five cases do not go through the compositor at all:
+`test_the_branch_decides_on_the_focus_owner_not_on_the_mouse` calls `WindowManager.focus` directly
+with each focus state, and `test_the_homing_is_called_for_chrome_and_never_for_a_choice` counts the
+calls to `_keyboard_focus` itself — three deliberate in-window clicks must produce none, and each
+chrome press exactly one. Counting the call is the durable form of the guard, because 8.2.8 settles
+focus a loop turn late (`Widget.focus` defers through `app.call_later`), which makes an identity
+assertion depend on how many pauses the harness happened to take. Together they mean a refactor that
+moves or inverts the condition fails a named test rather than a user's keyboard. The desktop side keeps its two
+witnesses: `tests/test_filemanager.py::ActiveWindowFocusTest` (the control case, plus a chrome press
+on a real app and the window-to-window activation that must still home the keyboard) and
+`tests/test_ai.py::AiPanelDesktopTest.test_the_prompt_regains_focus_when_clicked_back_after_clicking_the_text`
+(the owner's report, typed characters landing in the prompt and none of them in the document).
+`test_session.py::test_clicking_the_border_of_the_active_window_keeps_the_keyboard` was left
+exactly as it is: §4's guard, still green, still the `set_focus(None)` shape it was written against.
+
+**8.2.8 facts this bought, recorded because they are cheap to lose again.** `Widget.focus()` is
+deferred — `app.call_later(set_focus, …)` — so a test that calls `manager.focus()` synchronously must
+pause once before focus is observable; `Screen.get_focusable_widget_at` is the function that decides
+what a click *means* (and is public enough to assert against directly, which is how the chrome case
+got pinned without trusting an assumption); and a click on a `Tree` node row **toggles** that node,
+so a focus test that wants to move the keyboard and nothing else must click a blank row — measured:
+the root row collapsed the tree again and the "key reached the tree" assertion went red for the
+wrong reason until the target was changed to an empty line below the collapsed root.
+
+**Follow-ups from the review, all delivered here.** (1) the Files control-case regression, in the
+file that owns the Files harness and on the live desktop so the click travels through a real
+`Window`, its `ActivateRequested` message and the manager; (2) the negative predicate test, exercising
+the new condition rather than the old `focused is None` simulation; (3) the comment in
+`manager.py`'s already-active branch replaced with the measured invariant; (4) this note plus the
+closure of §0e's open item in `docs/ai-integration.md` (its status header and §0e itself now say the
+finding is fixed, with the correction above); (5) the targeted runs below, with the commit staged by
+filename so the untracked `tools/` pipeline stayed out of it.
+
+**Guards: none weakened.** No existing assertion was edited or removed anywhere in this change — the
+diff is one comment block in `nhsd/wm/manager.py` and eight new tests in three files, plus docs.
+
+**Targeted runs (2026-12-03, `testing`, this tree).** One process over the four files the change can
+reach — `tests.test_ai`, `tests.test_wm`, `tests.test_session`, `tests.test_filemanager`: **Ran 271
+tests in 1637.770s — OK** (48 + 93 + 32 + 98: `test_wm`'s 89 plus the four new cases at that point,
+`test_filemanager`'s 95 plus its three). The WM class was then restructured into this module's own
+`async with` idiom and gained the call-counting case, with no existing assertion changed, and
+`tests.test_wm` was re-run whole: **Ran 94 tests in 257.566s — OK**. Negative control, same day, with
+the pre-`8b43d28` branch restored for the purpose: **`Ran 8 tests in 54.847s — FAILED (failures=7)`**,
+and the single survivor is §4's `set_focus(None)` guard, which is supposed to hold on both sides. No
+full suite: the concurrent docs work in the tree makes a whole-tree number misleading, which is the
+same reason §11 gives for not re-baselining mid-flight.
 

@@ -5,7 +5,9 @@
 > unturnable, the first real human round trip, the model-discovery guard); the model row became a
 > discovered picker 2026-12-01 (§0e: the click-time probe with its visible wait, the reasoned
 > free-text fallback, the LIVE-tag decision — and the resize-focus finding, investigated, named,
-> and reported as the general WM behaviour it is rather than patched here).** hunspell 1.7.2 was installed on the box (with `en_AU`/`en_GB`/`en_US`
+> and reported as the general WM behaviour it is rather than patched here — **now fixed, 2026-12-03:
+> §0e's own prescribed repair shipped in `wm/manager.py`, and the panel is no longer the only witness,
+> because the Files control case is pinned alongside it**).** hunspell 1.7.2 was installed on the box (with `en_AU`/`en_GB`/`en_US`
 > dictionaries in `/usr/share/hunspell`) after the blocked design pass recorded below, the design
 > was approved, and it shipped — with the deviations and measured findings in **§0**. The next day
 > the two settings moved from the AI category to the **Editor** category with a migration path:
@@ -464,7 +466,13 @@ and the click probes the endpoint **again** off the loop — the dropdown shows 
   claim the open window keeps the old name, which is false and would now also contradict the
   panel's own live status line. No editor-panel refresh was needed: it already exists.
 
-**The resize-focus investigation: a general WM behaviour, reported not fixed.** The box report —
+**The resize-focus investigation: a general WM behaviour, reported not fixed.** *(2026-12-03: **this
+item is closed** — the prescribed fix below shipped as `8b43d28` with its hardening follow-ups
+(`ActiveWindowFocusTest` in `tests/test_wm.py` and `tests/test_filemanager.py`, and
+`tests/test_ai.py::test_the_prompt_regains_focus_when_clicked_back_after_clicking_the_text`). The
+record stays as written; the closure and the one correction measurement forced are immediately after
+it, and the architecture note is `architecture/development-notes.md`, "the already-active window
+stopped overruling deliberate clicks".)* The box report —
 f9, the prompt holds focus, *resize the window*, then the prompt can never be clicked back —
 reproduces. The cause is **not** resize and **not** this panel:
 
@@ -491,6 +499,30 @@ reproduces. The cause is **not** resize and **not** this panel:
   `WindowManager.focus`'s already-active branch, re-assert only when focus was actually lost
   (`app.focused is None`, or `focused` not under this window) — which preserves the border-click
   case the §4 fix exists for, and stops overriding deliberate click choices.
+
+**Closed 2026-12-03 — the candidate fix shipped, with one correction from measurement.** The branch
+now computes exactly that predicate (`nhsd/wm/manager.py`, `WindowManager.focus`): re-assert unless
+focus sits on a focusable **descendant** of the already-active window. The correction is about
+*where the keyboard goes* on a chrome press in this harness. §4's original wording says Textual
+"drops focus" on the border, and the follow-up task wrote the branch as "re-assert when the press
+*lost* the keyboard"; measured with `Screen.get_focusable_widget_at` (which walks up from the widget
+under the point to the first focusable ancestor), a press on the border, the title bar or a
+non-focusable body region resolves to the **`Window` frame** — `Window.can_focus` is True — so focus
+is not `None`, it is the frame, and it is only `None` on a classic pty (where 8.2.8 delivers the
+initial `MouseDown` with `widget=None`, the same fact §4's hit-test note records). Both states are on
+the re-asserting side, so §4's promise is intact either way; the comment in the code now states the
+invariant as measured rather than as first described, and
+`tests/test_wm.py::ActiveWindowFocusTest::test_a_press_on_the_frame_re_asserts_the_initial_focus`
+asserts the frame routing itself (`get_focusable_widget_at(...) is window`) instead of trusting a
+`set_focus(None)` stand-in — which is the difference between pinning the predicate and pinning one
+simulation of it. The window-to-window activation path, tab-cycle semantics, `_keyboard_focus` and
+`focus_content` are untouched; the taskbar re-click of the already-active window now changes nothing
+while its keyboard sits inside its own content (which is §4's 2026-10-03 decision that the re-click
+should not reorder or re-home anything), and still re-asserts when the keyboard has no home. The
+whole truth table — descendant, frame, `None`, and another window's child — is pinned by the four
+cases of `tests/test_wm.py::ActiveWindowFocusTest`, with Files' control case and the owner's `f9`
+story in `tests/test_filemanager.py` and `tests/test_ai.py`; the delivery record is
+`architecture/development-notes.md` (2026-12-03).
 
 ---
 

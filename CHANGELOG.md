@@ -7,6 +7,48 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release fix — clicking inside the active window stopped stealing the keyboard (2026-12-03)
+
+* **The report.** The editor's `f9` chat prompt works, until you click away from it — after that it
+  can never be clicked back: the caret appears for a moment and the keyboard is in the document again.
+  §0e (2026-12-01) had investigated the same symptom arriving after a resize and reported it as the
+  general WM behaviour it is, deliberately not patched. `8b43d28` fixed it the next day; the hardening
+  follow-ups (the Files control case, the negative predicate test, the corrected comment, this record)
+  land with it here.
+* **Cause, and the one-line fix.** `Window.on_mouse_down` posts `ActivateRequested` for *every* press
+  inside a window, and `WindowManager.focus`'s already-active branch re-asserted `initial_focus()` on
+  all of them. Textual 8.2.8 has already focused the clicked widget while routing the event
+  (`Screen._forward_event` → `get_focusable_widget_at`), so a deliberate click inside the active window
+  was being overruled by the window manager. The branch now re-asserts only when the press did **not**
+  choose a focusable descendant of that window.
+* **Measured correction.** §0e phrased the condition as "focus was actually lost (`app.focused is
+  None`)"; in this harness a chrome press does not lose focus, it lands on the **`Window` frame**
+  (`Window.can_focus` is True, so the border, the title bar and a non-focusable body region all resolve
+  to it) — `None` is the classic-pty case. Both belong on the re-asserting side, so §4's border-click
+  promise is intact either way; the code comment now states the invariant as measured.
+* **It was never about the AI panel.** `Files` has no panel, no `Input` and no Phase B1 code, and its
+  `initial_focus()` names the `DataTable` — so focusing `#files-tree` and clicking it used to hand the
+  keyboard to the table. That control case is now a test (`tests/test_filemanager.py`), which is what
+  makes the fix a WM fix rather than a panel accommodation.
+* **Tests: 7 new, 0 changed.** `tests/test_wm.py` gains `TwoTargetBody` (the minimum shape that can
+  distinguish the two branches — a body with two focusable children and an `initial_focus()`; the
+  placeholder body cannot) and `ActiveWindowFocusTest`, whose five cases are the predicate's whole
+  truth table: descendant (kept), frame (re-asserted, from three real chrome presses), `None`
+  (re-asserted, §4 P7's measurement) and another window's child (re-asserted).
+  `tests/test_filemanager.py::ActiveWindowFocusTest` pins the control case on the live desktop — click
+  the tree, click a table row, click back, and the tree keeps the keyboard *and* answers `space` while
+  the table's cursor does not move — plus the chrome press and the window-to-window activation.
+  `tests/test_ai.py`'s owner-report case from `8b43d28` is unchanged. No existing assertion was edited
+  or weakened anywhere: the numbers are in the runs bullet below.
+* **Targeted runs.** `test_ai` 48 + `test_wm` 93 + `test_session` 32 + `test_filemanager` 98 in one
+  process: **271 tests OK** (1 637.770 s). `test_wm` re-run whole after its new class was restructured
+  into the module's own `async with` idiom and gained the call-counting case: **94 tests OK**
+  (257.566 s). Negative control with the pre-fix branch restored: **7 of the 8 new cases fail
+  verbatim** (`Ran 8 tests in 54.847s — FAILED (failures=7)`); the one survivor is §4's
+  `set_focus(None)` guard, which must hold on both sides. No full suite — concurrent docs work in the
+  tree makes a whole-tree number misleading.
+
+
 ## Post-release enhancement — the Calculator app and its chord (2026-12-03)
 
 * **What ships.** `apps/calculator` — a four-function calculator (`+ - * /`, equals, clear, decimal
