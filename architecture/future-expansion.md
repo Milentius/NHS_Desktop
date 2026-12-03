@@ -1,7 +1,9 @@
 # Future expansion — deliberately postponed
 
-> Verbatim split of `../architecture.md` — the original document, preserved unchanged and
-> authoritative. This file copies: §13 "Future expansion — deliberately postponed",
+> Verbatim split of `../architecture.md` — the original document, preserved unchanged AS OF THE
+> 2026-10-07 ORIGINAL and authoritative for intent; later rulings and current-state corrections
+> live in the map table in `architecture/README.md`. This file copies: §13 "Future expansion —
+> deliberately postponed",
 > including the anti-goals.
 > "§n" references point to numbered sections of the original; see `README.md` for the map.
 

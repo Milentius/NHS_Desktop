@@ -1,7 +1,9 @@
 # Development notes — roadmap rules, deferred work, document status
 
-> Verbatim split of `../architecture.md` — the original document, preserved unchanged and
-> authoritative. This file copies: the §11 "Development roadmap" introduction, the §11 "P8"
+> Verbatim split of `../architecture.md` — the original document, preserved unchanged AS OF THE
+> 2026-10-07 ORIGINAL and authoritative for intent; later rulings and current-state corrections
+> live in the map table in `architecture/README.md`. This file copies: the §11 "Development
+> roadmap" introduction, the §11 "P8"
 > roadmap entry, the §11 cross-phase rule, and the original document-status trailer.
 > Phase-specific discoveries (the §0 implementation addenda) live inside each phase file;
 > open and confirmed decisions live in `decisions.md`.
@@ -41,7 +43,9 @@ API name cited. Textual claims must still be re-checked against the venv before 
 
 ## Roadmap reorganisation — 2026-10-08 *(new content; not from the original document)*
 
-**What happened.** The original roadmap (now at `~/projects/architecture.md`) put *all* post-P7
+**What happened.** The original roadmap (the frozen master, in-repo at `../architecture.md` since
+`b5781d6` — see the provenance record at the end of this file; the path `~/projects/architecture.md`
+this sentence used to name never existed under that name) put *all* post-P7
 work in a single §11 "P8 — Post-core" bullet plus the §13 "deliberately postponed" list. P7 itself
 was large enough to become the cautionary example, so P8+ has been split into **16 smaller phases
 (P8–P23)**, each with one objective, a bounded acceptance gate, and explicit non-goals. Nothing was
@@ -1229,3 +1233,82 @@ replay never finished", re-measured alone: 5 MB in 8.6 s, p95 22 ms) and `test_w
 baseline on a cool (43 °C) box with other interactive sessions present: load flake, not a code
 regression; neither subsystem is touched by this change. **Re-measure once more on an idle box
 before the tag is cut** (recorded as the remaining gate; nothing committed or pushed yet).
+
+---
+
+## Documentation correction pass — 2026-12-03 *(new content; not from the original document)*
+
+**What this was.** A documentation-only correction pass over the non-frozen files in this directory,
+executed on the owner's rulings after the 2026-12-02 documentation audit (the rulings on its three
+open flags came 2026-12-03, and this record carries the date the work happened — every
+"2026-12-02" below names `b5781d6`'s commit date or the audit itself, never this pass). No code, no
+tests, no `CHANGELOG.md` entry, no commit and no push: the working tree is left whole for review.
+
+**Owner rulings (binding).** (1) The topic mirrors' **headers are reworded; their bodies are not
+touched**. (2) The §2 `taskbar.py` tree comment **keeps** the wording `b5781d6` gave it, and the
+amendment is **recorded** rather than reverted.
+
+**What changed.**
+
+- All seven topic headers (`performance`, `security`, `decisions`, `dependencies`,
+  `future-expansion`, `architecture-and-layout`, `development-notes`) now state that the original is
+  *preserved unchanged AS OF THE 2026-10-07 ORIGINAL and authoritative for intent*, and point at the
+  later-rulings map table in `architecture/README.md`. Each header keeps its own file-specific
+  sentences exactly as they were.
+- `architecture-and-layout.md`'s header carries the single recorded amendment for the §2 taskbar line
+  (2026-12-02, `b5781d6`): the tree comment was updated to the shipped affordance list, and the
+  original wording stands in `../architecture.md` §2.
+- `architecture/README.md`: the master document's location is corrected to `../architecture.md` —
+  in-repo since `b5781d6`, byte-identical to the surviving `~/projects/old_architecture.md` — and
+  stated as **frozen**, a snapshot containing nothing after P7 rather than a living document; the
+  freeze range is unified on **records `00`–`23`** (the append-on-delivery convention sentence is
+  unchanged); the 2026-10-17 paragraph's claim that desktop tiles and the run-style command dialog
+  are unimplemented is corrected (tiles shipped in `1dfb80e`, 2026-11-29; the run dialog has been in
+  the desktop since **P3**), stated plainly with the delivering commits; and a **"Later rulings and
+  current-state corrections"** table now sits under the `§n` reference map — one row per stale mirror
+  claim: the two palette providers (P16), the `/etc` item closed at P22, the `app.py` cap of 190,
+  `StatusDot` never having existed, the git repo existing, Pygments present with no editor
+  highlighting, `platformdirs` present in `.venv` with the import ban still enforced, devtools being
+  a dead end without `textual-dev` (while `TEXTUAL_DEBUG` itself still exists), Textual's `lazy`
+  module existing and going unused, the §13 list of items
+  that have since shipped with their phase files, and `ai.api_key`'s reserved, unread shape under §9.
+- This file: the reorganisation record's "(now at `~/projects/architecture.md`)" anchor is fixed the
+  same way, and this record is appended. These two touches are the only edits this pass makes to any
+  body text anywhere.
+
+**What deliberately did not change.** The numbered records `00`–`23`, including the twelve
+`~/projects/architecture.md` path references in `08`–`12`, `16`–`18` and `20`–`23`, left standing as
+known-stale history; the six verbatim mirrors' bodies, byte-identical to HEAD `d25086f` from their
+first `## ` heading onward (proved by diff, not by eye); `security.md` §9, whose `ai.api_key` note
+went into the map table instead of into the mirror; the root `README.md`, whose prose is deferred to
+the planned rewrite (a fact sheet of verified current-state claims was produced for that rewrite
+instead of editing it here); and every test — none was run, none was weakened.
+
+**Master-document provenance verdict: TRUE ORIGINAL.** Audited read-only at HEAD `d25086f`:
+`architecture.md` (repo root, added by `b5781d6`) and `~/projects/old_architecture.md` share sha256
+`cd9db50098886604c8dd40ad58326e0f351a95e756c4972eabe67e06b40412b7` — 1,927 lines by `wc -l` (1,928
+physical lines; the file ends without a trailing newline), last edited 2026-10-07. Its §11 delivered
+notes stop at P7 and the only post-P7 roadmap text in it is the single unsplit "P8 — Post-core"
+bullet; it contains no mention of P9–P23 at all (grep: zero hits). Every non-blank body line of the
+six verbatim mirrors is present in it byte-for-byte — 37/37, 62/62, 97/97, 59/59, 27/27, and 147/148
+for `architecture-and-layout.md`, the single exception being the §2 taskbar comment `b5781d6`
+amended. `~/projects/architecture.md` does not exist and never did under that name. The in-repo file
+is therefore the original document itself — complete as of 2026-10-07, not a copy of a copy — and it
+is frozen.
+
+**Body-rule interpretation, recorded as precedent.** `development-notes.md`'s body is declared
+append-only new content (its own header says so, and 1,080 of its ~1,106 non-blank body lines exist
+nowhere in the master), so the two touches this pass makes to it — the roadmap-reorganisation anchor
+and this record — are in-class for the rule "mirror bodies stay byte-identical", which binds the six
+verbatim topic mirrors and not this file's appended history.
+
+**One dossier claim was closed as false.** `performance.md` §8's lazy-import advice had been filed
+for correction on the strength of "`lazy.py` is absent from 8.2.8". Fresh verification says the
+opposite: `.venv/lib/python3.13/site-packages/textual/lazy.py` exists in 8.2.8 (141 lines, exporting
+`Lazy` at :10 and `Reveal` at :66), so the mirror's own words — "Textual's `lazy` module exists —
+check its API before adopting" — are accurate. The owner ruled (2026-12-03) that the honest
+current-state row be added instead of the planned correction, and it is in the
+`architecture/README.md` later-rulings table: the module **exists and is unused** — no `nhsd/` module
+imports `textual.lazy` (grep: zero hits); the tree's "lazy" comments all describe plain deferred
+imports inside functions. The recon claim is recorded here as refuted so no later session re-raises
+it.

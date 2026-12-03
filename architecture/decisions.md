@@ -1,7 +1,9 @@
 # Decisions
 
-> Verbatim split of `../architecture.md` — the original document, preserved unchanged and
-> authoritative. This file copies: §14 "Decisions (resolved 2026-10-02)", including the
+> Verbatim split of `../architecture.md` — the original document, preserved unchanged AS OF THE
+> 2026-10-07 ORIGINAL and authoritative for intent; later rulings and current-state corrections
+> live in the map table in `architecture/README.md`. This file copies: §14 "Decisions (resolved
+> 2026-10-02)", including the
 > derived consequences, the confirmed lists of 2026-10-03 and 2026-10-05, and the still-open
 > item. This remains the authority when other sections disagree.
 > "§n" references point to numbered sections of the original; see `README.md` for the map.

@@ -1,7 +1,9 @@
 # Performance
 
-> Verbatim split of `../architecture.md` — the original document, preserved unchanged and
-> authoritative. This file copies: §8 "Performance". Cross-phase authoritative rules —
+> Verbatim split of `../architecture.md` — the original document, preserved unchanged AS OF THE
+> 2026-10-07 ORIGINAL and authoritative for intent; later rulings and current-state corrections
+> live in the map table in `architecture/README.md`. This file copies: §8 "Performance".
+> Cross-phase authoritative rules —
 > do not move or summarize them. Phase-specific performance measurements are recorded in
 > the implementation addenda inside each phase file.
 > "§n" references point to numbered sections of the original; see `README.md` for the map.

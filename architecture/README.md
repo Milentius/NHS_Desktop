@@ -3,29 +3,50 @@
 This directory holds the project's architecture, split by topic and phase so that one coding
 task can read a small, relevant slice instead of the ~1,900-line monolith.
 
-**The original master document lives outside this repo, deliberately, at
-`~/projects/architecture.md`.** It is preserved unchanged and is authoritative for the
-*original project intent and plan*. The files here are authoritative for *what has actually
-been built* (history), *what is planned next* (future phases), and *cross-phase rules*.
+**The original master document lives in this repo, at [`../architecture.md`](../architecture.md).**
+It was committed at `b5781d6` (2026-12-02) and is byte-identical — sha256
+`cd9db50098886604c8dd40ad58326e0f351a95e756c4972eabe67e06b40412b7` — to the one copy that survived
+outside the tree, `~/projects/old_architecture.md`: 1,927 lines (`wc -l`; the file ends without a
+trailing newline), last edited 2026-10-07. It is **FROZEN — a historical snapshot of the plan,
+containing nothing after P7** (its §11 delivered notes stop at P7; the only post-P7 text in it is
+the single unsplit "P8 — Post-core" roadmap bullet and the §13 list that predates the phase split) —
+**not a living document**: nothing is appended to it and no phase record edits it. It is preserved
+unchanged and is authoritative for the *original project intent and plan*; later rulings and
+current-state corrections live in the map table at the end of this file. The files here are
+authoritative for *what has actually been built* (history), *what is planned next* (future phases),
+and *cross-phase rules*.
+
+The path `~/projects/architecture.md` that this file used to name — and that twelve numbered phase
+records (`08`–`12`, `16`–`18`, `20`–`23`) still name in their headers — **never existed under that
+name**; those numbered mentions are frozen history, left exactly as written. The provenance audit is
+recorded in `development-notes.md` (2026-12-03).
 
 ## Three kinds of document
 
-1. **Completed phase records (P0–P8)** — `00`–`08`: historical, immutable. They document what
-   was built, every acceptance gate that was passed, and the implementation discoveries (the
-   §0 "implementation addendum" for each phase lives inside its phase file; `08` joined on
-   delivery, 2026-10-08, by the convention below). **Never modify these files.**
-   Superseded-looking material in them is deliberately preserved development history.
+1. **Completed phase records** — the numbered files `00`–`23`, frozen as one set: historical and
+   immutable. `00`–`08` are the records the original roadmap already had (P0–P8; `08` joined on
+   delivery, 2026-10-08, by the convention below), and `09`–`23` reached the same status as each
+   phase delivered, so the whole numbered range is now a single frozen set of records. They
+   document what was built, every acceptance gate that was passed, and the implementation
+   discoveries (the §0 "implementation addendum" for each phase lives inside its phase file).
+   **Never modify any of `00`–`23`.**
+   Superseded-looking material in them is deliberately preserved development history — including
+   the twelve `~/projects/architecture.md` path references, a location that never existed under
+   that name (see the provenance note above).
 2. **Future phase plans (P9+)** — `09`–`23`: proposals, created 2026-10-08 when the original
    roadmap's single "P8 — Post-core" bullet and the §13 postponed list were reorganised into
    smaller phases, each with one objective and a bounded gate. They are *plans, not records*:
    when a phase ships, its delivered-note and implementation addendum are appended **to that
-   phase's own file** (the §11/§0 convention) — the file then becomes a record like `00`–`07`.
+   phase's own file** (the §11/§0 convention) — the file then becomes one of the frozen records
+   `00`–`23`.
    The full original-item → new-phase mapping (including parked/never items, with reasons) is
    the reorganisation record in `development-notes.md`.
 3. **Cross-phase authoritative topics** — `architecture-and-layout.md`, `performance.md`,
    `security.md`, `dependencies.md`, `future-expansion.md`, `decisions.md`: rules that apply to
-   many phases stay here, verbatim from the original, authoritative in place. Phase files *read*
-   them, never copy them. `decisions.md` (§14) is the stated authority when documents disagree;
+   many phases stay here, verbatim from the original and authoritative *for intent* in place; where
+   shipped reality has moved past a claim, the correction is recorded in the later-rulings table at
+   the end of this file, never by editing the mirror. Phase files *read* them, never copy them.
+   `decisions.md` (§14) is the stated authority when documents disagree;
    do not "resolve" contradictions elsewhere.
 
 ## How to work with this
@@ -33,11 +54,12 @@ been built* (history), *what is planned next* (future phases), and *cross-phase 
 - Implementing or continuing a future phase: read **that phase's file** (it names its own
   prerequisites and reading list), plus `development-notes.md`, plus the topic files it points
   to. Then verify the original text behind its `§` references at
-  `~/projects/architecture.md` if in doubt — the original wins on intent, the completed phase
-  files win on implemented reality.
+  [`../architecture.md`](../architecture.md) — the frozen master, in this repo since `b5781d6` —
+  if in doubt: the original wins on intent, the completed phase files win on implemented reality,
+  and the later-rulings table below wins on what the shipped desktop does today.
 - Do not treat the split/reorganisation as permission to reinterpret architectural decisions.
 - Future work updates the relevant small file; do not rebuild a monolithic document, and do not
-  edit the original or the `00`–`07` records.
+  edit the original or any of the frozen records `00`–`23`.
 
 ## Historical phase records (completed)
 
@@ -55,9 +77,9 @@ been built* (history), *what is planned next* (future phases), and *cross-phase 
 
 ## Future phase plans (P9+)
 
-*(P9–P15 are now **delivered** — each file carries its delivered-note and is a record like `00`–`07`
-below; the **terminal project P10→P11→P12 is complete**, sixel and full-xterm still parked; P13
-closed the notification-tray and audit/capability gaps (DBus/daemon/toasts/tray-icons remain
+*(P9–P15 are now **delivered** — each file carries its delivered-note and is now one of the frozen
+records `00`–`23`; the **terminal project P10→P11→P12 is complete**, sixel and full-xterm still
+parked; P13 closed the notification-tray and audit/capability gaps (DBus/daemon/toasts/tray-icons remain
 parked, recorded in `13-notifications-tray-audit.md`); P14 completed the file manager's mutation
 surface — copy, move with a recorded cross-device refusal, confirmed rename-collision, and
 registry-driven open-with (the paste-into-directory clipboard model stays parked, recorded in
@@ -98,8 +120,23 @@ the categorised start menu and the bottom-right taskbar clock (2026-10-17) — t
 decision §11 P23 item C set as the condition for a Start-style button. It is recorded as a dated
 appendix in `development-notes.md`, and its delivered detail lives in `CHANGELOG.md` /
 `README.md` ("Start menu & taskbar clock (post-P23)"). No numbered phase file was invented for
-it and no record `00`–`23` was rewritten; desktop tiles and the run-style command dialog the
-direction mentions stay **unimplemented and unphased**.
+it and no record `00`–`23` was rewritten.
+
+**Correction (2026-12-03) to the last clause of that paragraph.** The two items it recorded as
+"unimplemented and unphased" have both shipped; the wording above is the 2026-10-17 state, kept as
+written, and this is the record of the change:
+
+- **Desktop tiles — shipped, still unphased.** `widgets/tiles.py` (`Tile`, `DesktopTiles`,
+  `tile_entries`) is mounted as the window layer's first child (`shell/workspace.py:77,359-364`),
+  fed by registry data plus the folder shortcuts in `settings.py:116-148` (`TileShortcut`/
+  `DEFAULT_TILE_SHORTCUTS`: Home, Downloads, Documents), and guarded by
+  `tests/test_tiles.py`. It arrived in commit `1dfb80e` (2026-11-29) with no numbered phase file —
+  a post-P23 enhancement, which is why no record names it.
+- **The run-style command dialog — shipped since P3.** `ctrl+r` →
+  `WorkspaceScreen.action_run_command` (`shell/workspace.py:214,1158-1163`) pushes the
+  `PromptScreen` family (`widgets/dialog.py:30`) and hands the line to `LauncherService` as argv.
+  `03-app-registry-launcher.md` (delivered 2026-10-05) records it, and §9 states the same shape
+  ("P3 delivers this as `ctrl+r` + `PromptScreen` rather than a palette entry", `security.md`).
 
 | # | File | Objective | Prerequisites |
 |---|---|---|---|
@@ -138,7 +175,9 @@ recommended order; phases may be reordered when their prerequisites are met.
 
 ## `§n` reference map
 
-Files cite the *original* section numbers (of `~/projects/architecture.md`); they resolve here:
+Files cite the *original* section numbers (of the frozen master, in-repo at
+[`../architecture.md`](../architecture.md) — see the provenance note at the top of this file); they
+resolve here:
 
 - §0 baseline / `.venv` → `00-foundation.md`. **§0 "implementation addendum" (P0–P8) → the
   corresponding historical phase file** (e.g. "§0 P4 addendum" is in `04-file-manager.md`;
@@ -151,3 +190,25 @@ Files cite the *original* section numbers (of `~/projects/architecture.md`); the
 - §11: intro, old P8, cross-phase → `development-notes.md`; **P0–P7 entries → their historical
   phase files**; *new* P8–P23 entries → the future phase files · §12 → `00-foundation.md`
 - §13 → `future-expansion.md` · §14 → `decisions.md`
+
+### Later rulings and current-state corrections
+
+The topic mirrors' bodies are verbatim from the original and are **not** edited — the split-file
+rule. This table is where a mirror claim that the shipped desktop or a later ruling has moved past
+gets corrected instead. Citations are code at HEAD `d25086f` (v0.1.0) unless a phase file is named;
+the `:nn` references are the mirror lines as they stand in this pass's edited files (each header grew
+by two lines).
+
+| Mirror file + section | The original claim (abridged) | Current reality | Code / record citation |
+|---|---|---|---|
+| `decisions.md` §14, Confirmed 2026-10-05 item 4 (:109) | "The palette has exactly one provider: `AppCommandProvider`" | **Two providers** since P16: `NhsdApp.COMMANDS` still holds exactly the one first-party provider, and `WorkspaceScreen.COMMANDS` adds the discovered `.desktop` entries at *screen* level — the "add the provider there" route §14 itself left open, taken at the screen rather than the app | `nhsd/app.py:31`; `nhsd/shell/workspace.py:164-168`; `nhsd/apps/registry.py:81,186`; `16-desktop-app-discovery.md` (delivered 2026-10-11); `tests/test_applications_palette.py` |
+| `decisions.md` §14, "Still open" (:121-123) | `/etc/xdg/nhsd` vs `/etc/nhsd` — "decide in P8, not now" | **Closed at the XDG-spec path by P22**: the site layer ships as the root-owned dpkg conffile `/etc/xdg/nhsd/config.json`, proven on the installed package | `22-debian-packaging-system-config.md:169` (delivered 2026-10-13); `debian/rules:82` + `debian/config/site-defaults.json`; `development-notes.md:191-192`; `/etc/xdg/nhsd/config.json` on this box |
+| `architecture-and-layout.md` §2 tree, `app.py` line (:74) | "`app.py` … ~150 lines max" | The guard is **≤190 lines**, raised in two documented steps (P8: 150→155, P9: →190); `app.py` is exactly **190** today | `tests/test_architecture.py:1012` (and the comment at :1006-1011); `wc -l nhsd/app.py` = 190 |
+| `architecture-and-layout.md` §1, Subsystems table, Widgets row (:34) | "Reusable presentation pieces: `Window`, `TitleBar`, `Panel`, `StatusDot`, `MetricSparkline`" | `StatusDot` **never existed** — not in any commit of any `.py` file (`git log --all -S StatusDot -- '*.py'` is empty; the name lives only in this document and its master). The real names are `Window`/`TitleBar`/`CloseButton`/`WindowLayer`, `DesktopPanel`/`PanelHints`, `MetricSparkline`/`MetricTile`, `PromptScreen`/`ConfirmScreen`/`ChoiceScreen`, `StartMenuScreen`, `DesktopTiles`/`Tile`, `NotificationHistoryScreen`, `KeyHelpScreen`, `AiChatPanel`, `ProcessOutput` | `nhsd/wm/window.py:40,52,72,114`; `nhsd/shell/panel.py:54,114`; `nhsd/widgets/{metric,dialog,startmenu,tiles,notifications,keyhelp,ai_chat,process}.py` |
+| `architecture-and-layout.md` §2, Version control (:159) | "There is no git repo in this directory yet (verified)" | **The repo exists**: 15 commits (`bb5e75c` 2026-10-08 … `d25086f` 2026-12-02), `main` + `testing`, annotated tag `v0.1.0`, two remotes (`origin` GitHub, `gitea`), `.gitignore` committed and `.venv/` + `__pycache__/` excluded exactly as this section requires | `git log`/`git remote -v`/`git tag` in this checkout; `.gitignore` |
+| `dependencies.md` §10 C, transitive list (:45-46) | "`Pygments` (arrives with Rich, so **editor syntax highlighting works today**)" | Pygments **is** installed (2.21.0, transitive, in `.venv` and in the packaged prefix), but nothing in `nhsd/` imports it and the **Editor has no syntax highlighting** — it is a plain `TextArea` and says so. Highlighting exists only in the **NHS IDE**, and there through **tree-sitter, not Rich/Pygments**, via the *optional* `syntax` extra | `nhsd/apps/editor/view.py:448`; `nhsd/apps/ide/editing.py:8-9`, `nhsd/apps/ide/view.py:15`; `pyproject.toml` `[project.optional-dependencies]` + `make venv-ide`; `debian/vendor-requirements.txt` (no grammar wheels) |
+| `dependencies.md` §10 C, refused table (:52) | "`platformdirs` (currently in `~/.local`, **invisible to the venv**)" | **`platformdirs` is inside `.venv`** (4.12.2) — and inside the packaged `/opt/nhsd` — because Textual requires it. Unchanged, and still the point of the row: it is not a *declared* dependency and nhsd never imports it; the ban is machine-enforced and XDG resolution is still the stdlib resolver | `tests/test_architecture.py:26-39` (`FORBIDDEN_IMPORTS`, includes `platformdirs`); `nhsd/util/paths.py`; `.venv/bin/python -c "import platformdirs"` → 4.12.2 |
+| `performance.md` §8, measurement tools (:54-55) | "…and Textual's devtools (`TEXTUAL_DEBUG`, `127.0.0.1:8081`) for frame time" | **Devtools is a dead end here**: `textual-dev` is not installed and 8.2.8 ships no `textual/devtools` package, so nothing ever listens on 8081 — no port-forward changes that. `TEXTUAL_DEBUG` itself still exists as a constant, with no consumer. `--debug` = verbose file logging + the shell marker, as §14 already ruled | `textual/constants.py:110` (env var); absent `textual/devtools/` and `textual_dev` in `.venv`; `decisions.md` §14 Confirmed 2026-10-03 item 7; README "Known limits" |
+| `performance.md` §8, lazy-import advice (:53) | "keep `sys.path` imports lazy for apps not yet opened (Textual's `lazy` module exists — check its API before adopting)" | **Checked — and the advice is accurate, so nothing here is stale.** `textual/lazy.py` **exists** in 8.2.8 (141 lines, exporting `Lazy` at :10 and `Reveal` at :66) and is **unused by nhsd**: no module imports it; the deferred-loading the desktop does use is ordinary in-function imports. This row also closes the recon claim that `lazy.py` is *absent* from 8.2.8 — that claim is false and must not be re-raised | `.venv/lib/python3.13/site-packages/textual/lazy.py` (141 lines); `grep -rn "textual\.lazy" nhsd/` → zero hits; the pattern actually used: `nhsd/services/theme.py:201`, `nhsd/shell/workspace.py:1209`, `nhsd/__main__.py:116-117` |
+| `future-expansion.md` §13, postponed list (:12-34) | "Hold these until the architecture is stable (post-P7)…" | **Several of these have shipped** — power management **P8**, OSC 52 clipboard **P9**, the terminal's own screen model/widget/conformance **P10→P12** (full xterm + sixel/kitty-image still parked), notification history tray **P13** (DBus/daemon/tray icons parked), global search index **P15** (as a file-*path* index; content FTS parked), `.desktop` discovery **P16**, package management **P17**, widget/dashboard framework **P19**, tiling layout **P20** (uniform grid; splits/ratio-adjust not), i18n extraction plumbing **P21** (no catalogues), Debian packaging **P22**. Still genuinely unimplemented: plugin entry points / third-party apps, multiple monitors, compositor effects, server/client split, clipboard manager, lock screen (out of scope by §14 decision 4, not deferred), async-IO/image/HTTP libraries | The phase files named (`08`–`22`), their delivered notes, and `23-integration-hardening-sweep.md`'s Dispositions; the P9+ table above |
+| `security.md` §9, config rule (:58-59) | "Config must never store secrets; if a feature wants a token, that is the trigger for `keyring` (§10), not a `config.json` key" | `ai.api_key` is a reserved, **UNREAD** schema shape — §9-compliant because no secret is stored or sent: `services/ai.py` never reads it and builds no `Authorization` header, whatever the field holds; §9's keyring trigger arms when a phase first writes a real value | `nhsd/services/ai.py:20,283-284`; `nhsd/settings.py:342-354` (and `:723-748`, whose validator bounds the shape but is not a consumer — "Validation is *not* a consumer — the value is stored and never read in B1"); `docs/ai-integration.md` Phase B1 record |

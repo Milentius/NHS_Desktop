@@ -1,10 +1,13 @@
 # Overall architecture and directory layout
 
-> Verbatim split of `../architecture.md` — the original document, preserved unchanged and
-> authoritative. This file copies: §1 "Overall architecture" and §2 "Directory structure"
+> Verbatim split of `../architecture.md` — the original document, preserved unchanged AS OF THE
+> 2026-10-07 ORIGINAL and authoritative for intent; later rulings and current-state corrections
+> live in the map table in `architecture/README.md`. This file copies: §1 "Overall architecture"
+> and §2 "Directory structure"
 > (including the CLI surface and version-control rules). Cross-phase authoritative rules —
 > do not move or summarize them.
 > "§n" references point to numbered sections of the original; see `README.md` for the map.
+> Single recorded amendment: 2026-12-02 (b5781d6) — the §2 `taskbar.py` tree comment updated to the shipped affordance list; the original wording stands in `../architecture.md` §2.
 
 ## 1. Overall architecture
 
