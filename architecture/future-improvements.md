@@ -169,6 +169,64 @@ hardware, and the hardware arriving is a UV LED strip, preamp boards, relay/MOS 
 fuses pending. Any hardware *actuation* is a new privilege surface and needs its own §9 design
 record long before code; the viewer itself stays read-only.
 
+### 1.11 The installer — a standalone install/uninstall front-end for the packaged desktop — PROPOSED (captured 2026-12-03, design before code)
+**What.** A standalone program that installs the nhsd `.deb`, lets the user pre-choose options
+*before* the install runs, shows the commands and their output as they execute, reports exactly
+what was **installed vs already present**, and can uninstall cleanly afterwards. It is explicitly
+**not part of nhsd**: Textual is what it *installs* — a Textual installer would be the
+chicken-and-egg of "run the desktop to set up the desktop" — and it is not a registry app either
+(§3's registry lists desktop applications; an installer runs before there is a desktop).
+**Why it matters for an SBC desktop.** These boxes arrive bare and are configured over SSH by a
+human who should not have to remember the P22 build recipe (`pip download` closure,
+`dpkg-buildpackage`, the install gate in `architecture/22-debian-packaging-system-config.md`).
+An install front-end turns "deploy a new SBC" into one command with visible, reviewable steps —
+and an uninstall that leaves nothing behind is what makes trying the desktop cheap.
+**UI recommendation (owner-discussed, unapproved).** A **bash script + `whiptail`** when it is
+present (the raspi-config/rsetup idiom these boxes already carry), degrading to plain
+`read`/`printf` prompts when `whiptail` is absent. Zero hard dependencies. Explicitly *not*
+Textual, *not* a compiled TUI, and *not* Python `curses` as the first choice: the installer's
+whole stack must be present on a box that has had nothing installed on it yet — detect the
+nice UI, fall back to the guaranteed one.
+**Foundation — the owner's choice, Option B.** Install **the `.deb` we built**, not a
+source-build script: no parallel copy of the packaging logic to rot, and uninstall is exactly
+`apt remove nhsd` — dpkg-backed, conffile discipline included, provably reversible (P22's
+`-r`/`-P` record). The `.deb` recipe and its vendored nine-wheel closure
+(textual + rich + the seven pure-Python wheels they resolve to) are the *product*; the
+front-end is thin once dpkg does the lifting. **Therefore the hard dependency: debt 2.3 — the
+0.1.0 `.deb` must actually exist first.**
+**The dependency ledger — the key design decision (owner's instinct, corrected).** Do **not**
+hand-roll a 0/1 "was it there / did we add it" file: it goes stale the moment anyone else
+touches apt, and `command -h`-style probes are not presence probes. The shape instead:
+- **Required deps** (textual/rich and the vendored wheel closure) are declared in
+  `debian/control` and owned **entirely by dpkg/apt** — no custom tracking exists for them,
+  because the package manager's own database already is the ledger.
+- **Optional conveniences** (tmux, hunspell, future tools): probe presence with **`command -v`**
+  before offering them, and record what the installer itself added by reading **apt's own
+  transaction log** (`/var/log/apt/history.log`, `apt-mark showmanual`/`showauto`) — not a
+  custom snapshot. On uninstall, **offer, never auto-remove**: remove only the tools this
+  installer added, leave anything pre-existing, and ask §9-style per action.
+- **The "what happened" report** parses the **apt/dpkg transaction output** it ran past the
+  user anyway (`"The following NEW packages will be installed"`, `"… already the newest
+  version"`) — accurate, current, and nothing to keep in sync.
+**Pre-install options (owner-discussed).** **Theme dark/light** — pre-seed `config.json` before
+first launch through the real existing key (`theme.name`, `nhsd-night`/`nhsd-day`, verified in
+`nhsd/settings.py:236`); and install scope **user vs system at most**. **No custom install
+path** is offered: the `.deb` fixes `/opt/nhsd`, and arbitrary paths recreate the `sys.path[0]`
+shadowing bug recorded as debt 2.1. A **launcher shortcut is offered; sourcing anything into
+`.bashrc` is not** — fragile, and the bashrc friction is the thing item 1.4 exists to make
+easier, not something the installer should hand-edit on a stranger's box.
+**Size.** Medium — the front-end is thin; the `.deb` prerequisite is the hard part (see 2.3).
+**Dependencies.** Debt **2.3** (a built 0.1.0 `.deb`) is the blocker; then P22's documented
+install/boot gate as the installer's own success check.
+**Constraints.** §9's never-elevate rule holds *of the installer itself too*: it runs apt/dpkg
+at the user's privilege through the normal `sudo` prompt **the user invokes** — no invented
+elevation, no cached credentials, no unattended `--assume-yes` past what each confirm names.
+Uninstall removes only what dpkg recorded, plus the *offered* installer-added tools. The
+installer is a **separate artifact** (its own file, its own repo concern if it grows) — never an
+nhsd app, never in the registry, never shipped inside the `.deb` whose install it drives. And,
+like item 1.7, this is a **design-before-code** entry: the owner-discussed shape above is the
+capture; no part of it is approved work.
+
 ## 2. Known bugs and debt — PROPOSED fixes, verified against the tree 2026-12-03
 
 ### 2.1 `/usr/bin/nhsd` run from inside the repo silently runs the repo tree — PROPOSED
@@ -215,6 +273,8 @@ one place a reader of *future work* will look.
 **Proposed action (unapproved).** Build from the tagged source with the documented recipe and
 re-run the install/boot gate P22 established (site defaults, conffile `dpkg -V`, pins in the
 packaged runtime) before pointing any real box at it.
+**Cross-reference (2026-12-03).** This build is the hard prerequisite of the installer item
+above (§1.11, Option B): no installer front-end can exist before this debt closes.
 
 ### 2.4 Screenshot pipeline (`tools/`) uncommitted; frames need retakes — PROPOSED, owner review pending
 **The debt.** The README-screenshot pipeline lives in `tools/` and is **untracked** —
