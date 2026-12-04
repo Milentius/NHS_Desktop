@@ -56,9 +56,8 @@ from nhsd.services.system import SystemService
 from nhsd.services.theme import ThemeService
 from nhsd.settings import Config, tile_shortcuts
 from nhsd.shell.context import DesktopContext
-from nhsd.shell.panel import DesktopPanel
+from nhsd.shell.panel import DesktopPanel, SessionButton
 from nhsd.shell.taskbar import (
-    SessionButton,
     StartButton,
     Taskbar,
     TrayButton,
@@ -211,13 +210,28 @@ class WorkspaceScreen(Screen):
         Binding("ctrl+t", "open_app('terminal')", _("Terminal window")),
         Binding("ctrl+l", "open_app('editor')", _("Editor window")),
         Binding("ctrl+g", "open_app('settings')", _("Settings window")),
+        # Post-release enhancement (2026-12-03): the calculator's chord. `ctrl+@` is the
+        # free one, measured the way P15 measured `ctrl+backslash`: Textual 8.2.8's classic
+        # table maps the NUL byte (0x00 — Ctrl+Space on every keyboard, `Keys.ControlAt`
+        # in `_ansi_sequences.py`) and no nhsd module or framework widget binds it — every
+        # other classic-safe ctrl name is claimed (`ctrl+a/b/f/g/l/n/r/s/t/w` by this file,
+        # `ctrl+o/j/_/^/]` by the editor/IDE, `ctrl+c/d/e/k/u/v/x/y/z` by Input/TextArea or
+        # the App itself) or has no distinct byte (`ctrl+h/i/j/m` arrive as
+        # backspace/tab/enter, §0 P6's key-wire lesson). No `priority` is needed and none
+        # is wanted: nothing in 8.2.8's `Input`, `TextArea`, `DataTable`, `Tree`,
+        # `ListView` or `Select` binding tables takes ctrl+@ (measured, the same list P13
+        # and P15 checked), so the screen's binding is reached whatever has focus — the
+        # `ctrl+delete` situation (P8), and the key survives a plain xterm because it is
+        # one classic byte. Derived into the key-help table automatically (2026-12-01).
+        Binding("ctrl+@", "open_app('calculator')", _("Calculator window")),
         Binding("ctrl+r", "run_command", _("Run a command")),
         # §11 P8: the session menu (restart / suspend / reboot / power off). Not `priority`:
         # no focusable widget in 8.2.8 binds ctrl+delete (measured — TextArea has `delete,
         # ctrl+d`, Input has neither), so the screen's own binding is reached whatever has
         # focus, without shadowing a child's future chord. It is deliberately *not* a palette
         # entry either (§14 P3: the palette is the app launcher; a restart is not an app),
-        # and the taskbar's `⏻ session` button is the mouse door to the same action.
+        # and the top panel's `⏻ session` button (moved up from the taskbar on 2026-12-03,
+        # `shell/panel.py:SessionButton`) is the mouse door to the same action.
         Binding("ctrl+delete", "session_menu", _("Session menu")),
         # §11 P13: the notification tray. `ctrl+b` is free (measured against 8.2.8's `Input`,
         # `TextArea` and `ListView` binding tables — none takes it), the palette stays the
@@ -1045,8 +1059,9 @@ class WorkspaceScreen(Screen):
             self.window_manager.focus(record)
 
     def on_session_button_clicked(self, event: SessionButton.Clicked) -> None:
-        # The taskbar's `⏻` is a click on the same door `ctrl+delete` opens (§1: the strip
-        # reports, the screen acts).
+        # The top panel's `⏻` is a click on the same door `ctrl+delete` opens (§1: the strip
+        # reports, the screen acts; the door moved from the taskbar to the panel on
+        # 2026-12-03 — the action and its confirmations did not change).
         self.action_session_menu()
 
     def on_tray_button_clicked(self, event: TrayButton.Clicked) -> None:
@@ -1311,8 +1326,9 @@ class WorkspaceScreen(Screen):
 
         Deliberately reachable two ways and *not* through the palette (§14 P3: the palette
         lists applications, and none of these is one): `ctrl+delete`, bound on this screen,
-        and the taskbar's `⏻ session` button. A dialog already on top owns the keys — the
-        modal screens above this one keep its bindings out of their chains — but the guard
+        and the top panel's `⏻ session` door (relocated there from the taskbar on
+        2026-12-03). A dialog already on top owns the keys — the modal screens above this
+        one keep its bindings out of their chains — but the guard
         says it plain rather than leaving it to the binding chain's structure.
         """
         if isinstance(self.app.screen, (ChoiceScreen, ConfirmScreen, PromptScreen)):

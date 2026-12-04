@@ -75,8 +75,8 @@ nhs_desktop/
     settings.py             # dataclass defaults + schema for config (§6); the single source of default truth
     shell/
       workspace.py          # WorkspaceScreen: window layer, panel, taskbar, focus owner, bindings
-      panel.py              # top status strip (clock, load, hostname)
-      taskbar.py            # bottom strip: start, window list, session, tray, workspace switcher, clock
+      panel.py              # top status strip: identity, hint line, session door (2026-12-03)
+      taskbar.py            # bottom strip: start, window list, tray, workspace switcher, clock
       toosmall.py           # TooSmallScreen: the only permitted UI below 80x24 (§4/§7)
       context.py            # DesktopContext: the single object handed to every app
     wm/

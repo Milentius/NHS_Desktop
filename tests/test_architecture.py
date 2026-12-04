@@ -953,26 +953,30 @@ class ConfirmedDecisionTest(unittest.TestCase):
 
     def test_taskbar_carries_the_documented_affordance_set(self):
         """The taskbar's compose set, pinned — §11 P23 item C, amended by the post-P23
-        enhancement and by the layout refactor (owner, 2026-10-18).
+        enhancement, the layout refactor (owner, 2026-10-18), and the session-door relocation
+        (owner, 2026-12-03).
 
         P23 pinned the *absence* of a launcher chip and named the condition: "a Start-style
         button requires a documented decision, never drift". The enhancement record in
         `architecture/development-notes.md` (2026-10-17) is that decision: `◆ start` leads the
         row at the bottom-left. The refactor then moved the hint line up to the top bar and
-        paired the tray with the clock at the bottom-right: the strip's affordances are exactly
-        `[StartButton, WindowButtons, SessionButton, TrayButton, WorkspaceSwitcher, ClockChip]`
-        (the switcher added by the 2026-12-01 record, inside the measured floor budget), and the
-        panel's are `[info, gap, hints]` — identity left, the hint line flush right. Both pins
-        exist so the next affordance still has to arrive through a record, not drift. `ctrl+p`
-        remains the keyboard's launcher; the menu is the mouse door onto the same registry
-        (README, Start menu & taskbar clock).
+        paired the tray with the clock at the bottom-right; the 2026-12-01 record added the
+        switcher between them. The 2026-12-03 relocation record took `⏻ session` out of the
+        row altogether — a machine-power door no longer sits one stray click from the window
+        buttons — so the strip's affordances are exactly
+        `[StartButton, WindowButtons, TrayButton, WorkspaceSwitcher, ClockChip]`, and the
+        panel's are `[info, hints, session]` — identity left, the hint line stretching and
+        taking the squeeze (`1fr`, tail clipped inside its own box), the session door flush
+        right where the config text used to sit. Both pins exist so the next affordance still
+        has to arrive through a record, not drift. `ctrl+p` remains the keyboard's launcher;
+        the menu is the mouse door onto the same registry (README, Start menu & taskbar clock).
         """
         import asyncio as _asyncio
 
         from nhsd.app import NhsdApp
-        from nhsd.shell.panel import DesktopPanel, PanelHints
+        from nhsd.shell.panel import DesktopPanel, PanelHints, SessionButton
         from nhsd.shell.taskbar import (
-            ClockChip, SessionButton, StartButton, Taskbar, TrayButton, WindowButtons,
+            ClockChip, StartButton, Taskbar, TrayButton, WindowButtons,
             WorkspaceSwitcher,
         )
 
@@ -988,16 +992,22 @@ class ConfirmedDecisionTest(unittest.TestCase):
         children, panel_children = _asyncio.run(compose_sets())
         self.assertEqual(
             children,
-            [StartButton, WindowButtons, SessionButton, TrayButton, WorkspaceSwitcher, ClockChip],
+            [StartButton, WindowButtons, TrayButton, WorkspaceSwitcher, ClockChip],
             "the taskbar's affordances are the documented set (§14; §11 P23 item C as amended "
-            "by the post-P23 enhancement record and the 2026-10-18 layout refactor record in "
-            "architecture/development-notes.md, and by the 2026-12-01 workspace-switcher record: "
-            "the switcher joins the right-end cluster between tray and clock, always composed, "
-            "visibility gated by `workspace.show_switcher` at display level)",
+            "by the post-P23 enhancement record, the 2026-10-18 layout refactor record and the "
+            "2026-12-01 workspace-switcher record in architecture/development-notes.md, and by "
+            "the 2026-12-03 session-door relocation record: `⏻ session` left the row — the set "
+            "changed BY OWNER DECISION, the pin is not weakened; visibility of the switcher is "
+            "gated at display level by `workspace.show_switcher`)",
         )
-        info, gap, hints = panel_children
-        self.assertEqual([info.id, type(hints).__name__], ["panel-info", "PanelHints"],
-                         "the top bar is identity, gap, hints — left to right (§2)")
+        info, hints, session = panel_children
+        self.assertEqual(
+            [info.id, type(hints).__name__, type(session).__name__],
+            ["panel-info", "PanelHints", "SessionButton"],
+            "the top bar is identity, hint line, session door — left to right (§2; the hint "
+            "line is the row's only stretchable child so the door is reachable at the §7 "
+            "floor, and the 2026-12-03 relocation put the door where the ` cfg …` text sat)",
+        )
 
 
 class ShellShapeTest(unittest.TestCase):

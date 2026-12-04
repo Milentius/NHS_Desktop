@@ -649,6 +649,44 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
         await self.pilot.press("f9")
         self.assertTrue(await wait_until(lambda: view._ai_panel is None, self.pilot, timeout=5))
 
+    async def test_the_prompt_regains_focus_when_clicked_back_after_clicking_the_text(self) -> None:
+        """The owner's report, pinned: f9 → click away to the text → click the prompt back → type;
+        the typed characters must land in the prompt, not the document.
+
+        This is the §0e click-away bug. `Window.on_mouse_down` posts `ActivateRequested` for *every*
+        press inside the window, so clicking the prompt of the already-active editor ran
+        `WindowManager.focus`'s already-active branch, which unconditionally re-asserted
+        `initial_focus()` (the `EditorTextArea`) over the `Input` Textual had just focused for the
+        click — the focus "snapped back" and the prompt could never be clicked back. The branch now
+        re-asserts only when the press actually lost the keyboard, so a click that lands on a
+        focusable child of the active window keeps that child's focus (and the §4 border-click fix —
+        a press on non-focusable chrome — still re-asserts; see
+        `test_session.py::test_clicking_the_border_of_the_active_window_keeps_the_keyboard`)."""
+        view = await self._open_editor()
+        await self.pilot.press("f9")
+        panel = await self._panel()
+        prompt = panel.query_one("#ai-prompt", Input)
+        self.assertIs(self.app.focused, prompt, "f9 puts the keyboard in the prompt")
+        # click away into the document: focus legitimately leaves the prompt for the text area.
+        self.assertTrue(await self.pilot.click(view.area, offset=(10, 1)))
+        await self.pilot.pause()
+        self.assertIs(self.app.focused, view.area, "the click-away moved focus to the text")
+        # click back onto the prompt — the reported failure: focus snapped to the text area.
+        self.assertTrue(await self.pilot.click(prompt, offset=(5, 1)))
+        await self.pilot.pause()
+        self.assertIs(
+            self.app.focused,
+            prompt,
+            "clicking the prompt of the already-active window must return the keyboard to it",
+        )
+        # the behaviour the owner actually wants: what he types now goes into the prompt.
+        await self.pilot.press("s", "o", "s")
+        await self.pilot.pause()
+        self.assertEqual(prompt.value, "sos", "the typed characters land in the prompt")
+        self.assertNotIn(
+            "sos", view.area.text, "and none of them leak into the document behind the panel"
+        )
+
     async def test_the_panel_hides_nothing_it_besides_the_text_area(self) -> None:
         view = await self._open_editor()
         await self.pilot.press("f9")

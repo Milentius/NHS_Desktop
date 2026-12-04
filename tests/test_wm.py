@@ -14,13 +14,14 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
+from textual.containers import Vertical
 from textual.geometry import Size
 from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from nhsd.app import NhsdApp
 from nhsd.settings import default_config
-from nhsd.shell.panel import DesktopPanel, PanelHints
+from nhsd.shell.panel import DesktopPanel, PanelHints, SessionButton
 from nhsd.shell.taskbar import Taskbar, WindowButton
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
@@ -740,6 +741,232 @@ class InteractionTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(b.widget.has_class("active"))
 
 
+class TwoTargetBody(Vertical):
+    """A window body with two focusable children and a *named* initial one — the §0e shape.
+
+    `PlaceholderBody` cannot express the bug: when the frame is the only focusable thing in a window,
+    "re-assert the initial focus" and "leave the click alone" paint identically. Two named targets and
+    an `initial_focus()` (the same hook Files uses for its table) make the two branches observable,
+    and they keep this file free of the desktop (§11 P1) — the WM is tested against the WM's own
+    contract, not against an application's widgets.
+    """
+
+    def compose(self):
+        initial = Static("initial", id="wm-initial")
+        other = Static("other", id="wm-other")
+        # 8.2.8: `can_focus` is an attribute, not a constructor argument (as in the calculator's pad).
+        initial.can_focus = True
+        other.can_focus = True
+        yield initial
+        yield other
+
+    def initial_focus(self):
+        """The child the desktop hands the keyboard to when the window is (re)activated."""
+        return self.query_one("#wm-initial")
+
+
+async def open_two(app, pilot, title="two") -> WindowRecord:
+    """`open_window` with a body that has two places the keyboard can live (§0e needs both)."""
+    record = await app.screen.window_manager.open(TwoTargetBody(), title=title, cols=40, rows=10)
+    await pilot.pause()
+    return record
+
+
+class ActiveWindowFocusTest(unittest.IsolatedAsyncioTestCase):
+    """§0e, pinned at the WM: the already-active window re-asserts for chrome, never for a choice.
+
+    `WindowManager.focus`'s early branch runs for *every* press inside the active window, because
+    `Window.on_mouse_down` posts `ActivateRequested` unconditionally. Before 2026-12-03 it re-asserted
+    `initial_focus()` on all of them, which is the "can never be clicked back" report — and it was
+    never about the AI panel: Files hits the same branch (§0e's control case, pinned in
+    `tests/test_filemanager.py::ActiveWindowFocusTest`). The branch now asks one question, and these
+    cases are its whole truth table, so refactoring the predicate breaks a named test rather than a
+    user's keyboard:
+
+    * focus on a focusable **descendant** → the click chose it → untouched;
+    * focus on the **frame** (border, title bar, a non-focusable body region) → chrome → re-assert;
+    * focus at **None** (a classic pty's drop, §4 P7's original measurement) → re-assert;
+    * focus in **another window** → not this window's choice → re-assert.
+    """
+
+    size = (100, 30)
+
+    async def test_a_press_on_a_focusable_child_keeps_the_child_the_user_chose(self):
+        """The reported failure, at its smallest: click away from the initial target, click back."""
+        app = make_app()
+        async with app.run_test(size=self.size) as pilot:
+            await pilot.pause()
+            record = await open_two(app, pilot)
+            body = record.content
+            initial, other = body.query_one("#wm-initial"), body.query_one("#wm-other")
+            self.assertIs(app.focused, initial, "opening hands the keyboard to initial_focus()")
+            # click away: the press focuses `other`, and the WM must let it stay.
+            await pilot.click(other, offset=(1, 0))
+            await pilot.pause()
+            self.assertIs(app.focused, other, "a deliberate in-window click is not overruled")
+            # click back, then away again: the choice moves with the pointer and never snaps home.
+            await pilot.click(initial, offset=(1, 0))
+            await pilot.pause()
+            self.assertIs(app.focused, initial)
+            await pilot.click(other, offset=(1, 0))
+            await pilot.pause()
+            self.assertIs(app.focused, other, "and it survives the second click-back too")
+            self.assertIs(app.screen.window_manager.active, record,
+                          "the window was active throughout: this is the already-active branch")
+
+    async def test_a_press_on_the_frame_re_asserts_the_initial_focus(self):
+        """The negative half: chrome is not a choice, so §4's P7 promise still holds on the frame.
+
+        Deliberately driven by a real press — no `set_focus(None)` stand-in, which is all the older §4
+        test simulated. And the routing that makes it chrome is asserted rather than assumed: Textual's
+        own `get_focusable_widget_at` resolves the border, the title bar and a non-focusable body
+        region to the **`Window`** (`Window.can_focus` is True), which is precisely the state the
+        predicate has to fall through on.
+        """
+        app = make_app()
+        async with app.run_test(size=self.size) as pilot:
+            await pilot.pause()
+            record = await open_two(app, pilot)
+            window, body = record.widget, record.content
+            initial, other = body.query_one("#wm-initial"), body.query_one("#wm-other")
+            screen = app.screen
+            await pilot.click(other, offset=(1, 0))
+            await pilot.pause()
+            self.assertIs(app.focused, other)
+            for label, target, offset in (
+                ("the border", window, (0, 5)),
+                ("the title bar", window.query_one(TitleBar), (3, 0)),
+                ("a non-focusable body region", window.query_one(".window-content"), (2, 5)),
+            ):
+                with self.subTest(chrome=label):
+                    app.set_focus(other)  # start from the deliberate choice every time
+                    await pilot.pause()
+                    point = (target.region.x + offset[0], target.region.y + offset[1])
+                    self.assertIs(
+                        screen.get_focusable_widget_at(*point),
+                        window,
+                        f"{label}: 8.2.8 names the frame, so the branch sees chrome, not a choice",
+                    )
+                    await pilot.mouse_down(target, offset=offset)
+                    await pilot.pause()
+                    self.assertIs(app.focused, initial, f"{label} re-asserts the window's own target")
+                    await pilot.mouse_up(target, offset=offset)
+                    await pilot.pause()
+                    self.assertIs(app.focused, initial, "and the release does not undo it")
+
+    async def test_a_press_that_left_the_keyboard_nowhere_still_homes_it(self):
+        """§4 P7's original measurement, kept at the WM layer too: focus None must not stay None."""
+        app = make_app()
+        async with app.run_test(size=self.size) as pilot:
+            await pilot.pause()
+            record = await open_two(app, pilot)
+            initial = record.content.query_one("#wm-initial")
+            record.content.query_one("#wm-other").focus()
+            await pilot.pause()
+            app.set_focus(None)  # what a border press does on a classic wire
+            await pilot.pause()
+            self.assertIsNone(app.focused)
+            await pilot.mouse_down(record.widget, offset=(0, 5))
+            await pilot.pause()
+            await pilot.mouse_up(record.widget, offset=(0, 5))
+            await pilot.pause()
+            self.assertIs(app.focused, initial, "the active window's body reclaims the keyboard")
+
+    async def test_the_branch_decides_on_the_focus_owner_not_on_the_mouse(self):
+        """The predicate itself, called directly: four focus states, four mandated outcomes.
+
+        Every case above reaches the branch through an event; this one calls `focus()` on the record,
+        so a refactor that moves or inverts the condition fails here even once event routing changes.
+        `Widget.focus()` is deferred by 8.2.8 (`app.call_later`), hence the pause after each call.
+        """
+        app = make_app()
+        async with app.run_test(size=self.size) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_two(app, pilot)
+            body = record.content
+            initial, other = body.query_one("#wm-initial"), body.query_one("#wm-other")
+            # (1) focus on a focusable descendant of the active window → the user's choice stands.
+            other.focus()
+            await pilot.pause()
+            manager.focus(record)
+            await pilot.pause()
+            self.assertIs(app.focused, other, "a descendant of the active window is a deliberate choice")
+            # (2) focus on the frame → chrome → re-assert.
+            app.set_focus(record.widget)
+            await pilot.pause()
+            manager.focus(record)
+            await pilot.pause()
+            self.assertIs(app.focused, initial, "the frame is not a choice: the window's target returns")
+            # (3) focus nowhere at all → re-assert (§4 P7's case).
+            app.set_focus(None)
+            await pilot.pause()
+            manager.focus(record)
+            await pilot.pause()
+            self.assertIs(app.focused, initial)
+            # (4) focus in *another* window while this one is already active → not this window's
+            # choice, so the keyboard comes home. The descendant case (1) must not, which is the
+            # whole difference, and it is the frame/`None` cases (2) and (3) that keep §4 honest.
+            second = await open_two(app, pilot, title="three")
+            manager.focus(record)
+            await pilot.pause()
+            self.assertIs(manager.active, record, "the first window is the active one again")
+            foreign = second.content.query_one("#wm-other")
+            foreign.focus()
+            await pilot.pause()
+            self.assertIs(app.focused, foreign)
+            manager.focus(record)
+            await pilot.pause()
+            self.assertIs(
+                app.focused,
+                initial,
+                "a focus owned by a different window is not a choice this window must respect",
+            )
+
+
+    async def test_the_homing_is_called_for_chrome_and_never_for_a_choice(self):
+        """The predicate's one observable effect, counted rather than inferred from the compositor.
+
+        Focus identity is what the user sees, but 8.2.8 settles it a loop turn late (`Widget.focus`
+        defers through `app.call_later`), so an identity assertion depends on how many pauses the
+        harness happened to take. The call does not: `_keyboard_focus` must run exactly once per
+        chrome press and not once for a press that landed on a focusable child. This is the case a
+        refactor cannot pass by accident — restore the unconditional re-assert and the first
+        assertion fails immediately, whatever the compositor ends up doing afterwards.
+        """
+        app = make_app()
+        async with app.run_test(size=self.size) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            record = await open_two(app, pilot)
+            body = record.content
+            initial, other = body.query_one("#wm-initial"), body.query_one("#wm-other")
+            homed: list[str] = []
+            real = manager._keyboard_focus
+
+            def spy(target):
+                homed.append(target.id)
+                return real(target)
+
+            with mock.patch.object(manager, "_keyboard_focus", spy):
+                for target in (other, initial, other):  # three deliberate choices inside the window
+                    await pilot.click(target, offset=(1, 0))
+                    await pilot.pause()
+                self.assertEqual(homed, [], "clicks on focusable children never homed the window")
+                for label, target, offset in (
+                    ("the border", record.widget, (0, 5)),
+                    ("the title bar", record.widget.query_one(TitleBar), (3, 0)),
+                ):
+                    with self.subTest(chrome=label):
+                        before = len(homed)
+                        await pilot.mouse_down(target, offset=offset)
+                        await pilot.pause()
+                        await pilot.mouse_up(target, offset=offset)
+                        await pilot.pause()
+                        self.assertEqual(len(homed), before + 1, f"{label} re-homed exactly once")
+                self.assertIs(app.focused, initial, "and the homing it did call was the window's own")
+
+
 class BlankModal(ModalScreen):
     """A screen pushed over the desktop: it takes the release of a press the desktop opened."""
 
@@ -1285,8 +1512,8 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
         opening order. Regions are the layout state — this asserts geometry, not pixels.
         """
         from nhsd.shell.taskbar import (
-            BUTTON_WIDTH, ClockChip, SessionButton, StartButton,
-            TrayButton, WindowButtons,
+            BUTTON_WIDTH, ClockChip, StartButton, TrayButton,
+            WindowButtons, WorkspaceSwitcher,
         )
 
         for size in ((80, 24), (100, 30)):
@@ -1315,14 +1542,16 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
                     chips = [
                         taskbar.query_one(StartButton),
                         taskbar.query_one(TrayButton),
-                        taskbar.query_one(SessionButton),
+                        taskbar.query_one(WorkspaceSwitcher),
                     ]
                     clock = taskbar.query_one_optional(ClockChip)  # make_app runs with the clock off
                     if clock is not None:
                         chips.append(clock)
                     for chip in chips:
                         self.assertLessEqual(chip.region.x + chip.region.width, strip_right,
-                                             "the start, tray, session and clock chips keep their reach")
+                                             "the start, tray, switcher and clock chips keep "
+                                             "their reach (the `⏻ session` chip left the row "
+                                             "for the panel on 2026-12-03 — development-notes)")
                     # The hint text itself is unchanged by the layout fix (P20's contract).
                     # It rides the panel's right section since the 2026-10-18 refactor — the
                     # same sentence, one storey up.
@@ -1402,20 +1631,26 @@ class TaskbarSyncTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one(Taskbar).window_count(), 2)
 
     def test_panel_keeps_the_p0_hint_surface(self):
-        """The surface moved storeys, not shape: `set_context` in, `build_text` out.
+        """The surface moved storeys, and the door moved into it — shape otherwise kept.
 
-        P0's contract was that the hint line names the config source and the debug flag —
-        the 2026-10-18 layout refactor moved the line from the taskbar to the panel's right
-        section but kept both methods, so this unmounted check reads the same way it always
-        did, one widget up.
+        P0's contract was that `set_context` feeds the hint line; the 2026-10-18 layout
+        refactor moved the line from the taskbar to the panel keeping both methods. The
+        2026-12-03 relocation (owner decision, recorded in
+        `architecture/development-notes.md`) changed *what the row ends with*: `set_context`
+        still accepts and stores the source (signature unchanged — the workspace still hands
+        it down), the hint line stops painting the ` cfg …` tail, the debug marker still
+        lands, and `SessionButton` — the door whose position the text gave up — is a panel
+        child. The config source itself is shown by About and the Control Panel status line.
         """
         panel = DesktopPanel(show_hostname=True, show_terminal_info=True)
         panel.set_context(source=None, debug=False)
-        self.assertIn("defaults only", panel.hints.build_text())
+        text = panel.hints.build_text()
+        self.assertNotIn("defaults only", text)
         panel.set_context(source="/tmp/x.json", debug=True)
         text = panel.hints.build_text()
-        self.assertIn("/tmp/x.json", text)
+        self.assertNotIn("/tmp/x.json", text, "the cfg text was replaced by the session door")
         self.assertIn("debug", text)
+        self.assertIsInstance(panel.session, SessionButton)
 
 
 if __name__ == "__main__":

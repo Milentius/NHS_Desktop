@@ -7,6 +7,153 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release refinement — the Calculator's layout becomes a grid of keys (2026-12-03)
+
+* **The finding.** Seen side by side with Windows Calculator, the app read as a text list where a
+  calculator has a grid of keys. The cause was two CSS lines (`border: none; height: 1`), not the
+  model: the core — four functions, `Decimal`, the §9 no-eval choke, the key contract — was right.
+  **This is a view-only change**: `CalculatorModel`, `classify`/`press`, the Decimal context, the
+  keybindings and the `SPEC`/registry/binding rows are untouched, and the AST/tokenize security scan
+  passes with no edit to itself.
+* **The grid.** Four columns, five rows, eighteen bordered keys, no empty cell: `C ⌫ ÷` / `7 8 9 ×` /
+  `4 5 6 −` / `1 2 3 +` / `0 . =`, with `C` and `0` spanning two cells each and the operators down the
+  right column in Windows' order (`÷ × − + =`). No memory keys, no ±, no percent, no scientific: the
+  owner's feature set stays closed, so the top and bottom rows are completed by widening the two keys
+  that earn the room rather than by inventing a fifth function. A span is a CSS width on the same
+  button, so the columns line up and a click stays identical to a keystroke.
+* **Keys stay the contract.** Buttons remain `can_focus = False` — a focusable button would steal
+  `enter` from equals, and the view answers `initial_focus()` with itself — so the highlight is hover
+  plus Textual's own pressed state, not a focus ring. Every button is tested against its own key from
+  the same starting state, and the test also asserts the key *moved* something, so an inert button
+  cannot pass by matching an inert key.
+* **The folds.** `GRID_ROWS = 18` (2 display + 5 × 3 + 1 hint) chooses the shape: the grid at or above
+  it, the previous flat text pad between `COMPACT_ROWS` and 17 (compact mode is a future feature, so
+  it keeps working — the hint line returns with it), and display-plus-keyboard below 8, which is the
+  32×8 floor case unchanged. The decision is one function reading the settled height, re-read through
+  `call_after_refresh` — the fix for the mount-time latch this file already records.
+* **Room, via the app's own `SPEC` line.** The grid's 18 content rows (plus the strip's 3) do not fit
+  §14's 48×12, so the app declares `default_size=(48, 24)` and joins `test_registry.py`'s named
+  `audited_overrides` list beside `ide`/`settings`/`terminal`/`editor`, with the measured reason written
+  there and `min_size` left `None` so §14's 32×8 floor stays the WM's. The view negotiates nothing.
+  Measured: 100×30 gives 48×24; the 80×24 floor clamps to 48×21 — 18 rows, exactly the grid — where the
+  history strip is what declines, never the keys or the pad. One existing assertion was retargeted for
+  it (the registry-shape test's `assertIsNone(app_spec.default_size)` → the exact audited number, still
+  alongside `min_size is None` and still refusing a bare restatement of the default): a justified
+  retarget, not a weakened guard.
+* **Scope note, kept because it was a mistake.** This change briefly grew a WM hook (`initial_size()`
+  consulted by `WindowManager.open`, plus tests for it) because the brief froze the `SPEC` line while
+  also demanding a bigger window — two constraints that cannot both hold. The right move was to stop
+  and ask; instead the scope widened, and it was reverted in full before commit (`nhsd/wm/manager.py`
+  and `tests/test_wm.py` are byte-identical to the focus-fix commit). The reason a view-side resize
+  cannot work is recorded in `architecture/development-notes.md` (2026-12-03): `open` applies the
+  window's geometry *after* `mount` returns, so it can silently take the stock size back at a height
+  the view already had — no `Resize`, nothing for the view to observe — which is also why the fix
+  belongs in the registry, where the other four oversized apps already declare it.
+
+* **History, ten lines, memory only.** `h` toggles a three-line strip of the last ten calculations,
+  newest first, showing three and naming the rest. Nothing is written and nothing is restored: no
+  file, no session field, and the app still has no `save_state` door at all (a test pins that). The
+  bound is a trimmed list rather than `collections.deque(maxlen=10)` because `SecurityTest`'s import
+  allow-list is a §9 guard and a layout change does not get to widen it. The trigger is the model's
+  own settled line, so a divide-by-zero records nothing and a repaint is not a second calculation.
+  Clicking a line to re-load a result was deliberately not done: it needs a model door (frozen here)
+  or keystroke simulation, and simulation is wrong on exactly the interesting case — `-2` would type
+  back as `2` with a pending subtraction.
+* **Targeted runs.** <!--B_COUNTS-->
+
+
+## Post-release fix — clicking inside the active window stopped stealing the keyboard (2026-12-03)
+
+* **The report.** The editor's `f9` chat prompt works, until you click away from it — after that it
+  can never be clicked back: the caret appears for a moment and the keyboard is in the document again.
+  §0e (2026-12-01) had investigated the same symptom arriving after a resize and reported it as the
+  general WM behaviour it is, deliberately not patched. `8b43d28` fixed it the next day; the hardening
+  follow-ups (the Files control case, the negative predicate test, the corrected comment, this record)
+  land with it here.
+* **Cause, and the one-line fix.** `Window.on_mouse_down` posts `ActivateRequested` for *every* press
+  inside a window, and `WindowManager.focus`'s already-active branch re-asserted `initial_focus()` on
+  all of them. Textual 8.2.8 has already focused the clicked widget while routing the event
+  (`Screen._forward_event` → `get_focusable_widget_at`), so a deliberate click inside the active window
+  was being overruled by the window manager. The branch now re-asserts only when the press did **not**
+  choose a focusable descendant of that window.
+* **Measured correction.** §0e phrased the condition as "focus was actually lost (`app.focused is
+  None`)"; in this harness a chrome press does not lose focus, it lands on the **`Window` frame**
+  (`Window.can_focus` is True, so the border, the title bar and a non-focusable body region all resolve
+  to it) — `None` is the classic-pty case. Both belong on the re-asserting side, so §4's border-click
+  promise is intact either way; the code comment now states the invariant as measured.
+* **It was never about the AI panel.** `Files` has no panel, no `Input` and no Phase B1 code, and its
+  `initial_focus()` names the `DataTable` — so focusing `#files-tree` and clicking it used to hand the
+  keyboard to the table. That control case is now a test (`tests/test_filemanager.py`), which is what
+  makes the fix a WM fix rather than a panel accommodation.
+* **Tests: 7 new, 0 changed.** `tests/test_wm.py` gains `TwoTargetBody` (the minimum shape that can
+  distinguish the two branches — a body with two focusable children and an `initial_focus()`; the
+  placeholder body cannot) and `ActiveWindowFocusTest`, whose five cases are the predicate's whole
+  truth table: descendant (kept), frame (re-asserted, from three real chrome presses), `None`
+  (re-asserted, §4 P7's measurement) and another window's child (re-asserted).
+  `tests/test_filemanager.py::ActiveWindowFocusTest` pins the control case on the live desktop — click
+  the tree, click a table row, click back, and the tree keeps the keyboard *and* answers `space` while
+  the table's cursor does not move — plus the chrome press and the window-to-window activation.
+  `tests/test_ai.py`'s owner-report case from `8b43d28` is unchanged. No existing assertion was edited
+  or weakened anywhere: the numbers are in the runs bullet below.
+* **Targeted runs.** `test_ai` 48 + `test_wm` 93 + `test_session` 32 + `test_filemanager` 98 in one
+  process: **271 tests OK** (1 637.770 s). `test_wm` re-run whole after its new class was restructured
+  into the module's own `async with` idiom and gained the call-counting case: **94 tests OK**
+  (257.566 s). Negative control with the pre-fix branch restored: **7 of the 8 new cases fail
+  verbatim** (`Ran 8 tests in 54.847s — FAILED (failures=7)`); the one survivor is §4's
+  `set_focus(None)` guard, which must hold on both sides. No full suite — concurrent docs work in the
+  tree makes a whole-tree number misleading.
+
+
+## Post-release enhancement — the Calculator app and its chord (2026-12-03)
+
+* **What ships.** `apps/calculator` — a four-function calculator (`+ - * /`, equals, clear, decimal
+  point, backspace), registered as a proper `AppSpec` (`id` `calculator`, title `Calculator`, category
+  `tools` — the registry key the start menu renders as **Utilities**) and reachable from the palette,
+  the start menu, the desktop tiles and a new desktop chord, `ctrl+@` (Ctrl+Space sends the same key).
+  The whole addition touched **exactly the two places §3 names**: the app's own subpackage (two files,
+  under §2's cap) and one line in `APPS`. Nothing else was edited to make it appear — the menu buckets,
+  the tile rows and the palette commands all read the registry, and the `ctrl+@` key-help row arrived
+  by the 2026-12-01 derivation, unhandwritten. This is the first application added after the 0.1.0
+  release, i.e. the first real exercise of the full app contract.
+* **Keyboard-first, mouse-optional.** With the window focused, digits/operators/`.` type directly,
+  `enter` equals, `c`/`esc` clear, `backspace` deletes the last entry — every action is a key. The
+  button pad clicks route through the *same* state machine as the keys, and folds away below its own
+  height, so the view stays keyboard-usable at the WM's 32×8 window minimum; the default 48×12 shows
+  expression line, display line and full pad. Non-calculator keys (`?`, `tab`, `q`) are deliberately
+  *not* swallowed — the desktop keeps its bindings while the window is open.
+* **§9's hard rule: arithmetic, never Python.** No `eval`, no `exec`, no `compile`, no `ast`, no
+  name-based dispatch (`getattr` included) anywhere in the package: input is a keystroke-keyed
+  immediate-execution state machine whose entire reach is six methods behind two fixed lookup tables,
+  so `__import__('os')` or `1+1; print(2)` can only arrive as *rejected characters* — reported, never
+  executed. Divide by zero is a visible state answered in words (`Error` / `Cannot divide by zero`),
+  exited by clear alone.
+* **Decimal arithmetic.** Entries convert with `Decimal("…")` from digit keys — never `float` — under
+  a fixed 16-significant-digit context, so the owner's named defect is gone: `0.1 + 0.2` shows `0.3`,
+  `1.50 + 0` shows `1.5`, `2 + 3 * 4 =` chains immediately to `20` as on a real four-function
+  calculator.
+* **Key choice, measured not assumed.** `ctrl+@` is the only classic-wire (`0x00`, NUL —
+  `Keys.ControlAt` in 8.2.8's own table) ctrl key bound by nothing: every letter `a–z` is taken by the
+  desktop (`a/b/f/g/l/n/r/s/t/w`), the editor/IDE chords (`o/j/^/]/_`), or the framework (`Input`/
+  `TextArea`: `c/d/e/k/u/v/x/y/z`; App: `q`), or has no distinct byte (`h`/`i`/`j`/`m` arrive as
+  backspace/tab/enter — §0 P6's key-wire lesson again); ctrl+digit and ctrl+shift+letter do not exist
+  as classic keys. `pilot.press("ctrl+@")` fired through the real binding machinery before the choice
+  was made, and the documented-keys guards in `test_wm.py` pass over the new binding unchanged.
+* **Tests.** `tests/test_calculator.py` (39): arithmetic incl. the `0.1+0.2` case, divide-by-zero and
+  its single exit, chaining, clear, backspace, decimal handling, the entry cap; the security property
+  pinned twice (AST scan of the package, and the payloads through the live choke with an exact
+  accepted/rejected partition); the registry contract (spec fields, menu bucket, tile row, the one
+  chord, the derived help row); the desktop harness — launch *through the registry*, type `2+2=`, the
+  display answers `4` — incl. a real click on the pad and the 80×24 floor. Pre-existing guards
+  unmodified and green: `test_registry` + `test_architecture` + `test_settings_app` (**166 tests,
+  OK**), `test_wm` + `test_startmenu` + `test_tiles` (**139 tests, OK** — full outputs in the
+  dated record in `architecture/development-notes.md`). One defect the suite caught and the app
+  fixed: a size-driven
+  `display: none` could latch from a pre-layout mount — the fold now re-reads the settled size via
+  `call_after_refresh` (the same lesson `settings/view.py` records).
+* **Dependencies, CLI, settings: unchanged.** Still textual+rich, still four flags, no new config
+  key, no new service, no new interval (§8: one Decimal operation per keystroke, by construction).
+
+
 ## Release 0.1.0 — first versioned release; main/testing channels (2026-12-02)
 
 * **Version 0.0.0 → 0.1.0.** `nhsd/__init__.py::__version__` is the single hand-edited source for

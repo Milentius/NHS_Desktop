@@ -21,7 +21,7 @@ from textual.widgets import Input, Static
 
 from nhsd.app import NhsdApp
 from nhsd.settings import Config, default_config
-from nhsd.shell.panel import DesktopPanel, PanelHints
+from nhsd.shell.panel import DesktopPanel, PanelHints, SessionButton
 from nhsd.shell.taskbar import ClockChip, Taskbar, WorkspaceSwitcher
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
@@ -305,19 +305,32 @@ class WarningTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             app.notify.assert_not_called()
 
-    async def test_panel_names_the_config_source(self):
-        # Layout refactor: the hint line — and this sentence about it — moved to the panel's
-        # right section (`shell/panel.py:PanelHints`); the strip below now ends in tray and clock.
+    async def test_panel_no_longer_names_the_config_source(self):
+        # 2026-12-03 relocation (owner decision, architecture/development-notes.md): the
+        # ` cfg …` text was replaced at the row's right end by the session door. The fact is
+        # not lost — About's report carries the source (`build_report(config_source=…)`,
+        # pinned by `test_apps.py::test_config_source_replaces_the_default_path`) and the
+        # Control Panel status line prints where settings save
+        # (`apps/settings/view.py:_status_text`). The hint line no longer paints it.
         app = NhsdApp(config_source="/tmp/somewhere/config.json")
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            self.assertIn("/tmp/somewhere/config.json", app.query_one(PanelHints).build_text())
+            text = app.query_one(PanelHints).build_text()
+            self.assertNotIn("/tmp/somewhere/config.json", text)
+            self.assertNotIn("cfg:", text)
 
-    async def test_panel_shows_defaults_when_no_file_was_read(self):
+    async def test_panel_session_door_takes_the_config_texts_position(self):
+        # The relocated door is the panel's far-right child — where `cfg …` used to end the
+        # line — and it opens the same menu (`test_survival.py`'s click pin); the old test's
+        # subject ("defaults only" wording) left the hint line with the cfg text.
         app = NhsdApp()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            self.assertIn("defaults only", app.query_one(PanelHints).build_text())
+            panel = app.query_one(DesktopPanel)
+            children = list(panel.children)
+            self.assertIs(children[-1], panel.query_one(SessionButton),
+                          "the session door is the row's rightmost child")
+            self.assertNotIn("defaults only", app.query_one(PanelHints).build_text())
 
     async def test_debug_flag_is_visible_in_the_shell(self):
         app = NhsdApp(debug=True)
@@ -709,7 +722,8 @@ class WorkspaceSwitcherTest(unittest.IsolatedAsyncioTestCase):
                     switcher = self._switcher(app)
                     self.assertEqual(len(switcher._buttons), count)
                     self.assertEqual(
-                        self._labels(switcher), [f"[{i + 1}]" if i == 0 else str(i + 1) for i in range(count)]
+                        self._labels(switcher),
+                    [f"[{i + 1}]" if i == 0 else f" {i + 1} " for i in range(count)],
                     )
 
     async def test_a_window_opened_on_another_workspace_keeps_the_entry_count(self):
@@ -727,7 +741,7 @@ class WorkspaceSwitcherTest(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             switcher = self._switcher(app)
             self.assertEqual(len(switcher._buttons), 2)
-            self.assertEqual(self._labels(switcher), ["1", "[2]"])
+            self.assertEqual(self._labels(switcher), [" 1 ", "[2]"])
             self.assertEqual(app.query_one(Taskbar).window_count(), 0, "the strip shows the empty workspace")
             await pilot.click(switcher._buttons[0])
             await pilot.pause()
@@ -766,6 +780,45 @@ class WorkspaceSwitcherTest(unittest.IsolatedAsyncioTestCase):
             labels = self._labels(self._switcher(app))
             self.assertTrue(labels[1].startswith("["), "the current entry is bracketed")
             self.assertFalse(labels[0].startswith("["), "and only the current entry is")
+
+    async def test_switching_workspaces_moves_no_chip(self):
+        """Regression (owner report, live on solaris, 2026-12-04): the current chip used to render
+        `[N]` while its siblings rendered bare `N`, so the selected chip measured two columns
+        wider and every chip after it changed place on each switch. Every chip now holds the
+        bracket's width (current `[N]`, others ` N ` padded), so switching paints the marker into
+        a fixed row. `refresh(layout=True)` forces the remeasurement a live terminal performs —
+        pre-fix, the remeasured boxes tracked the selection ([5,3] vs [3,5]) and this test fails;
+        post-fix, label and geometry are stable in both states."""
+        config = default_config()
+        config.shell.workspaces = 2
+        app = NhsdApp(config)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            switcher = self._switcher(app)
+
+            async def settle():
+                for button in switcher._buttons:
+                    button.refresh(layout=True)
+                await pilot.pause(0.1)
+                return [(button.region.x, button.region.width) for button in switcher._buttons]
+
+            at_one = await settle()
+            self.assertEqual(self._labels(switcher), ["[1]", " 2 "])
+            app.screen.action_switch_workspace(1)
+            await pilot.pause()
+            at_two = await settle()
+            self.assertEqual(
+                [width for _, width in at_two], [width for _, width in at_one],
+                "every chip keeps its width when the current workspace changes",
+            )
+            self.assertEqual(
+                at_two, at_one,
+                "no chip moves horizontally: the row must not re-layout on a switch",
+            )
+            self.assertEqual(
+                self._labels(switcher), [" 1 ", "[2]"],
+                "the marker still separates current from other — only the width was pinned",
+            )
 
     async def test_a_click_switches_through_the_keyboard_path(self):
         """One mechanism, not two: the click runs the *same action* the bindings run."""
@@ -852,7 +905,7 @@ class WorkspaceSwitcherTest(unittest.IsolatedAsyncioTestCase):
             config.shell.workspaces = 4
             app.screen._on_config_changed(config)
             await pilot.pause()
-            self.assertEqual(self._labels(self._switcher(app)), ["[1]", "2", "3", "4"])
+            self.assertEqual(self._labels(self._switcher(app)), ["[1]", " 2 ", " 3 ", " 4 "])
 
     async def test_the_switcher_sits_in_the_bottom_right_cluster_at_the_floor(self):
         config = default_config()

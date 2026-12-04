@@ -1312,3 +1312,531 @@ current-state row be added instead of the planned correction, and it is in the
 imports `textual.lazy` (grep: zero hits); the tree's "lazy" comments all describe plain deferred
 imports inside functions. The recon claim is recorded here as refuted so no later session re-raises
 it.
+
+
+---
+
+## Post-release enhancement — the Calculator: the first app through the full contract — 2026-12-03
+
+**What happened.** After the 0.1.0 release, the owner directed the first new application — a
+deliberately boring four-function calculator — added strictly as an app, which makes this the
+first real exercise of the whole §3 contract end to end: an `AppSpec` in the app's own
+subpackage, **one line** in `apps/registry.py::APPS`, and the desktop's own doors doing the
+rest. No numbered phase file was invented: this is an enhancement, and the append convention
+(the `00`–`23` freeze, records-only) is what §0/§11 says applies. The tree rule of the day
+mattered too: concurrent work in `apps/editor`/`widgets/ai_chat`/`wm` was left untouched, the
+`tools/` pipeline stayed untracked and unstaged, and staging named files only.
+
+**What the contract actually cost: nothing beyond the two places.** The palette lists the app
+(the registry is its only provider), the categorised start menu groups it, the desktop tiles
+row appears, `DesktopContext.open_app("calculator")` opens and singleton-refocuses it, and
+`ctrl+p` fuzzy-finds it — all by derivation; each was verified by *reading* the consumer
+(`group_apps`, `tile_entries`, `AppCommandProvider`) before claiming it. Geometry stayed the
+WM's: `test_registry.py`'s audit-pin allows a `default_size`/`min_size` override **only** in
+its hand-audited list, and that guard is not edited for a new app — the calculator keeps both
+`None`, fits the 48×12 default (expression line, display line, full 5-row pad), and its view
+folds the pad below the pad's own height so the keyboard alone carries the app down to the 32×8
+floor. The owner's "~30×12 minimum" suggestion is honoured as the view's own budget (2 display
+rows always visible; 30 content columns at the floor fit every value the 16-digit context can
+display, hence the 15-character entry/result caps).
+
+**The key choice: `ctrl+@`, measured like P15's `ctrl+backslash`.** A desktop chord must be
+one classic-wire byte bound by nothing. Enumerated against `WorkspaceScreen.BINDINGS`, every
+app view's own `BINDINGS`, and 8.2.8's `Input`/`TextArea`/`DataTable`/`Screen`/`App` tables:
+letters `a–z` are each either taken (desktop, editor/IDE, framework, `ctrl+p` instance, `ctrl+q`
+quit) or indistinct on the classic wire (`h`→backspace, `i`→tab, `j`→newline, `m`→CR — Textual's
+own `_ansi_sequences.py` maps those bytes to the other names, §0 P6's lesson); ctrl+digit and
+ctrl+shift+letter have no distinct classic bytes either (the P20 family lives on CSI navigation
+encodings, and all six `Ctrl+Shift`+nav chords are bound). `0x00` — Ctrl+Space, `Keys.ControlAt`
+in Textual's table, already recognised as `ctrl+@` by `apps/terminal/surface.py`'s own encoder
+map — is bound nowhere, was proven live through the binding machinery (`pilot.press("ctrl+@")`)
+before the choice was committed, and lands in the key-help table by the 2026-12-01 derivation
+with no hand-edit — the bound↔`KEY_HELP` guards in `test_wm.py` pass unchanged over it.
+
+**The no-eval decision (§9, recorded as binding on this app forever).** The owner's contract
+sentence — *the calculator evaluates ARITHMETIC, not Python* — was implemented as
+impossibility, not filtering: no `eval`, no `exec`, no `compile`, no `ast`, no `open`, and no
+name-based dispatch (the model's choke is an explicit six-branch table, so even `getattr` is
+absent and a guard can ban it outright). Input arrives one keystroke at a time through
+`classify()` → two fixed lookup tables → `digit/dot/operator/equals/clear/backspace`; anything
+else is **rejected as invalid input**, collected in the `FeedReport` — `__import__('os')` and
+`1+1; print(2)` partition exactly, never raise, and reach no evaluator because no evaluator
+exists. The decision is cited in the module docstring and pinned twice in the tests: an AST/
+tokenise scan of the package (which also proves §8's no-blocking-by-construction: no
+`asyncio`/`subprocess`/`threading`/`time` imports, no timers, no workers), and the payloads
+through the live choke. The float defect the owner named is answered the same absolute way:
+`Decimal` from digit strings under a fixed 16-digit context, never `float` — `0.1 + 0.2`
+displays `0.3`.
+
+**A measured discovery (the app's own bug, caught by its own test).** Hiding the button pad at
+small heights started as an `on_resize`-only rule — and the click test went intermittently red:
+a window whose first laid-out size arrives *before* the compositor settles can deliver the
+mount-time fold on a provisional `0×0`, `display: none` latches, and no further resize event
+ever comes to undo it (the pad stayed hidden at the settled 46×9 — region width 0, clicks dead).
+Fixed by re-reading the settled size through Textual's own `call_after_refresh` at mount (the
+`settings/view.py` lesson — re-plan from the *settled* layout, not the event value), stable
+4/4 after. Recorded because it is the kind of 8.2.8 fact the phase addenda exist for.
+
+**Guards: added rows, edited none.** No existing test or guard was modified anywhere in this
+change; the new app contributes rows to existing derivations (registry tuple, `BINDINGS` →
+derived `KEY_HELP`, menu bucket, tile entries). Targeted verification, all green, full output
+in the delivery report: `tests/test_calculator.py` **39 tests OK**; the brief's named set
+`test_registry` + `test_architecture` + `test_settings_app` **166 tests OK**; the surfaces this
+change actually touches `test_wm` + `test_startmenu` + `test_tiles` **139 tests OK**.
+No full-suite run was taken — concurrent work in the tree (Agent 1's editor/AI focus
+fixes, the untracked `tools/` pipeline) makes a whole-tree number misleading, which §11's
+cross-phase rule notes the same way about baselines.
+
+---
+
+## Post-release relocation — the session door moves from the taskbar to the top panel — 2026-12-03
+*(new content; not from the original document)*
+
+**What happened.** The owner directed that the `⏻ session` affordance leave the bottom row:
+a machine-power door sat there one stray click from the window buttons, in the row's busiest,
+most casually-clicked strip. The top panel's far corner — the position the ` cfg <path>` text
+occupied — is deliberate-access space. The taskbar becomes exactly
+`[ ◆ start · window buttons ⋯ · ▲ n · [ws] · clock ]`; the top bar becomes
+`identity · hint line · ⏻ session`. This is a **relocation, not a redesign**: `SessionButton`
+moved from `shell/taskbar.py` to `shell/panel.py` whole (same label `⏻ session`, same
+`Clicked`-on-press contract, same `on_mouse_down` post-up rule — the message bubbles through
+`DesktopPanel` to the identical `WorkspaceScreen.on_session_button_clicked`), and the session
+menu itself did not move one pixel: same four verbs (`r` restart, `s` suspend, `b` reboot,
+`p` power off), same individual `ConfirmScreen`s naming the machine, same §9 elevation ban and
+print-the-command refusal path, same `ctrl+delete` chord (the binding and its `_("Session
+menu")` description are untouched, so the 2026-12-01 derived key-help table follows with no
+edit — checked), and no new shortcut was added anywhere: the two existing doors are all the
+deliberation the owner asked for.
+
+**The `cfg` text it replaced — where the fact lives now.** `PanelHints.build_text` no longer
+paints ` · cfg:<path>`; `set_context(*, source, debug)` keeps its P0 signature and still stores
+the source (the debug marker still lands), but the config-source *fact* reaches the user where
+it was always authoritative anyway: About's report carries the source line
+(`apps/about`: `build_report(..., config_source=…)`, pinned by
+`test_apps.py::test_config_source_replaces_the_default_path`), and the Control Panel's status
+line prints the write target (`apps/settings/view.py:_status_text`, `saved to {path}`). The
+hint line got shorter, which is what made the door's reachability arithmetic work at the floor.
+
+**The geometry, measured (8.2.8, 2026-12-03).** The naïve append — `[info, gap, hints, session]`
+with the old gap `1fr` / hints `auto` CSS — **cannot host the door**: probed at the 80-column
+floor, the trailing `width: auto` child lands at region width 0–11 past the edge (measured before
+any product change: a tight row clips the last auto child, exactly the squeeze P23 fixed in the
+bottom row). So `#panel-gap` was retired and `PanelHints` became the row's only stretchable
+child — `width: 1fr; overflow-x: hidden`, the bottom strip's `#window-buttons` doctrine one
+storey up, and simultaneously the mechanism the hint line itself used in the strip before the
+2026-10-18 refactor ("its long tail yielded *inside its own box*", README's history bullet):
+head survives (`ws n/m`, `q quit`), tail clips, door always in. Re-measured post-change with
+five windows and the default config (2026-12-01 conditions): the door ends flush inside the
+right padding at **80/100/140/200** (79/99/139/199), the hint box takes what's left
+(32/52/92/152), and `#window-buttons` grows to **46/66/106/166** cells — 11 wider at the floor
+than the 35 the 2026-12-01 record named, the freed chip, the two-button floor holding with more
+slack than ever. The one visible trade: when the row has slack the hint line now sits beside the
+identity instead of flush right (the gap is inside its own box) — accepted, because a
+color-optional, click-optional *door* outranks an alignment habit of *text*.
+
+**Guards rewritten to the new approved sets, not weakened.**
+`tests/test_architecture.py::test_taskbar_carries_the_documented_affordance_set` — old:
+taskbar children `[StartButton, WindowButtons, SessionButton, TrayButton, WorkspaceSwitcher,
+ClockChip]`, panel `info, gap, hints` with `[info.id, type(hints).__name__] == ["panel-info",
+"PanelHints"]`; new: taskbar children `[StartButton, WindowButtons, TrayButton,
+WorkspaceSwitcher, ClockChip]`, panel `info, hints, session` with
+`[info.id, type(hints).__name__, type(session).__name__] == ["panel-info", "PanelHints",
+"SessionButton"]` — exact sets both times, changed by owner decision, which is what §11 P23
+item C's condition ("a documented decision, never drift") means. `test_wm.py`'s two-button-floor
+chip list (`StartButton, TrayButton, SessionButton[, ClockChip]`) retargets to
+(`StartButton, TrayButton, WorkspaceSwitcher[, ClockChip]` — the row's real children);
+`test_wm.py::test_panel_keeps_the_p0_hint_surface` asserts the moved surface (source stored,
+not painted; door a panel child); `test_workspace.py`'s two config-text pins
+(`test_panel_names_the_config_source`, `test_panel_shows_defaults_when_no_file_was_read`)
+became the relocation pins (`…no_longer_names_the_config_source`,
+`test_panel_session_door_takes_the_config_texts_position`); `test_startmenu.py`'s ordering and
+containment lists swapped `SessionButton` for `WorkspaceSwitcher` (same assertions over the
+row's actual chips); `test_survival.py` re-points its import and keeps its real guard — the
+click-the-door-opens-the-menu pin, now performed on the panel chip. No guard was deleted,
+no assertion widened. The frozen records stay untouched: `architecture/08`'s taskbar sentence,
+the 2026-10-18 and 2026-12-01 records' row listings, and the numbered `00`–`23` files all keep
+their dated wording as history; this record supersedes them with a date, the established
+pattern. `architecture/architecture-and-layout.md`'s shell-file tree lines were kept current
+as the 2026-12-01 pass set the precedent for (they name composition, not rules).
+
+**Rules honoured.** No new app, registry line, settings key, interval, signal, session field,
+binding, dependency or privilege surface; no dialog change (the menu, its choices, its
+confirmations and its `POWER_SETTLE_SECONDS` wait are byte-identical); the taskbar's own
+compose-set rule held (five children, constant; the switcher stays display-gated); §4 overlay
+rules untouched.
+
+**Evidence (targeted set, solo run 2026-12-03).** `tests.test_architecture` **66 OK**;
+`tests.test_session` **32 OK** (dialog behaviour proof: nothing in it noticed);
+`tests.test_survival` **37 OK** (incl. the re-pointed door-click pin); `tests.test_workspace`
+**53 OK**; `tests.test_startmenu` **27 OK**; `tests.test_wm.TaskbarSyncTest` **8 OK** (floor +
+surface pins rewritten); plus `tests.test_i18n` **41 OK** (the `cfg:` msgid left, `session`/
+`defaults only` msgids moved with the widget, catalogue surface clean) and
+`tests.test_wm.KeyHelpTest` **4 OK** and `tests.test_tray` **21 OK** as the adjacent-surface
+check. No full-suite run: concurrent work in the tree (Agent 1's calculator grid/history,
+the untracked `tools/` pipeline) makes a whole-tree number misleading, as the Calculator record
+above says the same way.
+
+
+---
+
+## Post-release defect fix — the already-active window stopped overruling deliberate clicks — 2026-12-03
+
+**The report, and why it was already on file.** The owner's sentence: the editor's `f9` chat prompt
+works, until you click away from it — then it can never be clicked back, the caret appears for a
+moment and the keyboard is in the document again. §0e (2026-12-01) had investigated the same symptom
+arriving after a *resize* and closed it as "a general WM behaviour, **reported not fixed**", naming
+the mechanism and the candidate repair, and stopping there because its own brief said to. This
+section records the repair, the correction to §0e's wording that measurement forced, and the tests
+that make the rule WM-wide rather than panel-shaped. `8b43d28` is the branch plus the owner's-case
+test; the hardening follow-ups (this section's second half) came the same day.
+
+**Diagnosis, in the order the event travels.** `Window.on_mouse_down` posts `ActivateRequested` for
+*every* press inside the window — chrome and content alike, because the hit-test cannot know whether
+the window was already active. `WorkspaceScreen` hands that to `WindowManager.focus`, whose
+already-active branch re-asserted `_keyboard_focus(record)` unconditionally. That was §4's P7 fix for
+a real bug (a border press left the keyboard with no home until the next activation), but it assumed
+nothing else had claimed focus. Textual 8.2.8 has already done so: `Screen._forward_event` calls
+`get_focusable_widget_at` and focuses the result **while routing the event**, before any handler of
+ours runs. So in a window with more than one focusable destination, every deliberate click inside it
+was answered by re-homing the keyboard on `initial_focus()` — the chat `Input` back onto the
+`EditorTextArea`, and nothing about that is resize-specific or panel-specific.
+
+**§0e's prescribed fix is what shipped.** Re-assert only when the press did not itself choose a
+target: `focused is not None and focused is not window and window in focused.ancestors` names the
+user's own choice, and that case is left alone; everything else re-asserts exactly as §4 demands.
+Window-to-window activation, tab-cycle semantics, `_keyboard_focus` and `Window.focus_content` are
+untouched — the change is confined to the already-active branch, which is also why the taskbar
+re-click of an active window whose keyboard is already inside it now genuinely does nothing (§4's
+2026-10-03 decision that a re-click must not re-home or reorder).
+
+**One correction, measured.** §0e phrases the condition as "re-assert when focus was actually lost
+(`app.focused is None`, or `focused` not under this window)", and the comment that first landed with
+`8b43d28` said "re-assert only when the press actually *lost* the keyboard". In this harness a chrome
+press does not lose the keyboard. Measured with `Screen.get_focusable_widget_at` on the live desktop
+— border, title bar, and a non-focusable body region (Files' status line) — all three resolve to the
+**`Window` frame**, because `Window.can_focus` is True and the walk up from the widget under the
+point stops at the first focusable ancestor. Focus is the frame, not `None`; `None` is what a classic
+pty produces, where 8.2.8 delivers the initial `MouseDown` with `widget=None` (the same fact §4's
+hit-test note records). Both states belong on the re-asserting side, so §4's promise survives either
+way — but the invariant is *"re-assert unless the click chose a focusable descendant"*, not *"re-assert
+when the keyboard was lost"*. The comment in `wm/manager.py` now says the measured thing (that was
+follow-up item 3), and the WM test asserts the routing itself rather than a stand-in.
+
+**The bug predates the AI panel: the Files control case.** §0e had measured it as a control
+(`tmp_repro/repro_files_control.py`) and said so; the follow-up pins it as a test. `FilesView` has no
+panel, no `Input` and no Phase B1 code in it, and its `initial_focus()` deliberately names the
+`DataTable` — so focusing `#files-tree` and clicking it moved the keyboard to `#files-table` before
+the fix and keeps it on the tree after. With the pre-fix branch restored for the purpose the control
+measures out at **seven of the eight new cases failing verbatim** (`Ran 8 tests in 54.847s —
+FAILED (failures=7)`), which is the point of writing them. The single survivor is
+`test_a_press_that_left_the_keyboard_nowhere_still_homes_it` — §4's `set_focus(None)` case — and that
+one has to hold on both sides of the fix, so its passing is the correct result, not a gap.
+
+**The truth table, and where each row lives.** `PlaceholderBody` cannot express any of this — with
+the frame as the only focusable thing in a window, "re-assert" and "leave it alone" paint identically
+— so `tests/test_wm.py` gains `TwoTargetBody` (two focusable children plus an `initial_focus()`), the
+minimum shape that separates the branches, and `ActiveWindowFocusTest` pins the predicate's states on
+it: focus on a focusable descendant (kept), on the frame (re-asserted, driven by three real chrome
+presses — border, title bar, non-focusable body region), at `None` (re-asserted, §4 P7's own
+measurement, kept at the WM layer as well as in `test_session.py`), and in *another* window
+(re-asserted). Two of the five cases do not go through the compositor at all:
+`test_the_branch_decides_on_the_focus_owner_not_on_the_mouse` calls `WindowManager.focus` directly
+with each focus state, and `test_the_homing_is_called_for_chrome_and_never_for_a_choice` counts the
+calls to `_keyboard_focus` itself — three deliberate in-window clicks must produce none, and each
+chrome press exactly one. Counting the call is the durable form of the guard, because 8.2.8 settles
+focus a loop turn late (`Widget.focus` defers through `app.call_later`), which makes an identity
+assertion depend on how many pauses the harness happened to take. Together they mean a refactor that
+moves or inverts the condition fails a named test rather than a user's keyboard. The desktop side keeps its two
+witnesses: `tests/test_filemanager.py::ActiveWindowFocusTest` (the control case, plus a chrome press
+on a real app and the window-to-window activation that must still home the keyboard) and
+`tests/test_ai.py::AiPanelDesktopTest.test_the_prompt_regains_focus_when_clicked_back_after_clicking_the_text`
+(the owner's report, typed characters landing in the prompt and none of them in the document).
+`test_session.py::test_clicking_the_border_of_the_active_window_keeps_the_keyboard` was left
+exactly as it is: §4's guard, still green, still the `set_focus(None)` shape it was written against.
+
+**8.2.8 facts this bought, recorded because they are cheap to lose again.** `Widget.focus()` is
+deferred — `app.call_later(set_focus, …)` — so a test that calls `manager.focus()` synchronously must
+pause once before focus is observable; `Screen.get_focusable_widget_at` is the function that decides
+what a click *means* (and is public enough to assert against directly, which is how the chrome case
+got pinned without trusting an assumption); and a click on a `Tree` node row **toggles** that node,
+so a focus test that wants to move the keyboard and nothing else must click a blank row — measured:
+the root row collapsed the tree again and the "key reached the tree" assertion went red for the
+wrong reason until the target was changed to an empty line below the collapsed root.
+
+**Follow-ups from the review, all delivered here.** (1) the Files control-case regression, in the
+file that owns the Files harness and on the live desktop so the click travels through a real
+`Window`, its `ActivateRequested` message and the manager; (2) the negative predicate test, exercising
+the new condition rather than the old `focused is None` simulation; (3) the comment in
+`manager.py`'s already-active branch replaced with the measured invariant; (4) this note plus the
+closure of §0e's open item in `docs/ai-integration.md` (its status header and §0e itself now say the
+finding is fixed, with the correction above); (5) the targeted runs below, with the commit staged by
+filename so the untracked `tools/` pipeline stayed out of it.
+
+**Guards: none weakened.** No existing assertion was edited or removed anywhere in this change — the
+diff is one comment block in `nhsd/wm/manager.py` and eight new tests in three files, plus docs.
+
+**Targeted runs (2026-12-03, `testing`, this tree).** One process over the four files the change can
+reach — `tests.test_ai`, `tests.test_wm`, `tests.test_session`, `tests.test_filemanager`: **Ran 271
+tests in 1637.770s — OK** (48 + 93 + 32 + 98: `test_wm`'s 89 plus the four new cases at that point,
+`test_filemanager`'s 95 plus its three). The WM class was then restructured into this module's own
+`async with` idiom and gained the call-counting case, with no existing assertion changed, and
+`tests.test_wm` was re-run whole: **Ran 94 tests in 257.566s — OK**. Negative control, same day, with
+the pre-`8b43d28` branch restored for the purpose: **`Ran 8 tests in 54.847s — FAILED (failures=7)`**,
+and the single survivor is §4's `set_focus(None)` guard, which is supposed to hold on both sides. No
+full suite: the concurrent docs work in the tree makes a whole-tree number misleading, which is the
+same reason §11 gives for not re-baselining mid-flight.
+
+---
+
+## Post-release refinement — the Calculator's layout becomes a grid of keys — 2026-12-03
+
+**What the owner saw.** Windows Calculator next to this app, and the verdict was a *layout* verdict:
+"the core is right, the layout is a text list instead of a button grid." The cause was in two CSS
+declarations, not in the state machine — the pad's buttons had `border: none; height: 1`, so eighteen
+keys drew as five flat lines of text. Everything below is therefore confined to
+`nhsd/apps/calculator/view.py` (plus this record and the README): `CalculatorModel`, the `classify` →
+`press` choke, the §9 no-eval property, the `Decimal` context, the key contract and the
+`SPEC`/registry/`BINDINGS` rows are untouched, and the AST/tokenize security scan passes **without
+editing itself**.
+
+**The grid.** Four columns, five rows, eighteen keys, no empty cell: `C ⌫ ÷` over `7 8 9 ×` over
+`4 5 6 −` over `1 2 3 +` over `0 . =`. `PAD_ROWS` became `(label, cells)` pairs so a span is declared
+data rather than a hole in a table, and the two doubles — `C` and `0` — are what lets the grid close:
+the owner's feature set is closed (no memory keys, no ±, no percent, no scientific), so the top and
+bottom rows are completed by widening the two keys that earn the room instead of inventing a fourth
+function to fill a square. Operators run down the right column in Windows' own order (`÷ × − + =`) and
+`.` stays beside `0`, because a hand arriving from another calculator reaches for those places. A span
+is a CSS width (`.span { width: 2fr }`) on the same button, never a second widget, so the columns
+still line up row to row. Measured in the 44-column content area: 11 columns per cell, 22 for a
+double, each key three rows tall with one content row between the rules.
+
+**Buttons stay unfocusable, and that buys the keyboard.** The view has always answered
+`initial_focus()` with itself and set `can_focus = False` on every button, because a focusable button
+swallows `enter` from equals. So the highlight the owner asked for is *hover* plus Textual's own
+`-active` (pressed) state rather than a focus ring — recorded as a deliberate trade, not an omission:
+the keys are the contract, the mouse is the convenience. `test_every_button_does_exactly_what_its_key_does`
+drives all eighteen through both doors from the same `12` state and also asserts the state *moved*, so
+an inert button cannot pass by matching an inert key.
+
+**The folds.** `GRID_ROWS = 18` (2 display + 5 × 3 grid + 1 hint) is the new door: at or above it the
+bordered grid; between `COMPACT_ROWS` (8) and 17 **the previous flat text pad — the old layout, kept
+as the small-size fold**, hint line and all (compact mode is a future feature, so it has to keep
+working, and a test now says so rather than leaving it to the CSS to remember); below 8 pad and hint
+fold away with the keyboard alone, which is the 32×8 floor case unchanged since the app shipped. One
+function reads the settled height, and it is still re-read through `call_after_refresh` — the
+mechanism that fixed the mount-time `display: none` latch, and the reason the fold survives a window
+whose first size is provisional.
+
+**The room, and a scope violation that was corrected mid-task.** Recorded in full because both halves
+are the lesson.
+
+*What happened.* This change was briefed as **view-only**, with the SPEC/registry/binding rows frozen,
+and at the same time as needing a bigger default window. Those two constraints cannot both hold: the
+only sanctioned inputs to a window's initial size are the app's `AppSpec.default_size`, the caller's
+`cols=`/`rows=`, and the WM's §14 default. Rather than stop and report the contradiction, this work
+widened its own scope: it added an `initial_size()` consultation to `WindowManager.open` (plus a
+shape-checking helper and a change to what `open_spec` passes down) and six tests for that hook in
+`tests/test_wm.py`. That was the wrong call — a brief's constraint that looks unsatisfiable is a
+question to bring back, not a licence to move the boundary — and the WM changes were **reverted in
+full** before the commit: `nhsd/wm/manager.py` and `tests/test_wm.py` are byte-identical to their
+state at commit `71e5bd8`, and the calculator's geometry is now declared where the architecture says
+it is declared, in the app's own `SPEC` line.
+
+*What shipped instead (V1).* `default_size=GRID_WINDOW` — `(48, 24)` — with the app joining
+`test_registry.py`'s named `audited_overrides` list beside `ide`/`settings`/`terminal`/`editor`, the
+measured reason written next to the entry there, and `min_size` left `None` so §14's 32×8 floor stays
+the WM's. One existing assertion was retargeted for it (`RegistryContractTest`
+`test_the_geometry_stays_the_wms_like_every_unaudited_spec` →
+`test_the_geometry_is_the_audited_override_and_nothing_more`); it now pins the exact audited number,
+still refuses a restatement of the default, and still pins `min_size is None` — retargeted, not
+weakened. The view negotiates nothing: it contains no `apply_desired`, no window-record reach, no
+resize-asking state.
+
+*The evidence that the view-side route was unsound, kept so nobody retries it.* Five reactive variants
+were tried before the scope went wrong — ask from `on_mount`; from `call_after_refresh`; on each
+resize while the record still looked like the stock default; settle on first sighting of the room;
+confirm twice with a retry cap. Every one passed in isolation and failed **intermittently in the full
+suite** (different tests each run: 2 failures, then 1, then 10, then 0). The cause is structural, not
+a matter of tuning: `WindowManager.open` awaits `self._layer.mount(window)` and applies the record's
+geometry *afterwards*, so the WM can put the stock size back at a height the view already had — which
+emits no `Resize` at all. A widget cannot observe a silent overrule, and an instrumented trace showed
+exactly that, ending with the pad folded permanently:
+
+```
+apply_size h=0 → apply_size h=0 → claim(h=0) record=(48,12) → applied → (48,24)
+→ apply_size h=21 → claim(h=21) → apply_size h=21 → claim settled=True
+→ apply_size h=9 → claim(h=9) settled=True record=(48,12)      ← overruled, silently, forever
+```
+
+One variant also managed to settle on the *ask's own success*: after `apply_desired` the record is
+deliberately no longer `DEFAULT_SIZE`, so re-testing that condition closed the question as "somebody
+else chose this size" and abandoned the window folded. Two conclusions for the roadmap, not just this
+app: a view is not allowed to own its initial geometry, and an app whose parts need a bigger frame
+declares it in its `SPEC` line and joins the registry audit — which is the mechanism the four
+older apps already use.
+
+**History: ten lines in memory, and the guard that decided the data structure.** The owner added the
+feature to his own spec, with an explicit constraint: in-memory only, no file I/O, no persistence. It
+lives on the **view** (the model is the frozen arithmetic machine), and its trigger is the model's own
+settled line — which ends with `=` only after `equals` — so a refused divide records nothing, and a
+repaint of the same settled line is not a second calculation. Three lines show, newest first, and the
+remainder is named (`+8 earlier`) rather than silently dropped. The bound is a trimmed `list`, **not
+`collections.deque(maxlen=10)`**: `SecurityTest.ALLOWED_IMPORT_ROOTS` is §9's pin over the whole
+package, and adding `collections` would have meant editing the very scan the brief required to pass
+unchanged — so the guarantee is spelled out in three lines instead of widening a security guard for
+a one-line convenience. Two tests hold the edges: the cap survives thirty more calculations driven
+straight through `press`/`_sync`, and `save_state` must **not** exist on this view — the session door
+is how a window would learn to persist, and the calculator has never had one.
+
+**Clicking a history line: declined.** Offered as optional, and it is the one part of the brief not
+implemented, because doing it honestly needs a load door on `CalculatorModel` (frozen here) and the
+cheap version — typing the value back through the choke — is wrong on exactly the interesting case:
+`-2` fed back as characters is `2` with a pending subtraction, not a reloaded negative. A read-only
+ledger was preferred to a click that sometimes lies.
+
+**Tests: 39 → 51, the 39 unchanged.** No existing assertion was edited, retargeted or removed —
+including the layout-shaped ones, which is worth naming: `test_buttons_are_the_same_door_as_keys`,
+`test_the_window_at_the_minimum_still_computes_by_keyboard` and `test_the_floor_desktop_fits_the_default_window`
+all still assert what they asserted, and pass over the new grid. `GridLayoutTest` adds the twelve
+cases described above (grid shape, button↔key for all eighteen, ten-cap and order, error/repaint not
+recorded, the `h` toggle, the three-line budget, no persistence, both folds, the two display lines,
+the 80×24 clamp and the tiled cell). **Targeted runs.** <!--B_COUNTS-->
+
+---
+
+## Post-release defect fix — the workspace switcher stopped moving its chips — 2026-12-04
+
+**The report.** Owner, live on solaris: switching workspaces shifts the taskbar row horizontally —
+the current workspace renders `[2]` while the others render bare `1`, so the selected chip is two
+columns wider and the row re-layouts on every switch. §1.9 of `future-improvements.md` had captured
+the same mechanism on 2026-12-03 (the bracketed label "renders shifted", the width arithmetic "does
+not compensate") and HELD the fix; this record is the fix, and §1.9 is marked delivered.
+
+**Phase 0: confirmed, with one 8.2.8 wrinkle worth recording.** The bracket is added only to the
+current chip (`sync`: `f"[{index + 1}]" if index == current else str(index + 1)`), and each entry
+is a framework `Button` measured by `Button.get_content_width` — the max label cell length **plus
+a baked-in two** (padding: 0 does not remove it), so the bracketed chip's box is exactly two cells
+wider than a bare sibling's. Measured on the live desktop at 100×30 with four workspaces and
+workspace 1 current: chip boxes `[5, 3, 3, 3]`; after forcing the remeasurement the live terminal
+performs (each switch remounts window buttons, and any `layout=True` refresh): `[3, 5, 3, 3]` —
+the selected chip inflates and every chip behind it steps two columns. The wrinkle: `Button.label`
+is a reactive declared without `layout=True`, so a label-only change repaints **over stale boxes**
+until something else re-measures them (in the harness: no switch-triggered relayout at all — the
+boxes stayed `[5, 3, 3, 3]` with swapped labels, bracket painted into a bare chip's box). Both
+faces of the same cause; constant-width labels make measurement idempotent, so the widget is now
+correct whether or not anything re-measures.
+
+**The fix (one line of behaviour, `sync`).** Every chip renders at the bracket's width: the current
+workspace `[N]`, the others `N` padded with a space each side — three cells either way, five-cell
+boxes either way. The bracket stays the structural, colour-independent marker of the current
+workspace (the 2026-12-01 rule is untouched: state never reads colour-only); the palette, the
+colour settings, the click routing and the keyboard bindings are untouched; no timer, no new child,
+no new key. Post-fix measured: `[5, 5]` at two workspaces and `[5, 5, 5, 5]` at four, chip x's
+identical whichever workspace is current, the clock still flush at the strip's right.
+
+**Width arithmetic, re-measured.** The switcher's cluster claim grows from 4 to 10 cells at the
+default two workspaces (8 was `[5,3]`, now `[5,5]`) and from 14 to 20 at four; the right-hand chips
+together claim 25–35 cells (was 23–29); the buttons area at the §7 floor with five windows and
+default config is 44 cells at 80 columns, 64 at 100, 104 at 140, 164 at 200 (was 46/66/106/166) —
+the two-button floor (28) holds everywhere, and the 2026-12-03 record's numbers stand as the
+history of their own day. `shell/taskbar.py`'s module docstring and the `WindowButtons` CSS note
+carry the new figures.
+
+**Guards: none weakened; three named pins retargeted, not deleted.** The affordance-set pin
+(`test_architecture.test_taskbar_carries_the_documented_affordance_set`) and the `TRAY_SURFACES`
+zero-timer guard (`test_the_tray_surfaces_add_no_poll_loops`, of which `taskbar.py` is a member)
+pass UNCHANGED. Existing exact-label assertions legitimately move to the padded rendering, each
+still an equality pin as strict as the old one: `test_one_entry_per_workspace_at_every_supported_count`
+(`[i==0 ? "[N]" : " N "]`), `test_a_window_opened_on_another_workspace_keeps_the_entry_count`
+(`["1", "[2]"]` → `[" 1 ", "[2]"]`), `test_the_grown_count_reaches_the_switcher_live` (`["[1]",
+"2", "3", "4"]` → `["[1]", " 2 ", " 3 ", " 4 "]`). `test_a_single_workspace_desktop_offers_no_choice`
+(`["[1]"]`) and the bracket-visibility assertions of
+`test_the_current_workspace_is_marked_without_colour` hold verbatim on both sides.
+
+**The regression test.** `WorkspaceSwitcherTest.test_switching_workspaces_moves_no_chip` (new,
+2026-12-04): at two workspaces it captures every chip's `(x, width)` with workspace 1 current,
+switches to 2 — running the same `action_switch_workspace` the bindings and the click share —
+re-captures after forcing the remeasurement, and asserts the geometry lists are **identical**
+(widths equal, positions unmoved) while the labels stay `[1]  2 ` → ` 1 [2]`. Verified against the
+pre-fix code by restoring the old line for the purpose: the label pin fails first
+(`['[1]', '2'] != ['[1]', ' 2 ']`) and with the label pins stripped the width assertion itself
+fails `[3, 5] != [5, 3]` — the bug, caught by name. In-tree: 53 → 54 tests in `test_workspace`.
+
+**Targeted runs (2026-12-04, `testing`, this tree, post-fix).** `tests.test_workspace`: **Ran 54
+tests in 149.578s — OK**. One process over `tests.test_architecture`, `tests.test_startmenu`,
+`tests.test_settings`: **Ran 143 tests in 84.680s — OK**. One process over the two big shell-side
+files the geometry could reach, `tests.test_wm`, `tests.test_settings_app`: **Ran 163 tests in
+658.406s — OK**. Whole tree, same day, same tree state: `unittest discover` — **Ran 2088 tests in
+3778.372s — OK (skipped=1)**, zero failures or errors; the one skip is unrelated to this strip.
+
+---
+
+## Post-release tooling — the offline installer: plan approved, `install.sh` C1–C4 delivered — 2026-12-04
+
+**What.** The owner approved the installer plan (produced 2026-12-03/04, amendments binding) and
+authorised chunks **C1–C4 only**: `install.sh` at the repo root — bash + system-`python3` stdlib
+(+ coreutils/tar), fully offline, per-user, PEP-668-clean — plus its plan of record
+(`architecture/installer-plan.md`), the gate test file (`tests/test_installer.py`), and the index
+line. Nothing under `nhsd/`, `debian/`, `Makefile`, `pyproject.toml`, `start_nhsd.sh` changed: the
+installer is pure addition beside the .deb route, and §1.11's *deb-front-end* proposal (Option B)
+stays unphased and unbuilt — debt 2.3 still gates it.
+
+**Why it exists.** Three copies of nhsd already coexist on this box (dpkg 0.0.0 at `/opt/nhsd`,
+the dev checkout at 0.1.0, now a user prefix), and debt 2.1 means the packaged launcher silently
+runs the *repo tree* when invoked inside the repo — re-measured 2026-12-04 before any design work
+(`/usr/bin/nhsd --version`: `0.1.0` from the repo root, `0.0.0` from `/tmp`). This installer closes
+that class of confusion on its own door: the launcher it installs runs
+`python3 -P -E -m nhsd` — `-P` drops the cwd from `sys.path`, `-E` drops `PYTHONPATH`/`PYTHONHOME`
+too (decision recorded in installer-plan.md D4: nhsd reads none of the `PYTHON*` variables —
+measured — determinism wins on deploy boxes, the dev route stays the escape hatch) — and every
+install ends by printing the one canonical answer: version, prefix, measured `nhsd.__file__`
+(from inside the source tree, no less), every *other* copy detected with each measured from a
+neutral directory so the report cannot lie, PATH resolution from a real login shell, the
+tmux/hunspell/syntax probe lines, rollback and verify commands.
+
+**The mechanism, reused not reinvented.** The staging recipe is `debian/rules`
+`override_dh_auto_install` ported to bash: `python3 -m venv --without-pip`, strip `activate*`/
+`include`, unpack the same nine `debian/vendor` wheels with `python3 -m zipfile -e`, tar-copy
+`nhsd/` excluding `__pycache__`, byte-compile with the staging path rewritten to the final one,
+install the two launchers — no pip, no network, no interpreter-env luck. The 9-wheel MANIFEST in
+`install.sh` is drift-pinned against `debian/rules` and `debian/vendor-requirements.txt`
+(`tests/test_installer.py`), the same documentary discipline §10 applied to the control file:
+if §14's pins move, all three move in the same commit. Coexistence rules are refusals, not
+prompts: a dpkg-owned target, a target inside the source tree, an existing target without this
+installer's `INSTALL-INFO` marker, a stale `.build`, a system-tree path, a wrong-band interpreter
+(3.13 only, per pyproject + control), a missing/foreign wheel, an unusable `venv` (live probe, so
+the bare-board unknown needs no package assumptions) and a short filesystem each print an exact
+message ending "Nothing was changed." — every gate runs before the first write outside a
+self-cleaned mktemp probe. Upgrades build `$PREFIX.build`, verify it, then `mv`-swap keeping
+`$PREFIX.old` with a printed rollback line; `--with-syntax` and `--uninstall` (C5/C6) are
+recognised and refused, never parsed-and-ignored.
+
+**Gates, as demonstrated.** G1: the refusal matrix runs all ten trips as tests (stub `python3`s
+for missing/out-of-band/broken-venv, wheel removed/added via a copied source, non-source dir,
+dpkg-owned `/opt/nhsd`, unmarked target, nested prefix, `NHSD_INSTALLER_MIN_FREE_KB`). G2: the
+only `pip`/`apt`/`sudo` bytes in the script live in comments and refusal texts — asserted by a
+parser that strips them (a `--without-pip` *flag name* is not an invocation). G3: the staged
+`-P -E -m nhsd --version` must report `nhsd 0.1.0` / `textual 8.2.8` / `rich 15.0.0` before the
+swap runs. G4 (the anti-shadowing regression, with its paired control): installed launcher from
+the repo root → prefix code; the same interpreter *without* the flags → repo tree (the guard can
+fail, so it means something); `PYTHONPATH=<repo>` cannot inject over `-E`. G5: upgrade rotation
+keeps a marker-bearing `.old` and prints the rollback; the `NHSD_INSTALLER_SIMULATE_FAILURE` seam
+proves a mid-build failure removes staging and leaves the live prefix booting. G6: every run
+happens under a throwaway HOME; the real `~/.config/nhsd`, `~/.local/state/nhsd`, `~/.cache/nhsd`
+and `~/.local/bin` are stat-asserted unchanged. G7: `bash -n` clean; shellcheck is not installed
+on this box (reported, not installed, per brief).
+
+**Tests.** New `tests/test_installer.py`: **23 tests, OK, ~29 s** (four real installs inside —
+baseline, upgrade, foreign-slot re-run, simulated failure — the lifecycle shared as subTests;
+baseline install itself ~6 s on the SBC). Existing files run unchanged and green in one process:
+`tests.test_architecture` + `tests.test_packaging` + `tests.test_cli` + `tests.test_version`:
+**107 tests, OK (1 pre-existing conditional skip)**. The full suite was deliberately *not* run —
+another agent was working in this clone (`nhsd/shell/taskbar.py`, `tests/test_workspace.py`, and
+the 2026-12-04 switcher record in this file were in flight; their work stands untouched and
+unreviewed by me). In-tree collectible total measured today by import-only discovery: **2065
+tests** (this file adds 23).
+
+**Deferred by plan, not by accident.** C5 (`--with-syntax` offline tree-sitter dir; the 16
+binary wheels are not in the vendored closure — arch/board availability recorded as a
+known-unknown), C6 (`--uninstall`), C7 (bare-board dress rehearsal). And the `.deb` launcher's
+own `-P` fix stays debt 2.1: unapproved, unchanged, now with one door that cannot shadow.

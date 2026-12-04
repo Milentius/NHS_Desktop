@@ -95,6 +95,8 @@ separate; the workspace screen is the broker between them.
 | Browse the apps by category | click `◆ start` in the taskbar, then `↑↓`/`enter`/`esc` in the menu | — (post-P23: the menu is the mouse door onto the same registry) |
 | Open About / System / Files / Terminal | — | `ctrl+a` / `ctrl+s` / `ctrl+f` / `ctrl+t` |
 | Open Editor / Control Panel | — | `ctrl+l` / `ctrl+g` |
+| Open Calculator | — | `ctrl+@` — Ctrl+Space sends the same key (post-release, 2026-12-03) |
+| Calculator: the keys, and its history | click any cell of the 4×5 grid (hover raises it) | digits and `. + - * /` type, `enter` equals, `c`/`esc` clear, `backspace` deletes the entry · `h` toggles the last-ten strip — in memory only, never written (post-release, 2026-12-03) |
 | Open NHS IDE (tree + tabs) | `◆ start` → *NHS IDE* | `ctrl+p`, type `NHS IDE` (no chord of its own — post-P23) |
 | IDE: new / open / save / save as | click the toolbar chips | `ctrl+s` / `ctrl+j` while the IDE text is focused (`Open` focuses the tree; `enter` opens) |
 | IDE: buffers in tabs | click a tab | `ctrl+w` closes the current buffer (the window, with the last one) · `f4` cycles buffers |
@@ -112,7 +114,7 @@ separate; the workspace screen is the broker between them.
 | Terminal: keys to the child (screen face) | — | everything the wire can carry — `tab` completes, arrows obey the child's DECCKM mode |
 | Terminal: scroll the held history | — | `shift+pageup` / `shift+pagedown`; `shift+home`/`shift+end` jump, any key returns |
 | Run a command in a window | — | `ctrl+r`, type, `enter` (`esc` cancels) |
-| Session menu: restart desktop / suspend / reboot / power off | click `⏻ session` in the taskbar | `ctrl+delete` |
+| Session menu: restart desktop / suspend / reboot / power off | click `⏻ session` in the top panel's right corner (moved there from the taskbar on 2026-12-03) | `ctrl+delete` |
 | Focus / raise | click anywhere in the window | `tab` / `shift+tab` |
 | Move | drag the title bar | — |
 | Resize | drag the bottom-right corner (2-cell zone) | — |
@@ -470,8 +472,11 @@ plus a `ws 1/2` marker; `alt+1..9` jumps where the terminal protocol supports it
 classic-wire pair — `ctrl+pageup` / `ctrl+pagedown` — works over plain xterm (§0 P6's key lesson
 again). `AppSpec.workspace` pins an app to a workspace. Since the 2026-12-01 enhancement the strip
 also carries the **workspace switcher** at the bottom-right: one entry per workspace showing its
-number, the current one bracketed so the state reads without colour, and a click runs exactly the
-keyboard action (`[1] [2]` in the default two-workspace desktop; `workspace.*` settings, live). The
+number, the current one bracketed so the state reads without colour, every entry holding the same
+three cells (padded number on the others, fixed 2026-12-04) so a switch moves the marker but never
+a chip — the row does not re-layout on switching — and a click runs exactly the keyboard action
+(`[1]  2 ` in the default two-workspace
+desktop; `workspace.*` settings, live). The
 `?` overlay's key table is now *derived* from the real `BINDINGS` — the hand-typed list is how a
 working feature advertised `alt+2` to terminals that cannot send that chord.
 
@@ -528,9 +533,12 @@ an idle link in the first place. On the wire: `Ctrl-b d` detaches (client exits 
 untouched); re-running the wrapper attaches again. Nothing in nhsd automates reconnect — §7
 decides the client owns the link.
 
-**Restart desktop** (`architecture.md` §11 P8): `ctrl+delete` — or the taskbar's `⏻ session`
-button — opens a session menu whose first option is *Restart the desktop*. The mechanism is the
-existing single shutdown path with one remembered answer: the session save runs on the decision
+**Restart desktop** (`architecture.md` §11 P8): `ctrl+delete` — or the top panel's `⏻ session`
+door (the button moved up from the taskbar on 2026-12-03, owner decision recorded in
+`architecture/development-notes.md`: a machine-power door does not belong one stray click from
+the window buttons) — opens a session menu whose first option is *Restart the desktop*. The
+mechanism is the existing single shutdown path with one remembered answer: the session save runs
+on the decision
 (the P7 veto still asks first if a dirty buffer cannot ride the file; saying "no" cancels the
 restart too), `nhsd` exits cleanly with the terminal restored, and the launch path then re-execs
 itself — fresh interpreter, same tty, windows restored from the session file. It kills nothing:
@@ -1227,24 +1235,37 @@ established shapes:
 
 The two bars each took one job off the other, so each reads as one thing:
 
-- **Top bar** — system identity **left**, session and keys **right**:
+- **Top bar** — system identity **left**, session keys and the session door **right**:
   `[ nhsd <version> · hostname · terminal · load · mem · cpu ]` … `[ ws n/m · q quit · ? help ·
-  ctrl+p apps · ctrl+r run · cfg <path> ]`. `DesktopPanel` became a `Horizontal` with three
-  constructor children (`#panel-info`, a `1fr` `#panel-gap`, `PanelHints`), so the hint line is
-  flush right whenever it fits and yields its *tail* at the screen edge when it does not — the
-  same priority order it had in the strip, one storey up.
-- **Bottom bar** — `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`. Start stays
+  ctrl+p apps · ctrl+r run ]⏻ session`. `DesktopPanel` is a `Horizontal` whose children — as
+  amended 2026-12-03 — are `#panel-info` (auto), `PanelHints` (`1fr`, `overflow-x: hidden`) and
+  `SessionButton` (auto, flush right). The original refactor shape was `#panel-info`, a `1fr`
+  `#panel-gap`, `PanelHints` (auto): when the ` cfg <path>` text gave up its position to the
+  session door, the gap retired with it, because with a machine-power door at the row's end it
+  is the *hint line* that must yield — its tail now clips inside its own box (the old in-strip
+  mechanism, one storey up), and the door is reachable at every width (measured 2026-12-03:
+  flush inside the right padding at 80/100/140/200; the config-source fact moved to About and
+  the Control Panel status line).
+- **Bottom bar** — `[ ◆ start · window buttons ⋯ · ▲ n · [ws] · clock ]` (2026-12-03: `⏻ session`
+  left the row for the top panel, and the 2026-12-01 `[ws]` switcher sits between tray and clock;
+  the post-refactor row was `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`). Start stays
   bottom-left, the clock stays the flush-right anchor, and the notification tray moved from the
   row's head to **beside the clock**. `#window-buttons` is the row's only `1fr` child again.
-- **Measured at the floor** (five windows, 80 columns): the buttons area keeps 43 cells against
-  its 28-cell two-button floor, every chip sits inside the strip, the clock is flush with the
-  right-hand padding, and the hints clip head-first (the config path is what yields). At 100,
-  140 and 200 columns the same holds with more slack.
-- **What moved with the hint line**: the `ws n/m` marker and the config-source text are now
-  `PanelHints` on the panel, written by the same two workspace calls (`set_context` at start-up,
-  `set_workspace` on every window sync) — no new signal, no new interval. The P0 surface
+- **Measured at the floor** (five windows, 80 columns; re-measured 2026-12-04 with the
+  constant-width switcher chips): the buttons area
+  keeps 44 cells against its 28-cell two-button floor (it was 35 with the session chip in the
+  row, 43 before the switcher, 46 before the constant-width chip), every chip sits inside the
+  strip, the clock is flush with the
+  right-hand padding, the session door is flush at the top bar's right edge, and the hints yield
+  their tail inside their own box (the config path yielded first until the 2026-12-03 relocation
+  removed it from the line). At 100, 140 and 200 columns the same holds with more slack.
+- **What moved with the hint line**: the `ws n/m` marker — and until 2026-12-03 the config-source
+  text — are `PanelHints` on the panel, written by the same two workspace calls (`set_context` at
+  start-up, `set_workspace` on every window sync) — no new signal, no new interval. The P0 surface
   (`set_context` / `set_workspace` / `build_text` / `refresh_text`) moved with the widget, so the
   tests that read those facts simply query `DesktopPanel` / `PanelHints` instead of `Taskbar`.
+  `set_context` still accepts the source (signature unchanged); since 2026-12-03 it stores rather
+  than paints it, and the path reads on About's report and the Control Panel status line.
 - **Guards rewritten, not weakened.** `tests/test_architecture.py` now pins *both* affordance
   sets — the taskbar's `[StartButton, WindowButtons, SessionButton, TrayButton, ClockChip]` and
   the panel's `[info, gap, hints]` — so the next thing that wants a bar still arrives through a
@@ -1347,6 +1368,54 @@ fill / reload / cap / rollback), per-buffer dirty honesty incl. tab labels, `ctr
 window, the save-all close with bytes on disk, live run/check through the real launcher (a
 script's stdout, a syntax error's exit code), the dirty-run dialog, dock release, find/goto,
 registration + Utilities + opener order, and the bar/pane/button regions at the 80×24 floor.
+
+## Calculator (post-release, 2026-12-03)
+
+The first application added after the 0.1.0 release, and the first exercised purely through
+the app contract: it touches exactly the two places §3 names — its own subpackage
+(`nhsd/apps/calculator/`, two of the allowed three files: the `SPEC` here and the view in
+`view.py`) and one line in `apps/registry.py::APPS` — and it appears in the palette, the
+start menu and the desktop tiles with no other change, because all three read that list
+(its `category="tools"` is the key the menu already labels *Utilities*). `ctrl+@` opens it;
+like every app key it is a registry id, so re-opening focuses the existing window (§3).
+
+The owner spec is deliberately boring: four functions (`+ - * /`), equals, clear and the
+decimal point — no memory, no scientific mode, no percent, no ±. Keys first: digits and
+operators type directly, `enter` equals, `c`/`esc` clear, `backspace` deletes the last entry.
+The pad is the same state machine under the mouse, and since 2026-12-03 it is what a
+calculator looks like rather than a text list: **a grid of four columns and five rows of
+bordered keys** (`C ⌫ ÷` over `7 8 9 ×` over `4 5 6 −` over `1 2 3 +` over `0 . =`, with `C`
+and `0` doubling their cells, and the operators down the right column in Windows Calculator's
+order). A short window folds it back to the old one-row-per-key list, and the WM's 32×8
+minimum folds the pad away entirely so the keyboard alone still computes. The grid's room is
+declared rather than seized: the app's `SPEC` line carries an audited `default_size` of 48×24 (§14's
+mechanism, the one `ide`/`settings`/`terminal`/`editor` already use) and the window manager clamps it
+like every other geometry request, so a terminal with the room opens 48×24 while the 80×24 floor opens
+48×21 — and a tiled workspace keeps its cell. `h` toggles a
+three-line strip of the **last ten calculations, newest first, in memory only**: nothing is
+written, nothing is restored, and closing the window forgets them. The display carries the
+current entry, the pending expression and the answer; a zero divide shows the words
+(`Error` / `Cannot divide by zero`) as a state the `c` key leaves — never a crash, never
+`Infinity`. Arithmetic runs on `decimal.Decimal` built from the digit characters, at 16
+significant digits, so `0.1+0.2` answers `0.3` — the artifact a float calculator shows is
+the defect the spec names.
+
+The hard rule is §9's: **the calculator evaluates arithmetic, not Python**. There is no
+`eval`, `exec`, `compile` or `ast` in the package and there never may be — the design makes
+evaluation *impossible*, not filtered: every keystroke goes through one classification table
+whose whole codomain is six state-machine methods, so a payload shaped like source
+(`__import__('os')`, `1+1; print(2)`) cannot arrive as anything but individual rejected
+characters, and §8's no-blocking rule holds by construction (one Decimal operation per
+key, no timer, no worker, no import of anything that could reach the loop's way). Both
+halves are pinned by `tests/test_calculator.py` (50 tests: the arithmetic incl. the
+`0.1+0.2` case, chained ops, clear, backspace, decimals, divide-by-zero; the security scan
+and the payloads through the live choke; the layout cases added with the grid
+(button-per-button key equivalence, the ten-line history and its `h` toggle, the folds, and the
+geometry the WM is allowed to refuse), and the harness test that launches through the
+registry, types `2+2=` and reads `4` off the display). The existing registry and architecture
+guards (`test_registry.py`, `test_architecture.py`, `test_settings_app.py`) pass unchanged
+over the new rows, and the `ctrl+@` row lands in the key-help table by the 2026-12-01
+derivation with no hand-edit.
 
 ## Configuration
 
@@ -1522,7 +1591,8 @@ threshold crossings, so dragging a terminal edge does not thrash repaints.
 - **The taskbar's window-button row keeps a two-button floor (P20 measured the squeeze;
   P23 fixed it; the post-P23 clock/start row was measured against it).** `#window-buttons` and
   the hint line are the strip's two `1fr` children — the fixed chips (`◆ start`, `▲ n`, `⏻ session`,
-  the clock) are `width: auto` — so at 100 columns with five windows the
+  the clock — `⏻ session` left the row for the top panel on 2026-12-03, which only frees 11 cells
+  for this region; the switcher joined the cluster the day before) are `width: auto` — so at 100 columns with five windows the
   row once showed one truncated button (measured: 1 cell at 80 columns) — which is also why a
   `· tiled` marker P20 first built there was removed. The sweep gave the button region a
   `min-width` of two full buttons: restore-by-click is reachable, extra windows clip inside

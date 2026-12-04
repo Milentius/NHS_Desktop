@@ -172,6 +172,8 @@ recommended order; phases may be reordered when their prerequisites are met.
 | `decisions.md` | §14 | Authoritative decision table, confirmed follow-ups, still-open item (the `/etc` open item is **recorded closed by `22-debian-packaging-system-config.md`** — the verbatim mirror in `decisions.md` stays as the original wrote it, per the split-file rule) |
 | `development-notes.md` | §11 intro/P8/cross-phase, trailer | Roadmap gates, cross-phase dev rules, document status — **plus** the 2026-10-08 P8+ reorganisation record and full original→new mapping |
 | `versioning.md` | — (**new 2026-12-02, not a split of the original**) | Release scheme: main/testing channels, the single declared source + guard tests, the tilde pre-release naming rule (dpkg-verified), the no-release-tooling decision |
+| `future-improvements.md` | — (**new 2026-12-03, not a split of the original**) | The post-release successor to §13's postponed list: owner-discussed apps/features and verified known debt (2026-12-03), all **PROPOSED**, with needs-owner-input flags; *references* `future-expansion.md`, never edits it |
+| `installer-plan.md` | — (**new 2026-12-04, not a split of the original**) | **PLAN, not a phase record:** the offline `install.sh` — approved decisions (prefix layout, venv + `zipfile` offline closure, `-P -E` launcher, upgrade/refusal discipline) with owner amendments of 2026-12-04; chunks C1–C4 delivered, C5–C7 specified for a future session |
 
 ## `§n` reference map
 

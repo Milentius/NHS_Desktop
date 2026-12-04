@@ -35,8 +35,8 @@ from nhsd.apps import registry
 from nhsd.apps import AppSpec
 from nhsd.settings import default_config
 from nhsd.shell.taskbar import (
-    BUTTON_WIDTH, ClockChip, SessionButton, StartButton, Taskbar, TrayButton,
-    WindowButtons,
+    BUTTON_WIDTH, ClockChip, StartButton, Taskbar, TrayButton, WindowButtons,
+    WorkspaceSwitcher,
 )
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
@@ -419,7 +419,10 @@ class TaskbarLayoutTest(StartMenuDesktopBase):
                          "flush to the strip's right-hand padding")
         area = taskbar.query_one(WindowButtons)
         self.assertLess(start.region.x, area.region.x)
-        self.assertLess(taskbar.query_one(SessionButton).region.x, clock.region.x)
+        self.assertLess(taskbar.query_one(WorkspaceSwitcher).region.x, clock.region.x,
+                        "the switcher cluster sits behind the buttons, before the clock "
+                        "(the `⏻ session` slot left the row on 2026-12-03 — see "
+                        "shell/panel.py:SessionButton)")
         # The layout refactor's right cluster: everything fixed sits behind the single `1fr`
         # child, and the tray answers "notifications beside the clock".
         tray = taskbar.query_one(TrayButton)
@@ -443,7 +446,7 @@ class TaskbarLayoutTest(StartMenuDesktopBase):
                                         "two whole buttons stay at every width")
                 strip_right = taskbar.region.x + taskbar.region.width
                 for chip in (taskbar.query_one(StartButton), taskbar.query_one(TrayButton),
-                             taskbar.query_one(SessionButton), taskbar.query_one(ClockChip)):
+                             taskbar.query_one(WorkspaceSwitcher), taskbar.query_one(ClockChip)):
                     self.assertLessEqual(chip.region.x + chip.region.width, strip_right,
                                          f"the {type(chip).__name__} is inside the row")
 
@@ -461,8 +464,8 @@ class TaskbarLayoutTest(StartMenuDesktopBase):
 
     async def test_a_chip_click_and_a_window_open_live_together(self):
         # preservation (the acceptance rule): the taskbar's old job is unchanged by its new
-        # neighbours — open through the menu, button in the strip, click focuses, `▲ n`/`⏻`
-        # keep their doors.
+        # neighbours — open through the menu, button in the strip, click focuses, `▲ n` and the
+        # panel's `⏻` (moved up 2026-12-03) keep their doors.
         await self._select("files")
         await self._wait_for_window("files")
         await self._select("system")

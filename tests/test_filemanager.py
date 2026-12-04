@@ -1149,6 +1149,167 @@ class RegistryIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.path, paths.home_dir(), "with no configured root the window opens at $HOME")
 
 
+class ActiveWindowFocusTest(unittest.IsolatedAsyncioTestCase):
+    """§0e's control case at the desktop: the WM stole the tree's keyboard long before any AI panel.
+
+    The click-away bug the owner reported in the editor's `f9` prompt was never panel-shaped.
+    `Window.on_mouse_down` posts `ActivateRequested` for every press, and until 2026-12-03 the WM's
+    already-active branch answered every one of them by re-asserting `initial_focus()` — which in this
+    app is the `DataTable` (`FilesView.initial_focus`, named deliberately). So focusing the tree and
+    clicking it, in a window with no input field and no panel anywhere, lost the keyboard to the table.
+    That is why the control test belongs to *Files*: it proves the bug — and the fix — are the window
+    manager's, over the whole desktop, rather than an accommodation for one widget.
+
+    Everything here runs through the real `Window`, its messages and the live manager, and the clicks
+    are physical `Pilot.click`s: the bug lived in the event path, not in a method a test could call.
+    The WM's own truth table is `tests/test_wm.py::ActiveWindowFocusTest`; the §4 chrome half is
+    re-asserted here too, on a real app, so either file reads as the complete rule.
+    """
+
+    size = (100, 30)
+
+    async def asyncSetUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="nhsd-p4-focus-")
+        self.home = Path(self._tmp.name)
+        self.root = self.home / "box"
+        self.root.mkdir()
+        make_tree(self.root)
+        self.addCleanup(self._tmp.cleanup)
+        self.patcher = mock.patch.dict(
+            os.environ,
+            {
+                "HOME": str(self.home),
+                "XDG_CONFIG_HOME": str(self.home / ".config"),
+                "XDG_STATE_HOME": str(self.home / ".local/state"),
+                "XDG_CACHE_HOME": str(self.home / ".cache"),
+                "XDG_DATA_HOME": str(self.home / ".local/share"),
+            },
+        )
+        self.patcher.start()
+        self.addCleanup(self.patcher.stop)
+        config = default_config()
+        config.shell.show_clock = False
+        config.files.root = str(self.root)
+        config.files.scan_batch = 2
+        self.app = NhsdApp(config)
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        self.addAsyncCleanup(self._close)
+        await self.pilot.pause()
+        self.workspace = self.app.screen
+        self.manager = self.workspace.window_manager
+
+    async def _close(self) -> None:
+        try:
+            await self._session.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - teardown of a torn-down app is best effort
+            pass
+
+    async def _open_files(self):
+        """Files through the registry, so the window, the record and the manager are all real (§3)."""
+        window = await self.workspace.context.open_app("files")
+        await self.pilot.pause()
+        view = self.manager.record_for(window).content
+        await wait_until(lambda: view.loads > 0, self.pilot)
+        return window, view
+
+    async def test_clicking_the_tree_back_after_clicking_away_keeps_the_keyboard_there(self):
+        """The owner's story, in the app that has no panel: away, back, and it sticks.
+
+        The click target is a **blank** row of the tree (below its one collapsed line): a click on a
+        node row also toggles/selects that node, which would make this a test of Files' navigation
+        rather than of the WM. A blank row moves the keyboard and nothing else.
+        """
+        window, view = await self._open_files()
+        tree = view.query_one("#files-tree", PathTree)
+        table = view.query_one(DataTable)
+        # The tree reads its own root in a worker; nothing is asserted about its contents until it
+        # answers, so the blank row below the (collapsed) root line is real empty space.
+        self.assertTrue(await wait_until(lambda: tree.loads > 0, self.pilot), "the tree read nothing")
+        self.assertFalse(tree.root.is_expanded, "the fixture starts collapsed: the rows below are blank")
+        self.assertEqual(len(tree.root.children), 2)
+        self.assertIs(self.app.focused, table, "Files hands a new window's keys to its table")
+        self.assertIs(
+            self.manager.active.widget, window,
+            "the window is already active, so every click below runs the fixed branch",
+        )
+        # Click the tree: focus leaves the table by the user's own hand.
+        self.assertTrue(await self.pilot.click(tree, offset=(3, 4)))
+        await self.pilot.pause()
+        self.assertIs(self.app.focused, tree, "the click-away put the keyboard in the tree")
+        self.assertEqual(view.path, self.root, "and the click was about focus, not navigation")
+        # Click away to a table row, then click back onto the tree. The reported failure was here: the
+        # press re-homed the keyboard to `initial_focus()`, so the tree could never be clicked back
+        # and every key after it moved a table row the user was not looking at.
+        self.assertTrue(await self.pilot.click(table, offset=(3, 2)))
+        await self.pilot.pause()
+        self.assertIs(self.app.focused, table, "the table took the keyboard by this click instead")
+        table_row = table.cursor_coordinate.row
+        self.assertTrue(await self.pilot.click(tree, offset=(3, 4)))
+        await self.pilot.pause()
+        self.assertIs(
+            self.app.focused,
+            tree,
+            "clicking the tree of the already-active window must return the keyboard to it",
+        )
+        # The keyboard really lives there: `space` is the tree's own `toggle_node`, so the expansion
+        # proves the tree answered it, and the table's cursor not moving proves the key never went
+        # back to the widget `initial_focus()` used to home it on.
+        await self.pilot.press("space")
+        await self.pilot.pause()
+        self.assertTrue(tree.root.is_expanded, "the tree answered the key")
+        self.assertEqual(tree.last_line + 1, 3, "and it showed its two children")
+        self.assertEqual(table.cursor_coordinate.row, table_row, "the table never moved")
+
+    async def test_a_chrome_press_on_the_files_window_re_asserts_the_table(self):
+        """§4's half of the same branch, on a real app: chrome is not a choice.
+
+        With the tree deliberately focused, a press on the title bar must put the keyboard back on
+        `initial_focus()`. Without that, a border or title press would leave the keyboard wherever the
+        last click put it — and on a classic pty, nowhere at all.
+        """
+        from nhsd.wm.window import TitleBar  # local: the apps layer must not import the WM at scale
+
+        window, view = await self._open_files()
+        tree = view.query_one("#files-tree", PathTree)
+        table = view.query_one(DataTable)
+        self.assertTrue(await wait_until(lambda: tree.loads > 0, self.pilot))
+        self.assertTrue(await self.pilot.click(tree, offset=(3, 4)))
+        await self.pilot.pause()
+        self.assertIs(self.app.focused, tree)
+        title = window.query_one(TitleBar)
+        await self.pilot.mouse_down(title, offset=(3, 0))
+        await self.pilot.pause()
+        self.assertIs(
+            self.app.focused, table, "a title-bar press re-asserts the window's own focus target"
+        )
+        await self.pilot.mouse_up(title, offset=(3, 0))
+        await self.pilot.pause()
+        self.assertIs(self.app.focused, table, "and the release does not undo it")
+
+    async def test_a_second_window_taking_the_activation_homes_the_keyboard_on_its_own_body(self):
+        """The predicate is not the whole rule: a *window* change still moves the keyboard with it.
+
+        Focus the Files tree, then activate another app's window. The focus is no longer a choice made
+        inside the active window, so the newly active window's own body takes the keys — §4's promise,
+        and the case the 2026-12-03 change deliberately leaves on the re-asserting side.
+        """
+        window, view = await self._open_files()
+        tree = view.query_one("#files-tree", PathTree)
+        self.assertTrue(await wait_until(lambda: tree.loads > 0, self.pilot))
+        self.assertTrue(await self.pilot.click(tree, offset=(3, 4)))
+        await self.pilot.pause()
+        self.assertIs(self.app.focused, tree)
+        system = await self.workspace.context.open_app("system")
+        await self.pilot.pause()
+        self.assertIs(self.manager.active.widget, system, "the second window is active now")
+        self.assertIsNot(self.app.focused, tree, "the keyboard left with the activation")
+        self.assertTrue(
+            await wait_until(lambda: self.app.focused in system.ancestors_with_self, self.pilot),
+            "and it landed inside the newly active window",
+        )
+
+
 class LargeDirectoryGateTest(unittest.IsolatedAsyncioTestCase):
     """§11 P4 gate, on the real filesystem: a 100,000-entry directory must not cost 100,000 rows.
 

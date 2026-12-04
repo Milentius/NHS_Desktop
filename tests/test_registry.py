@@ -167,7 +167,16 @@ class RegistryShapeTest(unittest.TestCase):
         without the panel ever declining on a default window (measured in `tests/test_ai.py`'s
         desktop suite). The WM's clamp still has the last word on smaller terminals. The
         overrides are named here, in the test: one an audit forgot is how §14's single source
-        drifts. Every other spec keeps the WM's decision."""
+        drifts. Every other spec keeps the WM's decision.
+
+        Post-release 2026-12-03 adds the fifth: `calculator` `(48, 24)`. It is not a preference —
+        the app's parts do not fit the default frame. The rebuilt pad is a 4×5 grid of *bordered*
+        keys, so each cell is three rows: 2 display + 5 × 3 grid + 1 hint = 18 content rows, and the
+        history strip the owner asked for adds 3 more; the WM's 12-row default gives 9, which is why
+        the app used to draw a flat text list. 48 columns are unchanged (11 cells per key, the grid's
+        own width), only the rows move, and `min_size` stays the §14 floor. Measured in
+        `tests/test_calculator.py`: an 80×24 desktop clamps it to 48×21 and the grid still fits,
+        while the history strip is what declines."""
         from nhsd.wm.geometry import DEFAULT_SIZE, MINIMUM_SIZE
 
         audited_overrides = {
@@ -175,6 +184,7 @@ class RegistryShapeTest(unittest.TestCase):
             "settings": (64, 18),
             "terminal": (72, 20),  # §11 Phase B1 (window defaults)
             "editor": (64, 16),    # §11 Phase B1 (window defaults, f9 panel floor)
+            "calculator": (48, 24),  # post-release 2026-12-03 (the 4×5 key grid + history strip)
         }
         # The Control Panel's own override: a category rail (17 cells) plus grouped rows cannot
         # be read inside the WM's 48×12 default — the same audited rule the IDE's parts earned.
