@@ -1421,33 +1421,51 @@ derivation with no hand-edit.
 
 ## System monitor (post-release, 2026-12-04)
 
-`ctrl+s` still opens it; what opens is now a **monitor** rather than a readout. The System app
-renders block-character bars beside every number — aggregate CPU, per-core CPU (one labelled bar per
-logical core, in the kernel's own order), RAM with a used / cache / free breakdown, and swap — plus
-load averages, uptime, the P2 disk and network lines, and a thermal line showing the hottest zone
-the machine reports. Nothing new samples: all of it arrives through `SystemService`'s one cached
-snapshot on the one `nhsd-system` sweep, and the app owns **no timer of its own** (guarded both
-statically and against the live message pump). The service grew the missing metrics *into the same
-sweep* — per-core deltas from the `/proc/stat` buffer it already read, swap and the memory detail
-from the `/proc/meminfo` table it already parsed, and `/sys/class/thermal` zones enumerated through
-their own `type` files (zone numbering is not a kernel API) — so the cadence is config as ever
-(`system.sample_seconds`, now defaulting to 2 s, which the top panel follows because it is the same
-clock) and the whole extended read stays sub-millisecond on the box.
+`ctrl+s` still opens it; what opens is now a **boxed monitor** — two passes on the same day,
+both riding the one sampled sweep. Pass 1 turned the number readout into threshold bars (aggregate
+CPU, one labelled bar per logical core in the kernel's own order, RAM with a used / cache / free
+breakdown, swap, load, uptime, a thermal line); pass 2 (the owner's sketch) arranges it as **four
+bordered sections whose borders and titles are Textual's own** — `border: round` and
+`border_title`, the window-chrome mechanism the IDE's shortcut sheet already uses, so no
+hand-drawn box character ever enters a content string. The boxes: **System** (hostname, OS, CPU
+model name, IP address, temperature, uptime), **CPU & RAM** (the bars: aggregate, per-core, RAM,
+swap, with load and core count on rows of their own), **Disk** (per-mount bar with total / used /
+free), and **Network** (down/up rates with since-boot totals). The sketch titled the bars box
+"RAM" while listing CPU rows inside it; the title says *CPU & RAM*, because a frame that
+mislabels its own contents is the one thing a monitor may not be.
 
-Bars colour by **value thresholds**, never by the clock: under 60 % green, 60–85 % yellow, above
-85 % red (the common sysadmin triage bands; temperatures band at 70 °C / 85 °C where SBCs start and
-finish throttling), and every bar sits beside its number — state is never colour-only, the palette
-is the bare ANSI-16 names the 8-colour floor already carries, and every visual change happens on a
-data tick. Absent metrics are honest: a machine with no swap says `swap  none`, a sample that cannot
-answer says `n/a`, and neither fabricates a zero or an empty bar.
+**One gutter per section is the alignment rule.** Every label in a box pads to one fixed column,
+every bar in a box takes the same cell count, every value right-aligns into one slot — so the
+aggregate CPU bar starts at exactly the column `cpu0` starts at. The reported pass-1 defect this
+retires: load and core count shared the aggregate row's line, pushing its bar onto a second line
+at a different column. Colour stays a pure function of value, never of the clock: under 60 %
+green, 60–85 % yellow, above 85 % red (temperatures at 70 °C / 85 °C), bare ANSI-16 names the
+8-colour floor already carries, every bar beside its number — state is never colour-only, and
+gaps print `n/a` / `none` / `?`, padded into the same columns, never a zero-width or zero-filled
+bar. Disk read/write rates are *declined*: the service samples usage at its own 30 s cadence and
+this chunk's service budget was two fields, not an I/O counter reader.
 
-The fold is explicit (the calculator's mechanism): the window declares an audited default of
-56×23 (§14's override route, clamped by the WM like every geometry request) and sizes down cleanly
-to the 32×8 floor, where what survives is exactly the CPU bar, the RAM bar and uptime. What hides
-first, in order: the history sparkline, then the per-core block, host identity, temperature,
-network, disks, the load triple, the RAM detail, swap — bars before numbers before context. The
-sparkline keeps its history as always: the service's fixed ring buffer (`system.history_samples`),
-no second series and no new graphs.
+**Two columns at full size; one column before any row is lost.** At 54+ content columns the boxes
+sit 2×2 (System | Disk over CPU & RAM | Network, the sketch's pairing); narrower and the same
+widgets stack into one column — a single CSS class flips the container's layout, nothing is
+re-parented, and no row has been dropped at that point. Height then removes rows in the published
+ladder (`bars.FOLD_HIDDEN_FIRST`): the history sparkline first, then per-core rows one at a time
+(newest cores go first, in kernel order), IP, model, temp, host and OS, the network rows, the
+disk detail then bars, swap, the RAM breakdown, load, core count. The WM's 32×8 floor is exactly
+the bars box with **CPU, RAM and uptime** — uptime relocates into it when its System box folds,
+so the last standing row is a number. The window declares an audited 64×26 default (§14's
+override route, clamped by the WM like every geometry request); an 80×24 desktop clamps and the
+same ladder folds a few cores — as designed, as tested.
+
+Nothing new samples: `SystemService`'s one cached snapshot, the one `nhsd-system` sweep (2 s,
+config `system.sample_seconds` — the top panel follows because it *is* the same clock). Pass 2
+extended that same sweep with exactly two fields: the CPU model name (one cached `/proc/cpuinfo`
+read — `model name`, else `Hardware`, else `Model`; absent prints `n/a`) and the machine's IP
+address (a UDP `connect()` to a *literal* address is a kernel route-table lookup: no packet
+leaves, no name resolves, nothing can block — measured 0.03–0.12 ms on the box; a machine with
+no route says `n/a`). The app still owns no timer and reads no filesystem of its own — the no-
+timer guard passes over the boxed view statically and live, and the pinned interval set
+(`nhsd-clock`, `nhsd-system`) is untouched.
 
 
 ## Configuration

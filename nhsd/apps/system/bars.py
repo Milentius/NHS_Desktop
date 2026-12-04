@@ -1,42 +1,51 @@
-"""The System monitor's visual layer (§11 post-release, 2026-12-04): block bars, thresholds, fold.
+"""The System monitor's visual layer (§11 post-release, 2026-12-04 pass 2: boxed, aligned columns).
 
-Everything here is a pure function — snapshot in, markup text out — for the same reason
-`format_metrics` always was: the text is testable without a mounted widget, and the view stays a
-subscription with a layout. Nothing in this file touches `/proc` or `/sys` (§1: the service owns
-the outside world), nothing acquires anything (§8: no timer, no worker, no thread — the *only*
-update input is a snapshot the `SystemService` already published), and nothing here animates:
-every character on screen is a function of one sample, which is what "every visual change happens
-on a data tick" means in code.
+Everything here remains a pure function — snapshot in, section text out — for the reason it always
+was: the text is testable without a mounted widget, and the view stays a subscription with a
+layout. Nothing in this file touches `/proc` or `/sys` (§1), nothing acquires anything (§8: no
+timer, no worker, no thread — the only update input is a snapshot `SystemService` already
+published), and nothing animates: every character is a function of one sample or one resize.
 
-Why block characters and not `ProgressBar` (measured on the installed Textual 8.2.8, not from
-memory): `Bar.watch_percentage` sets `auto_refresh = 1 / 15` whenever its percentage is `None` —
-the indeterminate animation is a live 15 Hz timer *per bar*, and "no reading yet" is exactly this
-app's `n/a` state (`widgets/_progress_bar.py:88-97`). `Bar` is also not exported from
-`textual.widgets` (measured: `from textual.widgets import Bar` raises `ImportError`), its default
-CSS is a fixed `width: 32`, threshold colour would need component-class juggling, and the render
-glyphs are `╺━╸` line drawing rather than this desktop's existing block family
-(`Sparkline`'s own symbols are `▁▂▃▄▅▆▇█`, `renderables/sparkline.py:32`). One `Static` whose text
-is rebuilt only when a rendered value moved — P2's diff-before-write, unchanged — draws the same
-bars with zero widgets, zero timers and zero animation.
+Pass 2 (the owner's sketch) turned the single text block into **boxed sections whose borders and
+titles are Textual's own** — `Widget.border_title` painted on the box's rules, the mechanism
+`apps/ide/view.py` already uses — so no hand-drawn box characters ever enter a content string.
+Four sections: **System** (host, OS, model, IP, temp, uptime), **CPU & RAM** (the aggregate bars,
+the per-core block, load, cores, RAM detail, swap), **Disk** (bar + total/used/free per mount),
+**Network** (down/up rates with totals). The owner's own section list named the bars box "RAM"
+while listing CPU bars in it; the title says both, because a "RAM"-titled box drawing `cpu0`
+bars would be a label that lies (§6's honesty rule wins one word of the sketch).
 
-Colour is a function of the value, never of the wall clock:
+**Alignment is the accepted defect fix, and it is structural.** Every section owns ONE label
+gutter (its widest label, fixed, independent of what survives the fold) and bars in a section
+share ONE cell count; a row is therefore `label | gutter-pad | bar | value`, and the aggregate
+CPU bar starts at exactly the column `cpu0` starts at — the pass-1 line where load and cores
+shared the aggregate row's tail is gone: load and cores have rows of their own. Tests measure
+the column of every drawn bar in a section and assert they are identical at every width.
 
-* below 60 % — green; 60–85 % inclusive — yellow; above 85 % — red. The bands are the common
-  sysadmin triage numbers: under 60 % a box needs no attention, 60–85 % is "worth glancing at",
-  above 85 % sustained is where an interactive SBC starts losing. The cut points live here, in
-  one place (`NORMAL_LIMIT` / `HIGH_LIMIT`), so the colours, the tests and this file agree;
-* the colours are the bare ANSI names `[green]/[yellow]/[red]` — the same family `format_metrics`
-  has used since P2 (`[yellow]` for a dead mount) and what the 8-colour tier §0 measured already
-  carries. No truecolour, and state is never colour-only: every bar sits beside its number.
+Why block characters stay, and `ProgressBar` stays refused (measured on the installed 8.2.8,
+not from memory): `Bar.watch_percentage` sets `auto_refresh = 1 / 15` whenever its percentage is
+`None` — a live 15 Hz timer per bar, and "no reading yet" is exactly this app's `n/a` state
+(`widgets/_progress_bar.py:88-97`); `Bar` is not exported from `textual.widgets` at all; the
+`Sparkline` family this desktop already ships renders `▁▂▃▄▅▆▇█`
+(`renderables/sparkline.py:32`). One `Static` per section, diffed before every write, keeps that
+record: zero timers, zero animation.
 
-The fold: at any size the report is what fits, chosen by a fixed priority so the answer is
-deterministic and testable — the CPU bars, the RAM bars and uptime are what always survive; the
-history sparkline is what hides first, then the per-core block, then everything in between.
+Colour stays a pure function of value — `< 60 %` green, `60–85 %` inclusive yellow, `> 85 %` red
+(temperatures band at 70/85 °C); bare ANSI-16 names only, no truecolour, and state is never
+colour-only: every bar row ends in its number, every gap says `?`/`n/a`.
+
+The fold (pass-2 ladder, `FOLD_HIDDEN_FIRST`): the first collapse is *horizontal* — below
+`TWO_COL_INNER` the 2×2 arrangement (System | Disk over CPU&RAM | Network) becomes a single
+stack (System, CPU & RAM, Disk, Network) with nothing dropped yet. Height then removes units in
+a fixed order — sparkline first, per-core rows next — and the WM's 32×8 floor still ends at
+CPU, RAM and uptime (uptime, whose home is the System box, relocates into the bars box when that
+is the only box left, so the floor never loses its last number).
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 from typing import Optional
 
 from rich.markup import escape
@@ -51,29 +60,88 @@ from nhsd.widgets.metric import format_load, format_rate, format_uptime
 NORMAL_LIMIT = 60.0
 HIGH_LIMIT = 85.0
 
-#: The ANSI-16 name each band paints in. Bare names, not theme variables: theme *roles* resolve
-#: through the stylesheet, but this text is composed as markup (the P2 pattern, `[yellow]` since
-#: §11 P2) and these three names are in every tier from the 8-colour floor up.
+#: The ANSI-16 name each band paints in — the P2 markup family (`[yellow]` since §11 P2), present
+#: on every tier from the 8-colour floor §0 measured. No hex, no rgb, no theme-variables-in-text.
 COLOURS = {"normal": "green", "elevated": "yellow", "high": "red"}
 
-#: The same rule for temperatures (degrees, not percent). SBC-class SoCs throttle hard around
-#: 80–85 °C and start passive mitigation near 60–70 °C, so yellow at 70 warns while there is
-#: headroom and red at 85 means the clock is already being taken away.
+#: The same rule for temperatures (degrees, not percent): SBC SoCs start passive mitigation near
+#: 60–70 °C and hard-throttle at 80–85, so yellow warns with headroom and red means clocks are
+#: already being taken away.
 TEMP_ELEVATED_C = 70.0
 TEMP_HIGH_C = 85.0
 
-#: Block glyphs — the same Unicode Blocks family Textual's own `Sparkline` renders with.
+#: Block glyphs — the Unicode Blocks family Textual's own `Sparkline` renders with.
 BAR_FULL = "█"
 BAR_EMPTY = "░"
 
-#: The bar's cell budget. 24 cells read at a glance on a wide terminal; 6 still distinguishes
-#: every band at the WM's 32-column floor, where the number beside the bar carries the precision.
+#: The bar's cell budget: 24 read at a glance on a wide box; 6 still distinguishes every band in
+#: a 32-wide half-column, where the number beside it carries the precision.
 BAR_CELLS_MAX = 24
 BAR_CELLS_MIN = 6
 
-#: Content width under which the wordy P2 templates split (`plan_report` passes the view's real
-#: width; the pinned pure-text callers get the wide form, so P2's assertions stay meaningful).
-NARROW_WIDTH = 46
+#: Label gutter per section — the alignment invariant's single source. Every label in a section
+#: is padded to this width, so every bar (and every value) in the section starts at one column
+#: *regardless of what the fold removes* (the gutter is a constant of the section, not of its
+#: surviving rows). Metrics is 8 to seat "per-cpu"/"cores"; System 6 to seat "model".
+GUTTERS = {"system": 6, "metrics": 8, "disk": 7, "net": 6}
+
+#: The value slot beside a bar: `100.0%` is the widest number a percent row prints (6), so the
+#: right edge stays true at the 32-wide window's floor, where the box is 22 columns and every
+#: cell counts against the bar's minimum.
+VALUE_SLOT = 6
+
+#: Box chrome: `border: round` is one cell per side, `padding: 0 1` one more — four cells of a
+#: box's outer width never reach the text (measured against Textual 8.2.8 box model).
+BOX_CHROME = 4
+
+#: Row cost of a box's border alone (top rule + bottom rule) in the height budget; the title
+#: rides the top rule and costs nothing extra (the IDE popup's finding, same mechanism).
+BOX_BORDER = 2
+
+#: View content width at which the 2×2 arrangement earns its two columns: each box needs its
+#: gutter, a minimum bar and the value slot (`GUTTERS["metrics"] + BAR_CELLS_MIN + 2 +
+#: VALUE_SLOT = 17`) plus chrome (4) — 21 minimum, doubled with a small margin. Below it the
+#: sections stack and nothing has been lost yet.
+TWO_COL_INNER = 54
+
+#: The sparkline's footprint: its `margin-top: 1` plus its one row (`widgets/metric.py`'s CSS).
+SPARK_COST = 2
+
+#: The section titles ride Textual's border-title mechanism (`Widget.border_title`), never text.
+#: The owner's sketch named the bars box "RAM" while listing per-core CPU rows in it; the title
+#: names both because the rows do (a box titled RAM drawing cpu0 bars would be a label that lies).
+SECTION_TITLES = {
+    "system": _("System"),
+    "metrics": _("CPU & RAM"),
+    "disk": _("Disk"),
+    "net": _("Network"),
+}
+
+#: Stack order for the one-column form (and for the pure-text flattening): identity, bars,
+#: disk, network — the reading order of the priorities. The two-column pairing follows the
+#: owner's sketch: System over CPU & RAM in the left column, Disk over Network in the right.
+SECTION_ORDER: tuple[str, ...] = ("system", "metrics", "disk", "net")
+COLUMNS: dict[str, tuple[str, ...]] = {"left": ("system", "metrics"), "right": ("disk", "net")}
+
+#: The pass-2 fold ladder, hidden first: the history sparkline, then the per-core rows one at a
+#: time (cpu15 before cpu0), the identity extras (IP, model), the temperature line, host and OS,
+#: the network rates, the disk detail lines, the disk bars, swap, the RAM breakdown (cache, then
+#: free), the core count and the load triple. The ladder's end IS the floor by construction:
+#: the bars box with `cpu`, `mem` and the relocated `up` row is what remains, and 32×8 fits it
+#: exactly (border 2 + 3 rows).
+FOLD_HIDDEN_FIRST: tuple[str, ...] = (
+    "spark", "core", "core-na", "ip", "model", "temp", "host", "os",
+    "net", "disk-detail", "disk-bar", "swap", "cache", "free", "cores-count", "load",
+)
+
+#: The floor's keeps — deliberately NOT ladder keys, so the greedy loop cannot nibble past
+#: them. Only the explicit height clamp below the ladder may remove one, in this surrender
+#: order: uptime first, RAM next, the CPU bar last and never quietly.
+ESSENTIAL_SURRENDER: tuple[str, ...] = ("up", "mem", "cpu")
+
+#: Ladder positions for tests: a key earlier in the ladder is gone wherever a later key
+#: survives — the fold order is a published contract, not an accident of the loop.
+UNIT_PRIORITY: dict[str, int] = {name: index for index, name in enumerate(FOLD_HIDDEN_FIRST)}
 
 
 def level(percent: Optional[float]) -> Optional[str]:
@@ -112,10 +180,15 @@ def bar(percent: Optional[float], cells: int) -> tuple[str, str]:
 
     `None` renders the honest `[dim]n/a[/dim]` — never an empty bar, because an empty bar reads
     "0 % used" and that is a lie about a machine the sample could not ask. The number belongs to
-    the caller's row: a bar is never the only carrier of a state (rule 4).
+    the caller's row: a bar is never the only carrier of a state.
     """
     if percent is None:
-        return "[dim]n/a[/dim]", "n/a"
+        # The gap text is *padded into the bar slot*: the row's value column stays the column,
+        # so an `n/a` row and a reading row align identically (one gutter, one bar field, one
+        # value edge — the alignment invariant includes the honest gaps).
+        gap = "n/a"
+        markup = f"[dim]{gap}{' ' * max(0, cells - len(gap))}[/dim]"
+        return markup, gap + " " * max(0, cells - len(gap))
     filled = round(max(0.0, min(100.0, percent)) * cells / 100.0)
     colour = COLOURS[level(percent) or "normal"]
     markup = f"[{colour}]{BAR_FULL * filled}[/]" + f"[dim]{BAR_EMPTY * (cells - filled)}[/dim]"
@@ -127,260 +200,295 @@ def value_text(value: Optional[float]) -> str:
     return "?" if value is None else f"{value:4.1f}%"
 
 
-def _wide(width: int) -> bool:
-    return width >= NARROW_WIDTH
+def label_slot(section: str, label: str) -> tuple[str, str]:
+    """A padded label for the section's gutter. The pad is what one-gutter alignment means:
+    every row of a section starts its bar/value at `GUTTERS[section]` columns in."""
+    return f"{label:<{GUTTERS[section]}}", label
 
 
-def cpu_rows(snapshot: SystemSnapshot, width: int) -> list[tuple[str, str]]:
-    """The aggregate CPU row and its threshold bar underneath.
+def bar_row(section: str, label: str, percent: Optional[float], box_width: int):
+    """`label | bar | value` at the section's fixed columns — or the honest degradation.
 
-    At wide widths this is P2's line verbatim (`cpu   {cpu}%   load …   cores …`), the string
-    `tests/test_apps.py` has pinned since the first phase; at narrow widths the load triple
-    splits into its own fold unit (`load_row`) so the line survives the 32-column floor whole.
+    Returns (markup, plain) when there is room for label+bar+value; when the box is too narrow
+    for the bar at its minimum, the *bar* is what goes, never the number or the alignment
+    (rule 4: a value alone is still a reading; a bar alone is a colour-only lie).
     """
-    cpu = value_text(snapshot.cpu_percent)
-    shown = "?" if snapshot.cpu_percent is None else f"{snapshot.cpu_percent:4.1f}"
-    if _wide(width):
-        row = _("cpu   {cpu}%   load {load}   cores {cores}").format(
-            cpu=shown,
-            load=format_load(snapshot),
-            cores=snapshot.cores or "?",
-        )
-        rows = [(row, row)]
+    slot, _label_plain = label_slot(section, label)
+    number = value_text(percent)
+    fixed = GUTTERS[section] + 2 + VALUE_SLOT  # gutter, the two single-space joins, the value slot
+    cells = box_width - fixed
+    if cells < BAR_CELLS_MIN:
+        return (f"{slot} {number}", f"{slot} {number}")
+    graphic, plain = bar(percent, min(cells, BAR_CELLS_MAX))
+    return (f"{slot} {graphic} {number:>{VALUE_SLOT}}", f"{slot} {plain} {number:>{VALUE_SLOT}}")
+
+
+def value_row(section: str, label: str, value_markup: str, value_plain: str):
+    """A plain `label | value` row on the same gutter (no bar of its own)."""
+    slot, _label_plain = label_slot(section, label)
+    return (f"{slot} {value_markup}", f"{slot} {value_plain}")
+
+
+# -- section row builders ---------------------------------------------------------------
+
+def _system_units(
+    snapshot: SystemSnapshot, history: tuple[float, ...], box_width: int
+) -> list[tuple[str, list[tuple[str, str]]]]:
+    """The System box: identity lines, each its own fold unit (ids match the ladder)."""
+    units: list[tuple[str, list[tuple[str, str]]]] = []
+    host = f"[b]{escape(snapshot.hostname)}[/b]"
+    units.append(("host", [value_row("system", _("host"), host, escape(snapshot.hostname))]))
+    # `plain` is always the RENDERED text (costed and asserted as drawn): the fit happens once,
+    # and the row's wrapped-row cost counts the line the box actually shows, not the raw data.
+    name = fit(strip_control(snapshot.system_name), box_width - GUTTERS["system"] - 1)
+    units.append(("os", [value_row("system", _("os"), escape(name), name)]))
+    if snapshot.cpu_model:
+        model = fit(snapshot.cpu_model, box_width - GUTTERS["system"] - 1)
+        units.append(("model", [value_row("system", _("model"), escape(model), model)]))
     else:
-        row = _("cpu   {cpu}%   cores {cores}").format(
-            cpu=shown,
-            cores=snapshot.cores or "?",
-        )
-        rows = [(row, row)]
-    cells = bar_cells(6 + 2 + 7, width)
-    graphic, plain = bar(snapshot.cpu_percent, cells)
-    rows.append((f"      {graphic}  {cpu}", f"      {plain}  {cpu}"))
-    return rows
-
-
-def load_row(snapshot: SystemSnapshot) -> list[tuple[str, str]]:
-    """The load triple on its own line at narrow widths (empty at wide: it rides the cpu row)."""
-    row = _("load  {load}").format(load=format_load(snapshot))
-    return [(row, row)]
-
-
-def core_rows(snapshot: SystemSnapshot, width: int) -> list[list[tuple[str, str]]]:
-    """One labelled bar per core, in the kernel's own order and numbering.
-
-    Each core row is its own fold unit (see `plan_report`): on a 16-thread box in a short window
-    the cores that fit are the cores you see, in order, and the section simply ends — never a
-    mid-row clip. Without per-core data (the first sample, an unreadable `/proc/stat`) the
-    section states it once: `per-cpu  n/a`.
-    """
-    per_core = snapshot.cpu_per_core
-    if per_core is None:
-        missing = _("per-cpu  n/a")
-        return [[(f"[dim]{missing}[/dim]", missing)]]
-    rows: list[list[tuple[str, str]]] = []
-    for index, value in enumerate(per_core):
-        label = f"cpu{index}"
-        number = value_text(value)
-        cells = bar_cells(len(label) + 4 + len(number), width)
-        graphic, plain = bar(value, cells)
-        rows.append([(f"  {label}  {graphic}  {number}", f"  {label}  {plain}  {number}")])
-    return rows
-
-
-def memory_rows(snapshot: SystemSnapshot, width: int) -> list[tuple[str, str]]:
-    """The RAM value row and its bar.
-
-    Wide keeps P2's exact wording (`mem   {free} free of {total}  {percent}%`); narrow shortens
-    to `mem   {percent}%  {avail}/{total}` so the value and the bar both survive the floor.
-    `used` stays `total − available` — the same arithmetic `memory_percent` reports, drawn
-    twice, never sampled twice.
-    """
-    percent = value_text(snapshot.memory_percent)
-    if _wide(width):
-        row = _("mem   {free} free of {total}  {percent}%").format(
-            free=human_bytes(snapshot.memory_available),
-            total=human_bytes(snapshot.memory_total),
-            percent="?" if snapshot.memory_percent is None else f"{snapshot.memory_percent:4.1f}",
-        )
+        units.append(("model", [value_row("system", _("model"), "[dim]n/a[/dim]", "n/a")]))
+    if snapshot.ip_address:
+        units.append(("ip", [value_row("system", _("ip"), escape(snapshot.ip_address), snapshot.ip_address)]))
     else:
-        row = _("mem   {percent}%  {avail}/{total}").format(
-            percent="?" if snapshot.memory_percent is None else f"{snapshot.memory_percent:4.1f}",
-            avail=human_bytes(snapshot.memory_available),
-            total=human_bytes(snapshot.memory_total),
-        )
-    cells = bar_cells(6 + 2 + len(percent), width)
-    graphic, plain = bar(snapshot.memory_percent, cells)
-    return [(row, row), (f"      {graphic}  {percent}", f"      {plain}  {percent}")]
+        units.append(("ip", [value_row("system", _("ip"), "[dim]n/a[/dim]", "n/a")]))
+    units.append(("temp", _temp_lines(snapshot)))
+    units.append(("up", _up_lines(snapshot, history, room=box_width)))
+    return units
 
 
-def memory_detail_row(snapshot: SystemSnapshot) -> list[tuple[str, str]]:
-    """The RAM breakdown: used / cache / free, each component degrading on its own.
-
-    `used` is `total − available` (`memory_percent`'s own arithmetic); cache and free are the
-    meminfo lines the service already parsed. An absent component prints `?` through
-    `human_bytes`, never a zero — the bar above it already carries the one number that matters.
-    """
-    if snapshot.memory_total is None or snapshot.memory_available is None:
-        used = "?"
-    else:
-        used = human_bytes(max(0, snapshot.memory_total - snapshot.memory_available))
-    cache = human_bytes(snapshot.memory_cached)
-    free = human_bytes(snapshot.memory_free)
-    row = _("      {used} used   {cache} cache   {rest} free").format(
-        used=used, cache=cache, rest=free
-    )
-    return [(row, row)]
-
-
-def swap_row(snapshot: SystemSnapshot, width: int) -> list[tuple[str, str]]:
-    """Swap as `swap  ▮bar▮  used of total  percent%`, or `none`, or `n/a`.
-
-    `SwapTotal: 0` is a real kernel answer — the machine has no swap — and says `none`; an
-    absent line (meminfo never read) says `n/a`. The distinction is `swap_summary`'s, carried
-    to the screen: both states are honest, neither is a zero-filled bar.
-    """
-    if snapshot.swap_total is None:
-        missing = _("swap  n/a")
-        return [(f"[dim]{missing}[/dim]", missing)]
-    if snapshot.swap_total <= 0:
-        none = _("swap  none")
-        return [(f"[dim]{none}[/dim]", none)]
-    used = snapshot.swap_used or 0
-    percent = 100.0 * used / snapshot.swap_total
-    sizes = _("{used} of {total}  {percent}%").format(
-        used=human_bytes(used), total=human_bytes(snapshot.swap_total), percent=f"{percent:4.1f}"
-    )
-    cells = bar_cells(6 + 2 + len(sizes), width)
-    graphic, plain = bar(percent, cells)
-    row = _("swap  {bar}  {sizes}").format(bar=graphic, sizes=sizes)
-    return [(row, f"swap  {plain}  {sizes}")]
-
-
-def disk_rows(snapshot: SystemSnapshot) -> list[tuple[str, str]]:
-    """The P2 disk lines, verbatim wording (errors stay yellow, numbers stay shown)."""
-    rows: list[tuple[str, str]] = []
-    for disk in snapshot.disks:
-        if disk.error:
-            markup = (
-                _("disk  {mount}").format(mount=escape(fit(disk.mount, 18)))
-                + f" [yellow]{escape(disk.error)}[/yellow]"
-            )
-            rows.append((markup, f"disk  {disk.mount} {disk.error}"))
-        else:
-            row = _("disk  {mount} {free} free of {total}  {percent}%").format(
-                mount=escape(fit(disk.mount, 18)),
-                free=human_bytes(disk.free),
-                total=human_bytes(disk.total),
-                percent=f"{disk.percent:4.1f}",
-            )
-            rows.append((row, row))
-    return rows
-
-
-def net_row(snapshot: SystemSnapshot) -> list[tuple[str, str]]:
-    row = _("net   down {rx}   up {tx}").format(
-        rx=format_rate(snapshot.net_rx_rate), tx=format_rate(snapshot.net_tx_rate)
-    )
-    return [(row, row)]
-
-
-def temp_row(snapshot: SystemSnapshot) -> list[tuple[str, str]]:
-    """The hottest thermal zone, named by its own `type` file — or an honest `n/a`.
-
-    One line, not a table: what an SBC owner asks is "is it hot", and the answer is the maximum.
-    No bar (temperature has no honest percent scale here; drawing one over an invented axis would
-    be the fabricated-zero rule broken in the other direction). Colour is the band; the number
-    and the zone name are always beside it.
-    """
+def _temp_lines(snapshot: SystemSnapshot) -> list[tuple[str, str]]:
+    """The hottest zone, named by its own `type` file — or an honest `n/a`. No bar: temperature
+    has no percent scale here, and drawing one over an invented axis is the fabricated-zero
+    rule broken the other way. Colour is the band; the number is always shown."""
     readings = [zone for zone in snapshot.thermal if zone.celsius is not None]
     if not readings:
-        missing = _("temp  n/a")
-        return [(f"[dim]{missing}[/dim]", missing)]
+        return [value_row("system", _("temp"), "[dim]n/a[/dim]", "n/a")]
     hottest = max(readings, key=lambda zone: zone.celsius or 0.0)
     colour = COLOURS[temp_level(hottest.celsius) or "normal"]
     value = f"{hottest.celsius:.1f}°C"
-    row = _("temp  {value}  {zone}").format(value=f"[{colour}]{value}[/]", zone=escape(hottest.name))
-    return [(row, f"temp  {value}  {hottest.name}")]
+    zone = escape(fit(hottest.name, 16))
+    slot, _label = label_slot("system", _("temp"))
+    return [(f"{slot} [{colour}]{value}[/] {zone}", f"{slot} {value} {hottest.name}")]
 
 
-def up_row(snapshot: SystemSnapshot, history: tuple[float, ...], width: int) -> list[tuple[str, str]]:
-    """Uptime — the last row standing. The sample count rides it only at wide widths."""
-    line = _("up    {uptime}").format(uptime=format_uptime(snapshot.uptime_seconds))
-    plain = f"up    {format_uptime(snapshot.uptime_seconds)}"
-    if _wide(width):
-        line += "   " + _("[dim]{count} cpu samples[/dim]").format(count=len(history))
-        plain += f"   {len(history)} cpu samples"
-    return [(line, plain)]
+def _up_lines(
+    snapshot: SystemSnapshot,
+    history: tuple[float, ...],
+    room: int = 999,
+    section: str = "system",
+) -> list[tuple[str, str]]:
+    """Uptime — the last row standing. The sample count rides it only while the box has room.
 
-
-# -- the fold (§8's legibility rule, the calculator's tiered-fold precedent) --------------
-
-#: The fold ladder, hidden first: the sparkline gives way before the per-core block, the per-core
-#: block before host identity, then temp, net, the disk lines, the load triple, the RAM detail,
-#: the swap bar, the RAM value + bar, the CPU value + bar — and uptime is the last row standing.
-#: At the WM's 32×8 floor (content height 5, any width) the surviving shape is exactly
-#: `cpu + bar`, `mem + bar`, `up`: the monitor's irreducible state, every number shown.
-#:
-#: The order says *what hides first*; each id also has its natural display place (below).
-FOLD_HIDDEN_FIRST: tuple[str, ...] = (
-    "spark", "cores", "header", "temp", "net", "disk", "load", "detail", "swap", "mem", "cpu", "up",
-)
-
-#: Where the units sit on screen, top to bottom — identity first, detail last, as P2 drew it.
-DISPLAY_ORDER: tuple[str, ...] = (
-    "header", "cpu", "load", "cores", "mem", "detail", "swap", "disk", "net", "temp", "up",
-)
-
-#: The sparkline's footprint: its `margin-top: 1` plus its one row (measured against
-#: `widgets/metric.py`'s CSS, the same lines P19 preserved).
-SPARK_COST = 2
-
-
-def _unit_rows(
-    name: str, snapshot: SystemSnapshot, history: tuple[float, ...], width: int
-) -> list[list[tuple[str, str]]]:
-    """The fold units of one section: a list of atomic pieces (one row, except the value+bar pairs).
-
-    `cores` is the one section that splits per row; every other section is a single unit, so a
-    half-drawn metric is impossible except where the design says detail may come apart cleanly.
+    `section` picks the gutter: its home is the System box (6); on the floor it relocates to the
+    bars box (8) re-padded, so the row still aligns with the bars beside it — one gutter per
+    box, invariant included even for the moved row.
     """
-    if name == "spark":
-        return []
-    if name == "header":
-        markup = (
-            f"[b]{escape(snapshot.hostname)}[/b]  "
-            f"{escape(strip_control(snapshot.system_name))}"
+    uptime = format_uptime(snapshot.uptime_seconds)
+    slot, _label = label_slot(section, _("up"))
+    row = f"{slot} {uptime}"
+    plain = f"{slot} {uptime}"
+    if history and len(row) + 3 + len(f"{len(history)} cpu samples") <= room:
+        row += "   " + _("[dim]{count} cpu samples[/dim]").format(count=len(history))
+        plain += f"   {len(history)} cpu samples"
+    return [(row, plain)]
+
+
+def _metrics_units(
+    snapshot: SystemSnapshot, history: tuple[float, ...], box_width: int
+) -> list[tuple[str, list[tuple[str, str]]]]:
+    """The bars box: cpu line, load, core count, per-core rows, mem line, RAM detail, swap.
+
+    The load triple and the core count have rows of their own (the pass-1 defect was exactly
+    their sharing the aggregate cpu row's tail: bars started at two different columns). Here
+    every bar in the section is built by the same `bar_row` on the same gutter and the same
+    cell count, so the invariant is structural, not an alignment fix per row.
+    """
+    units: list[tuple[str, list[tuple[str, str]]]] = []
+    units.append(("cpu", [bar_row("metrics", _("cpu"), snapshot.cpu_percent, box_width)]))
+    load = format_load(snapshot)
+    units.append(("load", [value_row("metrics", _("load"), load, load)]))
+    cores = "?" if snapshot.cores is None else str(snapshot.cores)
+    units.append(("cores-count", [value_row("metrics", _("cores"), cores, cores)]))
+    per_core = snapshot.cpu_per_core
+    if per_core is None:
+        units.append(("core-na", [value_row("metrics", _("per-cpu"), "[dim]n/a[/dim]", "n/a")]))
+    else:
+        for index, value in enumerate(per_core):
+            units.append(("core", [bar_row("metrics", f"cpu{index}", value, box_width)]))
+    units.append(("mem", [bar_row("metrics", _("mem"), snapshot.memory_percent, box_width)]))
+    avail = human_bytes(snapshot.memory_available)
+    total = human_bytes(snapshot.memory_total)
+    sizes = _("{avail} of {total}").format(avail=avail, total=total)  # words marked, bytes slots
+    units.append(("free", [value_row("metrics", _("free"), escape(sizes), sizes)]))
+    units.append(("cache", [_cache_row(snapshot, box_width)]))
+    units.append(("swap", _swap_lines(snapshot, box_width)))
+    return units
+
+
+def _swap_lines(snapshot: SystemSnapshot, box_width: int) -> list[tuple[str, str]]:
+    """Swap as an aligned bar row, or `none`, or `n/a` — the service's three-state answer kept.
+
+    `SwapTotal: 0` is the machine saying it has no swap; an absent meminfo line is the sample not
+    answering. Both are honest, neither is a zero-filled bar.
+    """
+    if snapshot.swap_total is None:
+        return [value_row("metrics", _("swap"), "[dim]n/a[/dim]", "n/a")]
+    if snapshot.swap_total <= 0:
+        return [value_row("metrics", _("swap"), "[dim]none[/dim]", "none")]
+    used = snapshot.swap_used or 0
+    percent = 100.0 * used / snapshot.swap_total
+    return [bar_row("metrics", _("swap"), percent, box_width)]
+
+
+def _fits(box_width: int, section: str, plain: str) -> bool:
+    """Does a `label | content` row of this section stay on one line inside this box?"""
+    return GUTTERS[section] + 1 + len(plain) <= box_width
+
+
+def _cache_row(snapshot: SystemSnapshot, box_width: int) -> tuple[str, str]:
+    """The RAM detail: cache, plus buffers while it fits — degraded before it ever wraps.
+
+    A wrapped secondary row would push the history sparkline out of a 64-column window for no
+    information gain (the buffers tail is context, the cache number is the content), so the
+    tail gives way to width exactly like the net totals do.
+    """
+    cache = human_bytes(snapshot.memory_cached)
+    buffers = human_bytes(snapshot.memory_buffers)
+    full = _("{cache}  buffers {buffers}").format(cache=cache, buffers=buffers)
+    plain = full if _fits(box_width, "metrics", full) else _("{cache}").format(cache=cache)
+    return value_row("metrics", _("cache"), escape(plain), plain)
+
+
+def _disk_units(snapshot: SystemSnapshot, box_width: int) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Per mount: a bar row labelled by the mount, then its total/used/free detail line.
+
+    The rates the owner's sketch named (disk read/write) are not what the service samples —
+    the 30-second disk cadence answers *usage*; I/O rates would need `/proc/diskstats` deltas,
+    a new data class this chunk's service budget forbids. Usage lines ship; the rates are
+    reported as declined, not faked (§6).
+    """
+    units: list[tuple[str, list[tuple[str, str]]]] = []
+    for disk in snapshot.disks:
+        label = fit(disk.mount, GUTTERS["disk"] - 1)
+        if disk.error:
+            # An error row is not a bar row — it owes nothing to the bar column, so the mount
+            # gets its real room here (§6: the error is the most important text in the box).
+            units.append(("disk-bar", [value_row(
+                "disk", escape(fit(disk.mount, 14)), f"[yellow]{escape(disk.error)}[/yellow]",
+                f"{fit(disk.mount, 14)} {disk.error}",
+            )]))
+            continue
+        units.append(("disk-bar", [bar_row("disk", escape(label), disk.percent, box_width)]))
+        total, used, free = human_bytes(disk.total), human_bytes(disk.used), human_bytes(disk.free)
+        # The three numbers the owner named, degraded segment by segment instead of wrapping:
+        # `used` is the segment that must always survive a narrow box. Every wording is a
+        # marked template carrying the byte strings as data slots (§11 P21).
+        candidates = (
+            _("total {total}  used {used}  free {free}").format(total=total, used=used, free=free),
+            _("total {total}  used {used}").format(total=total, used=used),
+            _("used {used}  free {free}").format(used=used, free=free),
+            _("used {used}").format(used=used),
         )
-        plain = f"{snapshot.hostname}  {strip_control(snapshot.system_name)}"
-        return [[(markup, plain)]]
-    if name == "cpu":
-        return [cpu_rows(snapshot, width)]
-    if name == "load":
-        return [load_row(snapshot)] if not _wide(width) else []
-    if name == "cores":
-        return core_rows(snapshot, width)
-    if name == "mem":
-        return [memory_rows(snapshot, width)]
-    if name == "detail":
-        return [memory_detail_row(snapshot)]
-    if name == "swap":
-        return [swap_row(snapshot, width)]
-    if name == "disk":
-        return [[row] for row in disk_rows(snapshot)]
-    if name == "net":
-        return [net_row(snapshot)]
-    if name == "temp":
-        return [temp_row(snapshot)]
-    if name == "up":
-        return [up_row(snapshot, history, width)]
-    raise AssertionError(f"unknown fold unit {name!r}")  # pragma: no cover - table-driven
+        plain = next((text for text in candidates if _fits(box_width, "disk", text)), candidates[-1])
+        units.append(("disk-detail", [value_row("disk", "", escape(plain), plain)]))
+    return units
 
 
-def _cost(rows: list[tuple[str, str]], width: int) -> int:
-    """Screen rows a unit needs at this width — a row that wraps costs what it wraps to (§8)."""
-    if width <= 0:  # pragma: no cover - defensive: a zero-width box renders nothing anyway
+def _net_units(snapshot: SystemSnapshot, box_width: int) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Down and up: the current rate, and since-boot totals when the row has room.
+
+    One atomic unit: the Network box shows both rates or none — half a link pair is the kind of
+    half-answer the §6 rule refuses. The `(total)` tail is per-row degradation, handled by width.
+    """
+    rows: list[tuple[str, str]] = []
+    for label, rate, total in (
+        (_("down"), snapshot.net_rx_rate, snapshot.net_rx_bytes),
+        (_("up"), snapshot.net_tx_rate, snapshot.net_tx_bytes),
+    ):
+        shown = format_rate(rate)
+        tail = f"  ({human_bytes(total)})" if total is not None else ""
+        room = box_width - GUTTERS["net"] - 1
+        keep_tail = bool(tail) and len(shown + tail) <= max(room, len(shown))
+        text = shown + (tail if keep_tail else "")
+        rows.append(value_row("net", label, escape(shown) + (escape(tail) if keep_tail else ""), text))
+    return [("net", rows)]
+
+
+# -- the plan ---------------------------------------------------------------------------
+
+
+@dataclass
+class Report:
+    """The whole monitor for one size: per-section rows, layout mode, sparkline visibility.
+
+    The view renders this literally — `display` per box, `layout` direction per mode, text only
+    when a section's rows moved — so the fold logic lives once, in a pure structure a test can
+    read field by field.
+    """
+
+    sections: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    columns: bool = False
+    spark: bool = False
+
+    def text(self, section: str) -> str:
+        return "\n".join(markup for markup, _plain in self.sections.get(section, []))
+
+
+def _rows_cost(rows: list[tuple[str, str]], box_width: int) -> int:
+    """Screen rows a set of rows costs: every row, every wrap, honest (§8's budget discipline)."""
+    if box_width <= 0:  # pragma: no cover - defensive
         return len(rows)
-    return sum(max(1, math.ceil(len(plain) / width)) for _markup, plain in rows)
+    return sum(max(1, math.ceil(len(plain) / box_width)) for _markup, plain in rows)
+
+
+def _section_rows(units: list[tuple[str, list[tuple[str, str]]]]) -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    for _key, rows_of_unit in units:
+        rows.extend(rows_of_unit)
+    return rows
+
+
+def _layout_cost(
+    kept: dict[str, list[tuple[str, list[tuple[str, str]]]]],
+    columns: bool,
+    box_widths: dict[str, int],
+    spark: bool,
+) -> int:
+    """Rows the kept sections occupy at this mode: boxes (chrome + rows), columns take max."""
+    def column_total(names: tuple[str, ...]) -> int:
+        total = 0
+        for name in names:
+            units = kept.get(name) or []
+            if not units:
+                continue
+            total += BOX_BORDER + _rows_cost(_section_rows(units), box_widths[name])
+        return total
+
+    if columns:
+        body = max(column_total(COLUMNS["left"]), column_total(COLUMNS["right"]))
+    else:
+        body = column_total(SECTION_ORDER)
+    return body + (SPARK_COST if spark else 0)
+
+
+def _relocate_uptime(
+    kept: dict[str, list[tuple[str, list[tuple[str, str]]]]], snapshot: SystemSnapshot, history: tuple[float, ...],
+    box_widths: dict[str, int]
+) -> None:
+    """Floor rule: when only the identity-poor System row is up, it rides the bars box.
+
+    The ladder ends at CPU + RAM + uptime (owner's floor). Uptime lives in System; when every
+    other System row has folded away, keeping a whole box (2 border rows) to show one line
+    would *cost* the floor its bars — so the line moves into the bars box instead. Same value,
+    same label, one fewer box.
+    """
+    system_units = kept.get("system") or []
+    if [key for key, _rows in system_units] != ["up"]:
+        return
+    kept["system"] = []
+    metrics_units = kept.setdefault("metrics", [])
+    up_rows = _up_lines(snapshot, history, room=box_widths["metrics"], section="metrics")
+    metrics_units.append(("up", up_rows))
 
 
 def plan_report(
@@ -389,50 +497,96 @@ def plan_report(
     *,
     width: int = 78,
     height: int = 99,
-) -> tuple[str, bool]:
-    """The whole report for one size: (text, sparkline_visible).
+) -> Report:
+    """The boxed report for one size — pure, deterministic, testable rung by rung.
 
-    Pure and deterministic: units are kept greedily, highest fold priority first, until the
-    height budget is spent; the text then re-emits them in display order. `width` shapes the
-    bar cells and the row templates, and enters the budget as real wrapped-row counts, so a
-    row that would clip is *costed* at its wrap — the fold answer is honest at every size.
-    The sparkline is a unit like any other; its visibility returns so the view can fold the
-    widget itself (CSS `display`, not DOM churn).
+    `width` picks the arrangement (two columns at/above `TWO_COL_INNER`, otherwise one stack —
+    the horizontal fold happens *before* any row is lost); `height` then removes fold units in
+    `FOLD_HIDDEN_FIRST` order — the sparkline first, per-core rows next (cpu15 before cpu0) —
+    re-costing the real layout (boxes, chrome, wrapped rows, column max) after every single
+    drop. If the ladder bottoms out above the floor, the rows give way inside the bars box
+    itself: uptime, then RAM, and the CPU bar is the last row the monitor ever gives up.
     """
     if snapshot is None:
-        # P2's empty state, unchanged: one honest line, and no sparkline to buy rows for.
-        return "[dim]" + _("no sample taken yet") + "[/dim]", False
-    units: list[tuple[str, list[tuple[str, str]], int]] = []
-    for name in reversed(FOLD_HIDDEN_FIRST):  # kept first = hidden last = most essential
-        if name == "spark":
-            units.append((name, [], SPARK_COST))
+        # P2's empty state, boxed: the bars box alone says it, nothing else composes.
+        line = "[dim]" + _("no sample taken yet") + "[/dim]"
+        return Report(sections={"metrics": [(line, line)]}, columns=False, spark=False)
+
+    columns = width >= TWO_COL_INNER
+    box_width = (width // 2 if columns else width) - BOX_CHROME
+    box_widths = {name: max(8, box_width) for name in SECTION_ORDER}
+
+    kept: dict[str, list[tuple[str, list[tuple[str, str]]]]] = {
+        "system": _system_units(snapshot, history, box_widths["system"]),
+        "metrics": _metrics_units(snapshot, history, box_widths["metrics"]),
+        "disk": _disk_units(snapshot, box_widths["disk"]),
+        "net": _net_units(snapshot, box_widths["net"]),
+    }
+    spark = True
+
+    def cost(show_spark: Optional[bool] = None) -> int:
+        return _layout_cost(kept, columns, box_widths, spark if show_spark is None else show_spark)
+
+    def drop_unit(key: str) -> bool:
+        """Remove the first (or for cores, last) unit of this fold id. True if one went."""
+        for units in kept.values():
+            positions = range(len(units) - 1, -1, -1) if key == "core" else range(len(units))
+            for position in positions:
+                if units[position][0] == key:
+                    del units[position]
+                    return True
+        return False
+
+    while cost() > height:
+        if spark:
+            spark = False  # the history row is the first thing a short window drops
             continue
-        for piece in _unit_rows(name, snapshot, history, width):
-            units.append((name, piece, _cost(piece, width)))
-    budget = max(0, height)
-    kept: list[tuple[str, list[tuple[str, str]]]] = []
-    for name, piece, cost in units:
-        if cost > budget:
-            continue
-        budget -= cost
-        kept.append((name, piece))
-    text_rows: list[str] = []
-    for section in DISPLAY_ORDER:
-        for name, piece in kept:
-            if name == section:
-                text_rows.extend(markup for markup, _plain in piece)
-    return "\n".join(text_rows), any(name == "spark" for name, _piece in kept)
+        moved = False
+        for key in FOLD_HIDDEN_FIRST:
+            if key == "spark":
+                continue
+            if drop_unit(key):
+                moved = True
+                break
+        if not moved:
+            break  # nothing foldable remains; the clamp below shaves the bars box itself
+    _relocate_uptime(kept, snapshot, history, box_widths)
+    if not spark and cost() <= height - SPARK_COST:
+        spark = True  # the relocation freed rows; the history row earns its place back
+    if cost() > height:
+        # Harder than the floor: shave inside the bars box, uptime first, RAM next; the CPU
+        # bar row is the last thing on this screen.
+        for units_key in ("up", "mem"):
+            while cost() > height:
+                if not drop_unit(units_key):
+                    break
+        while cost() > height:
+            for units in kept.values():
+                if units and units[0][0] == "cpu":
+                    del units[0]
+                    break
+            else:
+                break
+    sections = {name: _section_rows(units) for name, units in kept.items() if units}
+    return Report(sections=sections, columns=columns, spark=spark)
 
 
 def format_metrics(snapshot: Optional[SystemSnapshot], history: tuple[float, ...] = ()) -> str:
-    """The full-fold report text — P2's entry point, same signature, now with bars.
+    """The full stacked report as one text block — P2's pure entry point, kept alive.
 
-    The pinned P2 assertions hold through it: every label wording, every `?` gap, every escape
-    is the string the old readout printed, with the visual lines added beside them. Size-free by
-    design (`width=78, height=999`: every unit fits, so this is the whole report): the pure-text
-    tests and the panel-agreement tests call it without a mounted widget, while the view reaches
-    for `plan_report` for the size-aware fold.
+    The boxed borders are the *view's* chrome (Textual paints them), so this flattened form
+    carries plain title lines where the boxes' would be; every row template, gutter, threshold
+    and degradation rule is the mounted one, byte for byte — what the tests read here is what
+    the screen shows there.
     """
     if snapshot is None:
         return "[dim]" + _("no sample taken yet") + "[/dim]"
-    return plan_report(snapshot, history, width=78, height=999)[0]
+    report = plan_report(snapshot, history, width=78, height=999)
+    blocks: list[str] = []
+    for name in SECTION_ORDER:
+        rows = report.sections.get(name)
+        if not rows:
+            continue
+        head = f"[b]{escape(SECTION_TITLES[name])}[/b]"
+        blocks.append("\n".join([head] + [markup for markup, _plain in rows]))
+    return "\n".join(blocks)

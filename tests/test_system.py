@@ -29,9 +29,11 @@ from nhsd.services.system import (
     parse_loadavg,
     parse_meminfo,
     parse_net_dev,
+    parse_cpu_model,
     parse_os_release,
     parse_stat,
     parse_stat_cores,
+    probe_route_ip,
     parse_uptime,
     rate_since,
     swap_summary,
@@ -264,7 +266,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         self.os_release.write_text(OS_RELEASE, encoding="utf-8")
         self.service = SystemService(
             self.owner, SystemSettings(), proc_root=self.proc, os_release_path=self.os_release,
-            thermal_root=self.root / "no-thermal",
+            thermal_root=self.root / "no-thermal", ip_probe=lambda: None,
             hostname="testbox", mounts=(str(self.root),),
         )
         self.samples = self.observe(self.service.system_changed)
@@ -305,7 +307,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         clock = [1000.0]
         service = SystemService(
             self.owner, SystemSettings(), proc_root=self.proc, os_release_path=self.os_release,
-            thermal_root=self.root / "no-thermal",
+            thermal_root=self.root / "no-thermal", ip_probe=lambda: None,
             mounts=("/nhsd-not-a-mount",), monotonic=lambda: clock[0],
         )
         first = await service.refresh()
@@ -329,7 +331,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
     async def test_unreadable_mount_is_reported_not_raised(self):
         service = SystemService(
             self.owner, SystemSettings(), proc_root=self.proc, os_release_path=self.os_release,
-            thermal_root=self.root / "no-thermal",
+            thermal_root=self.root / "no-thermal", ip_probe=lambda: None,
             mounts=("/definitely/not/a/mount",),
         )
         snapshot = await service.refresh()
@@ -340,7 +342,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         settings = SystemSettings(disk_timeout_seconds=0.05, disk_seconds=0.0)
         service = SystemService(
             self.owner, settings, proc_root=self.proc, os_release_path=self.os_release,
-            thermal_root=self.root / "no-thermal",
+            thermal_root=self.root / "no-thermal", ip_probe=lambda: None,
             mounts=(str(self.root),),
         )
 
@@ -360,7 +362,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         empty.mkdir()
         service = SystemService(
             self.owner, SystemSettings(), proc_root=empty, os_release_path=self.root / "missing",
-            thermal_root=self.root / "no-thermal",
+            thermal_root=self.root / "no-thermal", ip_probe=lambda: None,
         )
         snapshot = service.read_now()
         self.assertIsNone(snapshot.cpu_percent)
@@ -385,7 +387,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         # legitimately change disk usage and therefore legitimately publish.
         service = SystemService(
             self.owner, SystemSettings(), proc_root=self.proc, os_release_path=self.os_release,
-            thermal_root=self.root / "no-thermal",
+            thermal_root=self.root / "no-thermal", ip_probe=lambda: None,
             mounts=("/nhsd-not-a-mount",),
         )
         seen = self.observe(service.system_changed)
@@ -434,7 +436,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         """The display key carries the new fields, so the one signal stays the one source."""
         service = SystemService(
             self.owner, SystemSettings(), proc_root=self.proc, os_release_path=self.os_release,
-            thermal_root=self.root / "no-thermal", mounts=("/nhsd-not-a-mount",),
+            thermal_root=self.root / "no-thermal", ip_probe=lambda: None, mounts=("/nhsd-not-a-mount",),
         )
         seen = self.observe(service.system_changed)
         with mock.patch("nhsd.services.system.os.getloadavg", return_value=(0.0, 0.0, 0.0)):
@@ -461,7 +463,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         settings = SystemSettings(history_samples=3)
         service = SystemService(
             self.owner, settings, proc_root=self.proc, os_release_path=self.os_release,
-            thermal_root=self.root / "no-thermal",
+            thermal_root=self.root / "no-thermal", ip_probe=lambda: None,
             mounts=(str(self.root),),
         )
         for _ in range(10):
@@ -474,7 +476,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
     async def test_history_length_follows_config(self):
         service = SystemService(
             self.owner, SystemSettings(history_samples=2), proc_root=self.proc,
-            os_release_path=self.os_release, thermal_root=self.root / "no-thermal",
+            os_release_path=self.os_release, thermal_root=self.root / "no-thermal", ip_probe=lambda: None,
         )
         self.assertEqual(service.cpu_history.maxlen, 2)
 
@@ -596,7 +598,7 @@ class ThermalReadTest(unittest.TestCase):
     def service(self, thermal_root) -> SystemService:
         return SystemService(
             mock.Mock(), SystemSettings(), proc_root=self.proc,
-            os_release_path=self.root / "missing", thermal_root=thermal_root,
+            os_release_path=self.root / "missing", thermal_root=thermal_root, ip_probe=lambda: None,
         )
 
     def make_zone(self, name: str, type_text=None, temp_text=None) -> None:
@@ -643,6 +645,167 @@ class ThermalReadTest(unittest.TestCase):
             self.make_zone(f"thermal_zone{index}", f"zone{index}\n", "30000")
         snapshot = self.service(self.root / "thermal").read_now()
         self.assertLessEqual(len(snapshot.thermal), THERMAL_ZONE_LIMIT)
+
+
+class CpuIdentityTest(unittest.TestCase):
+    """2026-12-04 pass 2, field 1: the CPU model line — parsed pure, read once, cached."""
+
+    def test_model_name_wins_on_x86(self):
+        text = "processor\t: 0\nmodel\t: 154\nmodel name\t: Intel(R) Celeron(R) J6412 @ 2.00GHz\n"
+        self.assertEqual(parse_cpu_model(text), "Intel(R) Celeron(R) J6412 @ 2.00GHz")
+
+    def test_hardware_line_on_classic_arm(self):
+        self.assertEqual(parse_cpu_model("Hardware\t: BCM2835\n"), "BCM2835")
+
+    def test_device_tree_model_line(self):
+        # The capital-M `Model` line device-tree kernels print — x86's lowercase numeric
+        # `model` field must not be mistaken for a name.
+        self.assertEqual(parse_cpu_model("Model\t\t: Raspberry Pi 4 Model B Rev 1.2\n"),
+                         "Raspberry Pi 4 Model B Rev 1.2")
+        self.assertIsNone(parse_cpu_model("model\t: 154\nvendor_id\t: GenuineIntel\n"))
+
+    def test_absent_lines_answer_none_not_empty(self):
+        self.assertIsNone(parse_cpu_model(""))
+        self.assertIsNone(parse_cpu_model("processor\t: 0\nBogoMIPS\t: 48.00\n"))
+
+    def test_control_characters_never_survive_the_parse(self):
+        self.assertNotIn("\x1b", parse_cpu_model("model name\t: evil\x1b[31mname\n"))
+
+    def test_the_service_reads_cpuinfo_once_and_caches(self):
+        tmp = tempfile.mkdtemp(prefix="nhsd-identity-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = Path(tmp)
+        proc = root / "proc"
+        write_proc(proc, "stat", STAT_TWO_SAMPLES)
+        write_proc(proc, "meminfo", "MemTotal: 1 kB\n")
+        write_proc(proc, "uptime", "1.0 1.0\n")
+        write_proc(proc, "cpuinfo", "processor\t: 0\nmodel name\t: Cached Speedster\n")
+        service = SystemService(
+            mock.Mock(), SystemSettings(), proc_root=proc, os_release_path=root / "gone",
+            thermal_root=root / "no-thermal", ip_probe=lambda: None,
+        )
+        first = service.read_now()
+        self.assertEqual(first.cpu_model, "Cached Speedster")
+        # The one-time read is the whole cost story (§8): delete the file, the cache answers.
+        (proc / "cpuinfo").unlink()
+        self.assertEqual(service.read_now().cpu_model, "Cached Speedster")
+
+    def test_missing_cpuinfo_is_none_and_never_an_error_entry(self):
+        tmp = tempfile.mkdtemp(prefix="nhsd-identity-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = Path(tmp)
+        proc = root / "proc"
+        write_proc(proc, "stat", "cpu  1 0 1 1\n")
+        write_proc(proc, "meminfo", "MemTotal: 1 kB\n")
+        write_proc(proc, "uptime", "1.0 1.0\n")
+        service = SystemService(
+            mock.Mock(), SystemSettings(), proc_root=proc, os_release_path=root / "gone",
+            thermal_root=root / "no-thermal", ip_probe=lambda: None,
+        )
+        snapshot = service.read_now()
+        self.assertIsNone(snapshot.cpu_model)   # the view prints n/a; nothing crashed, §6
+        self.assertEqual(snapshot.errors, ())
+
+
+class RouteIpTest(unittest.TestCase):
+    """2026-12-04 pass 2, field 2: the IP without a blocking call — seam first, box second."""
+
+    def test_the_injected_probe_feeds_the_snapshot(self):
+        tmp = tempfile.mkdtemp(prefix="nhsd-ip-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = Path(tmp)
+        proc = root / "proc"
+        write_proc(proc, "stat", "cpu  1 0 1 1\n")
+        write_proc(proc, "meminfo", "MemTotal: 1 kB\n")
+        service = SystemService(
+            mock.Mock(), SystemSettings(), proc_root=proc, os_release_path=root / "gone",
+            thermal_root=root / "no-thermal", ip_probe=lambda: "10.1.2.3",
+        )
+        self.assertEqual(service.read_now().ip_address, "10.1.2.3")
+
+    def test_a_probe_that_fails_answers_none_and_the_sweep_survives(self):
+        tmp = tempfile.mkdtemp(prefix="nhsd-ip-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = Path(tmp)
+        proc = root / "proc"
+        write_proc(proc, "stat", "cpu  1 0 1 1\n")
+        write_proc(proc, "meminfo", "MemTotal: 1 kB\n")
+
+        write_proc(proc, "uptime", "1.0 1.0\n")
+
+        def refusing() -> str:
+            raise OSError("network down")
+
+        service = SystemService(
+            mock.Mock(), SystemSettings(), proc_root=proc, os_release_path=root / "gone",
+            thermal_root=root / "no-thermal", ip_probe=refusing,
+        )
+        snapshot = service.read_now()
+        self.assertIsNone(snapshot.ip_address)
+        self.assertEqual(snapshot.errors, ())  # an absent IP is a gap, not a fault (§6)
+
+    def test_a_box_without_a_route_probes_again_until_it_answers(self):
+        tmp = tempfile.mkdtemp(prefix="nhsd-ip-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = Path(tmp)
+        proc = root / "proc"
+        write_proc(proc, "stat", "cpu  1 0 1 1\n")
+        write_proc(proc, "meminfo", "MemTotal: 1 kB\n")
+        calls = []
+
+        def flaky() -> Optional[str]:
+            calls.append(1)
+            return None if len(calls) < 3 else "192.168.0.9"
+
+        service = SystemService(
+            mock.Mock(), SystemSettings(), proc_root=proc, os_release_path=root / "gone",
+            thermal_root=root / "no-thermal", ip_probe=flaky,
+        )
+        self.assertIsNone(service.read_now().ip_address)
+        self.assertIsNone(service.read_now().ip_address)
+        self.assertEqual(service.read_now().ip_address, "192.168.0.9")
+        calls_before = len(calls)
+        self.assertEqual(service.read_now().ip_address, "192.168.0.9")
+        self.assertEqual(len(calls), calls_before, "a cached address is never re-probed (§8)")
+
+    def test_the_real_probe_returns_promptly_or_not_at_all(self):
+        """The blocking policy, verified against the kernel: microseconds, never a wait.
+
+        A UDP connect to a literal address is a route-table lookup — this asserts the cost
+        class (a generous 50 ms against a measured ~0.1 ms) rather than any address value, so
+        it stays true with or without a network, and false for anything that could block.
+        """
+        start = time.perf_counter()
+        answer = probe_route_ip()
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        self.assertTrue(answer is None or isinstance(answer, str))
+        self.assertLess(elapsed_ms, 50.0, f"route probe took {elapsed_ms:.1f} ms")
+
+    def test_a_new_identity_value_moves_the_publish_key(self):
+        # The boot-with-no-network case: the sweep gains its address later, and the UI must
+        # see that change through the same one signal (display_key carries both fields).
+        tmp = tempfile.mkdtemp(prefix="nhsd-ip-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        root = Path(tmp)
+        proc = root / "proc"
+        write_proc(proc, "stat", STAT_TWO_SAMPLES)
+        write_proc(proc, "meminfo", MEMINFO)
+        write_proc(proc, "cpuinfo", "model name\t: Late Speedster\n")
+        answers = iter([None, None, "172.16.0.5"])
+        service = SystemService(
+            mock.Mock(), SystemSettings(), proc_root=proc, os_release_path=root / "gone",
+            thermal_root=root / "no-thermal",
+            ip_probe=lambda: next(answers, None),
+        )
+        first = service.read_now()
+        second = service.read_now()
+        self.assertIsNone(first.ip_address)
+        self.assertIsNone(second.ip_address)
+        self.assertEqual(second.display_key(), second.display_key())
+        third = service.read_now()
+        self.assertEqual(third.ip_address, "172.16.0.5")
+        self.assertNotEqual(third.display_key(), second.display_key(),
+                            "a late-resolving identity must publish (§8 change detection)")
 
 
 class SystemServiceRealProcTest(ServiceHarness):

@@ -109,6 +109,7 @@ class DashboardHarness(ServiceHarness):
             proc_root=proc,
             os_release_path=root / "os-release",
             thermal_root=root / "no-thermal",  # 2026-12-04: the synthetic box has no zones
+            ip_probe=lambda: None,  # pass 2: no real network stack in hermetic tests
             hostname="testhost",
             mounts=(str(root) if live_disk else "/nhsd-not-a-mount",),
         )

@@ -92,6 +92,7 @@ class WidgetHarness(ServiceHarness):
             proc_root=proc,
             os_release_path=release,
             thermal_root=root / "no-thermal",  # 2026-12-04: the synthetic box has no zones
+            ip_probe=lambda: None,  # pass 2: no real network stack in hermetic tests
             hostname="testhost",
         )
 

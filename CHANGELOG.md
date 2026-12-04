@@ -7,6 +7,45 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release refinement — the System monitor gets boxed sections, one gutter, two columns (2026-12-04)
+
+* **What.** Pass 2 on the same day, the owner's sketch: the four sections (**System**, **CPU &
+  RAM**, **Disk**, **Network**) became bordered boxes drawn with *Textual's own* `border: round` +
+  `border_title` (the IDE shortcut sheet's mechanism — zero hand-drawn box characters in content),
+  arranged 2×2 (System | Disk over CPU & RAM | Network) and stacking to one column below the
+  threshold *before any row is lost*. The sketch's bars box was titled "RAM" while listing CPU
+  bars in it; the title says CPU & RAM, because a frame must not mislabel its own contents.
+* **The alignment fix, structural.** The reported defect — the aggregate cpu bar starting at a
+  different column than the `cpuN` rows because load/cores shared its line — is retired by design:
+  load and core count got rows of their own, and every section now owns ONE label gutter, ONE bar
+  cell count and ONE right-aligned value slot, so every bar in a box (and every padded `n/a` gap)
+  starts and ends at the same column. Tests measure the first block glyph of every drawn bar row
+  per section at seven widths — the invariant is asserted, not promised.
+* **The fold, redefined and rung-tested.** Sparkline folds first, then per-core rows one at a time
+  (newest first), IP, model, temp, host/OS, network, disk detail/bars, swap, RAM breakdown, load,
+  core count; the 32×8 floor is the bars box alone with CPU, RAM and uptime — uptime relocates
+  from the folded System box rather than being dropped. Rows that would wrap degrade their tail
+  segment (buffers, net totals, disk segments) or the bar itself instead of pushing rows around.
+  The declared default moves to the audited (64, 26); the interval names and the app's
+  three-file cap are untouched.
+* **Two service fields, and only those.** `cpu_model` (one cached `/proc/cpuinfo` read:
+  `model name`/`Hardware`/`Model`, absent → `n/a`) and `ip_address` (UDP `connect()` to a literal
+  address — a kernel FIB lookup, no packet, no DNS, cannot block; measured 0.03–0.12 ms; injected
+  seam keeps every hermetic test off the network stack; cached on success, retried after a boot
+  without a route). Disk read/write rates: **declined** — the service samples usage, not I/O
+  counters, and this chunk's budget was two fields.
+* **Tests.** `tests/test_apps.py` 82 → **85** and `tests/test_system.py` 80 → **92**; the pass-1
+  layout pins were retargeted *by name* (the every-metric list, the missing-metric rows, the disk
+  row's three segments at wide/degraded widths, the mounted box queries, the n/a-slot test, the
+  fold ladder rewritten for `Report`, the live window rungs at 64×26 / 32×8 / 64×30) — none
+  weakened, several strengthened (exact floor row lists, box visibility per rung, gap-row widths).
+  Targeted runs: apps 85 OK; system+metric+dashboard+architecture+registry 242 OK; workspace +
+  tray + session + tiles + startmenu + cli + version 181 OK (1 pre-existing skip); settings_app
+  69 OK. The pass-1 timer guard passes over the new view unchanged; the pinned interval set is
+  untouched. Full suite not run again for the same recorded reason: a concurrent installer agent
+  works in this tree (`install.sh`, `tests/test_installer.py` carry their uncommitted edits).
+
+
 ## Post-release enhancement — the System app becomes a visual monitor (2026-12-04)
 
 * **What shipped.** `ctrl+s` now opens bars, not a list: an aggregate CPU bar, a labelled bar per

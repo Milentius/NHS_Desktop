@@ -21,7 +21,11 @@ read already parsed, and thermal zones from `/sys/class/thermal` — every zone 
 its own `type` file, never a hardcoded zone path, because zone numbering is not a kernel API (an
 absent root is normal on containers and degrades to an empty tuple, not an error). All of it rides the
 one `nhsd-system` sweep; nothing here starts a timer, and absent values stay `None` so the UI can
-print an honest `n/a` instead of a fabricated zero.
+print an honest `n/a` instead of a fabricated zero. The 2026-12-04 visual pass 2 added exactly two
+more fields and no other machinery: the CPU model name (one cached `/proc/cpuinfo` read — identity
+does not move between sweeps) and the route-selected IPv4 address (`probe_route_ip`: a UDP
+`connect()` to a *literal* address is a kernel FIB lookup — no packet, no DNS, cannot block,
+measured 0.03–0.12 ms on the box; injectable so tests never ask the network stack).
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable, Optional
+from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
 from textual.signal import Signal
 
@@ -138,6 +142,14 @@ class SystemSnapshot:
     memory_buffers: Optional[int] = None
     memory_cached: Optional[int] = None
     thermal: tuple[ThermalZone, ...] = ()
+    # 2026-12-04 visual pass 2, the two identity fields (and the only other service additions):
+    # the CPU model line from `/proc/cpuinfo` (read once, cached; absent -> None -> the view's
+    # `n/a`), and the machine's own route-selected IPv4 address. The probe is a UDP `connect()`
+    # to a literal address — kernel route-table lookup only, no packet, no DNS, no syscall that
+    # can wait (measured on the box: 0.03–0.12 ms); it is also injectable so tests never touch
+    # the network stack's opinions.
+    cpu_model: Optional[str] = None
+    ip_address: Optional[str] = None
     errors: tuple[str, ...] = ()
 
     def display_key(self) -> tuple:
@@ -166,6 +178,8 @@ class SystemSnapshot:
             self.swap_total,
             self.swap_used,
             tuple((zone.name, round_or(zone.celsius, 1)) for zone in self.thermal),
+            self.cpu_model,
+            self.ip_address,
             tuple((disk.mount, round(disk.percent, 1), disk.error) for disk in self.disks),
             self.net_rx_bytes,
             self.net_tx_bytes,
@@ -375,6 +389,31 @@ def network_totals(tables: Iterable[dict[str, tuple[int, int]]]) -> tuple[int, i
     return rx, tx
 
 
+def probe_route_ip() -> Optional[str]:
+    """The address this machine would use for a default-route IPv4 peer — no packet, no DNS.
+
+    A UDP `connect()` to a **literal** address is a kernel routing-table lookup: it queues no
+    bytes, resolves nothing, and cannot block (measured on the SBC: 0.03–0.12 ms, and the same
+    answer with the socket in non-blocking mode). The selected address is the interface the box
+    actually talks on — which is the one an SSH user means by "its IP". No route (a box with no
+    network yet) is `None`, honestly, and the caller retries on a later sweep for free (§6).
+    """
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError:  # pragma: no cover - IPv4less kernels are exotic
+        return None
+    try:
+        sock.setblocking(False)
+        sock.connect(("8.8.8.8", 80))  # literal address: route lookup only, never contacted
+        address = sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    cleaned = strip_control(str(address)).split("%")[0]  # a link-local scope suffix is noise
+    return cleaned or None
+
+
 def rate_since(previous: Optional[int], current: Optional[int], seconds: float) -> Optional[float]:
     """Bytes per second between two counter reads; None if the counter moved backwards or time did not."""
     if previous is None or current is None or seconds <= 0:
@@ -383,6 +422,27 @@ def rate_since(previous: Optional[int], current: Optional[int], seconds: float) 
     if delta < 0:  # interface went away, or the counter wrapped
         return None
     return delta / seconds
+
+
+def parse_cpu_model(text: str) -> Optional[str]:
+    """The CPU's own name from `/proc/cpuinfo`: first `model name`, else `Hardware`, else `Model`.
+
+    x86 answers `model name`; classic ARM boards answered `Hardware`; device-tree kernels print
+    `Model`. First match wins per kind, in that order (the owner's named lines). The value is
+    untrusted machine text (§9): control characters are stripped here, escaping is the view's job.
+    A cpuinfo with none of the three (a modern ARM kernel, like the box this shipped on) is None —
+    the view prints `n/a`, never a guessed vendor string.
+    """
+    best: Optional[str] = None
+    for line in text.splitlines():
+        key, _, value = line.partition(":")
+        key = key.strip()
+        if key == "model name":
+            return strip_control(value.strip()) or None
+        if best is None and key in ("Hardware", "Model"):
+            cleaned = strip_control(value.strip())
+            best = cleaned or None
+    return best
 
 
 def parse_os_release(text: str) -> dict[str, str]:
@@ -428,6 +488,7 @@ class SystemService:
         proc_root: Path | str = DEFAULT_PROC_ROOT,
         os_release_path: Path | str = DEFAULT_OS_RELEASE,
         thermal_root: Path | str = DEFAULT_THERMAL_ROOT,
+        ip_probe: Optional[Callable[[], Optional[str]]] = None,
         mounts: Iterable[str] = DEFAULT_MOUNTS,
         hostname: Optional[str] = None,
         monotonic=time.monotonic,
@@ -436,6 +497,9 @@ class SystemService:
         self._proc = Path(proc_root)
         self._os_release = Path(os_release_path)
         self._thermal_root = Path(thermal_root)
+        # 2026-12-04 identity seam: the default probe is the stdlib UDP route lookup below;
+        # tests inject a callable so nothing here depends on the box's network stack (§6).
+        self._ip_probe = ip_probe if ip_probe is not None else probe_route_ip
         self._mounts = tuple(mounts) or DEFAULT_MOUNTS
         # Stripped, not just escaped: the panel does this to its own hostname and the system view
         # renders this one, so a non-printable from `uname` must not reach the terminal (§9).
@@ -446,6 +510,13 @@ class SystemService:
         self._snapshot: Optional[SystemSnapshot] = None
         self._previous_cpu: Optional[CpuTimes] = None
         self._previous_cpu_cores: Optional[tuple[tuple[int, CpuTimes], ...]] = None
+        # Identity cache (2026-12-04 pass 2): the cpuinfo read is one-shot — the machine's own
+        # name does not change between sweeps, and re-reading it every tick would be the second
+        # reader §8 forbids. The IP is cached on success only: a box that boots without a route
+        # gains its address the first later sweep that has one, for free.
+        self._cpu_model: Optional[str] = None
+        self._cpu_model_read = False
+        self._ip: Optional[str] = None
         self._previous_net: Optional[tuple[int, int]] = None
         self._previous_net_at: Optional[float] = None
         self._published_key: Optional[tuple] = None
@@ -542,6 +613,8 @@ class SystemService:
             swap_total=swap[0] if swap is not None else None,
             swap_used=swap[1] if swap is not None else None,
             thermal=self._thermal(),
+            cpu_model=self._read_cpu_model(),
+            ip_address=self._read_ip(),
             net_rx_bytes=rx_bytes,
             net_tx_bytes=tx_bytes,
             errors=tuple(errors),
@@ -618,6 +691,28 @@ class SystemService:
             if len(zones) >= THERMAL_ZONE_LIMIT:
                 break
         return tuple(zones)
+
+    def _read_cpu_model(self) -> Optional[str]:
+        """One `/proc/cpuinfo` read, cached for the service's whole life (§8: identity is static)."""
+        if not self._cpu_model_read:
+            text = self._read_text("cpuinfo")
+            self._cpu_model = parse_cpu_model(text) if text is not None else None
+            self._cpu_model_read = True
+        return self._cpu_model
+
+    def _read_ip(self) -> Optional[str]:
+        """The route-selected address, probed until it answers and then cached.
+
+        The probe itself cannot block (module-level docstring on `probe_route_ip`); an injected
+        one raising is treated as "no answer yet" — the sweep must never fail over an identity
+        field (§6), and the next tick tries again for free.
+        """
+        if self._ip is None:
+            try:
+                self._ip = self._ip_probe()
+            except (OSError, ValueError):
+                self._ip = None
+        return self._ip
 
     def _with_network_rates(self, snapshot: SystemSnapshot) -> SystemSnapshot:
         """Rates need a previous sample, so the first tick reports totals and no rate."""

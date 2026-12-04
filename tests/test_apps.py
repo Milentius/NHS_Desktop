@@ -20,6 +20,7 @@ additions mount those claims into a real DOM with the §8 diff discipline, and
 from __future__ import annotations
 
 import ast
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,12 +33,15 @@ from nhsd.apps.files.view import FilesView, format_row, summarize
 from nhsd.apps.system.bars import (
     BAR_EMPTY,
     BAR_FULL,
+    BOX_BORDER,
+    SPARK_COST,
+    TWO_COL_INNER,
     bar,
     level,
     plan_report,
     temp_level,
 )
-from nhsd.apps.system.view import SystemView, format_metrics
+from nhsd.apps.system.view import BOXES, SystemView, format_metrics
 from nhsd.app import NhsdApp
 from nhsd.services.files import EntryKind, FileService
 from nhsd.services.launcher import Launch, LauncherService, ProcessState
@@ -78,14 +82,25 @@ class FormatMetricsTest(unittest.TestCase):
         self.assertNotIn("0.0", text)
 
     def test_every_available_metric_is_rendered(self):
+        """Retargeted by name (2026-12-04 pass 2): the boxed one-line forms of the same metrics.
+
+        Every value P2 pinned is still pinned — one gutter per section simply moved where the
+        spaces sit: `cores 8` is the `cores    8` row, the mem wording became the aligned
+        `free     6.0G of 8.0G` row, and the section titles ride the flat form where the boxes'
+        borders carry them on screen. Nothing was dropped from the list; the list grew the new
+        identity rows.
+        """
         text = format_metrics(sample(), history=(1.0, 2.0, 3.0))
         for expected in (
             "sbc",
             "Debian GNU/Linux 13 (trixie)",
+            "System",              # the box titles, as plain lines in the flat form
+            "CPU & RAM",
+            "Network",             # ("Disk" is asserted in the disk cases: the sample has none)
             "12.5",
             "0.10",
-            "cores 8",
-            "6.0G free of 8.0G",
+            "cores    8",
+            "free     6.0G of 8.0G",
             "25.0",
             "1.0K/s",
             "512B/s",
@@ -93,6 +108,11 @@ class FormatMetricsTest(unittest.TestCase):
             "3 cpu samples",
         ):
             self.assertIn(expected, text, f"{expected!r} missing from:\n{text}")
+        # 2026-12-04 identity fields: honest `n/a` words for a fixture that has neither (the
+        # dim-markup form is what the flat text carries; the rows themselves must exist).
+        for label in ("model", "ip"):
+            line = next(l for l in text.splitlines() if l.startswith(label))
+            self.assertIn("n/a", line)
 
     def test_a_missing_metric_is_a_question_mark_not_a_fabricated_zero(self):
         text = format_metrics(
@@ -108,17 +128,34 @@ class FormatMetricsTest(unittest.TestCase):
                 net_tx_rate=None,
             )
         )
-        self.assertIn("cpu   ?%", text)
-        self.assertIn("load ?  ?  ?", text)
-        self.assertIn("mem   ? free of ?", text)
-        self.assertIn("net   down ?   up ?", text)
-        self.assertIn("up    ?", text)
+        # Retargeted by name (2026-12-04 pass 2): same claims, the aligned row forms. The
+        # meaning is strengthened, not loosened: every gap row must show BOTH the n/a bar
+        # slot and the ? value, and the sweep asserts no fabricated zero anywhere.
+        lines = text.splitlines()
+        cpu_row = next(line for line in lines if line.startswith("cpu"))
+        self.assertIn("n/a", cpu_row, f"cpu gap row: {cpu_row!r}")
+        self.assertTrue(cpu_row.rstrip().endswith("?"), f"cpu row must keep its number: {cpu_row!r}")
+        self.assertIn("load     ?  ?  ?", text)
+        mem_row = next(line for line in lines if line.startswith("mem"))
+        self.assertIn("n/a", mem_row)
+        self.assertIn("free     ? of ?", text)
+        self.assertIn("up     ?", text)
+        self.assertIn("down   ?", text)
         self.assertNotIn("0.0%", text)
 
     def test_a_disk_row_shows_usage(self):
-        text = format_metrics(sample(disks=(DiskUsage("/", 1000, 400, 600, 40.0),)))
-        self.assertIn("disk  /", text)
+        # Retargeted by name (2026-12-04 pass 2): the mount is now the Disk box's bar label and
+        # its numbers move to the aligned detail line — full three-segment wording in a wide
+        # box, degraded (never wrapped) in a narrower one. Every value stays pinned at its rung.
+        disks = (DiskUsage("/", 1000, 400, 600, 40.0),)
+        text = format_metrics(sample(disks=disks))
+        self.assertIn("Disk", text)
         self.assertIn("40.0%", text)
+        self.assertIn("total 1000B", text)
+        self.assertIn("used 400B", text)
+        wide = plan_report(sample(disks=disks), (), width=120, height=999)
+        detail = next(plain for _m, plain in wide.sections["disk"] if not plain.lstrip().startswith(("/", "m")))
+        self.assertIn("free 600B", detail, f"wide detail row: {detail!r}")
 
     def test_a_disk_that_could_not_be_read_shows_the_kernel_error(self):
         text = format_metrics(
@@ -126,6 +163,7 @@ class FormatMetricsTest(unittest.TestCase):
         )
         self.assertIn("/mnt/nfs", text)
         self.assertIn("Stale file handle", text)
+        self.assertIn("Disk", text, "the error rides inside the titled Disk box")
 
     def test_untrusted_text_cannot_style_the_view_or_emit_control_characters(self):
         text = format_metrics(sample(hostname="[b]host[/b]", system_name="Linux\tafter"))
@@ -512,6 +550,7 @@ class ServiceViewHarness(ServiceHarness):
             proc_root=proc,
             os_release_path=release,
             thermal_root=root / "no-thermal",  # 2026-12-04: the synthetic box has no zones
+            ip_probe=lambda: None,  # pass 2: no real network stack in hermetic tests
             hostname="testhost",
         )
 
@@ -525,7 +564,9 @@ class SystemViewTest(ServiceViewHarness):
                 self.assertEqual(view.paints, 0, "compose renders once; paints counts signal writes")
                 await service.refresh()
                 await self.settle()
-            body = view.query_one("#system-metrics", Static).content
+            # Pass 2: identity lives in the System box (the border title says so); the bars box
+            # is the metrics section. Both boxes were written by the one delivery — one paint.
+            body = view.query_one("#monitor-system", Static).content
             self.assertIn("testhost", body)
             self.assertIn("Test Linux", body)
             self.assertEqual(view.paints, 1, "one change should cost exactly one DOM write")
@@ -564,7 +605,13 @@ class SystemViewTest(ServiceViewHarness):
                 await service.refresh()
                 await self.settle()
             self.assertEqual(view.paints, before + 1)
-            self.assertIn("976.6M free", view.query_one("#system-metrics", Static).content)
+            # Retargeted by name for pass 2: the value moved to the aligned `free` row of the
+            # bars box — same claim (the new free-memory number is rendered), stated exactly.
+            free_line = next(
+                line for line in view.query_one("#system-metrics", Static).content.splitlines()
+                if line.startswith("free")
+            )
+            self.assertIn("976.6M", free_line)
 
     async def test_the_sparkline_carries_the_cpu_history(self):
         with tempfile.TemporaryDirectory(prefix="nhsd-view-") as tmp:
@@ -593,18 +640,24 @@ class SystemViewTest(ServiceViewHarness):
             with mock.patch("os.getloadavg", return_value=(0.0, 0.0, 0.0)):
                 await service.refresh()
                 await self.settle()
-            body = view.query_one("#system-metrics", Static).content
+            # Pass 2 splits the report across the boxes; the assertions follow each value to
+            # its section, never weakened: same claims, plus the boxed placement itself.
+            metrics = view.query_one("#system-metrics", Static).content
+            system = view.query_one("#monitor-system", Static).content
             # Memory is the metric this fixture can show: 25 % used paints a real bar, and the
             # breakdown line says `?` for the meminfo lines the fixture never wrote.
-            self.assertIn(BAR_FULL, body)
-            self.assertIn(BAR_EMPTY, body)
-            self.assertIn("cache", body)
+            self.assertIn(BAR_FULL, metrics)
+            self.assertIn(BAR_EMPTY, metrics)
+            self.assertIn("cache", metrics)
             # CPU has no delta (one sample) and the box has no swap, no zones, no cores detail:
             # every gap says so out loud instead of drawing a zero bar (§6, rule 2).
-            self.assertIn("n/a", body)
-            self.assertIn("swap  n/a", body)
-            self.assertIn("temp  n/a", body)
-            self.assertNotIn(BAR_FULL * 24, body, "an absent metric must never fake a full bar")
+            self.assertIn("n/a", metrics)
+            swap_line = next(line for line in metrics.splitlines() if line.startswith("swap"))
+            self.assertIn("n/a", swap_line)          # markup carries the dim word, not the plain
+            self.assertNotIn(BAR_FULL, swap_line)
+            temp_line = next(line for line in system.splitlines() if line.startswith("temp"))
+            self.assertIn("n/a", temp_line)
+            self.assertNotIn(BAR_FULL * 24, metrics, "an absent metric must never fake a full bar")
 
     async def test_the_mounted_view_owns_no_timer(self):
         """Live half of the no-timer rule (§8, rule 1): the view's pump stays empty.
@@ -641,8 +694,15 @@ class SystemBarsTest(unittest.TestCase):
         self.assertEqual(plain.count(BAR_EMPTY), 10)
 
     def test_none_paints_n_a_never_an_empty_bar(self):
-        # An empty bar reads "0 %"; n/a reads "no answer". Rule 2's degradation, as a bar.
-        self.assertEqual(bar(None, 12), ("[dim]n/a[/dim]", "n/a"))
+        # An empty bar reads "0 %"; n/a reads "no answer". Rule 2's degradation, as a bar —
+        # retargeted by name for pass 2: the gap text pads into the bar slot, so an `n/a` row
+        # keeps the row's value column identical to a measured row (one gutter, gaps included).
+        markup, plain = bar(None, 12)
+        self.assertTrue(plain.startswith("n/a"))
+        self.assertEqual(len(plain), 12)
+        self.assertNotIn(BAR_FULL, plain)
+        self.assertNotIn(BAR_EMPTY, plain)
+        self.assertIn("[dim]", markup)
 
     def test_the_band_edges_are_pinned(self):
         self.assertEqual(level(59.9), "normal")
@@ -691,11 +751,16 @@ class SystemBarsTest(unittest.TestCase):
         self.assertIn("[yellow]", text, "70–85 °C is the elevated band")
 
     def test_a_no_swap_machine_says_none_and_an_unreadable_meminfo_says_n_a(self):
+        # Retargeted by name (2026-12-04 pass 2): the swap label sits in the metrics gutter,
+        # and the gap words arrive as dim markup — so both cases assert on the swap *row*.
         none_swap = format_metrics(sample(swap_total=0, swap_used=0))
-        self.assertIn("swap  none", none_swap)
-        self.assertNotIn("swap  █", none_swap)
+        row = next(line for line in none_swap.splitlines() if line.startswith("swap"))
+        self.assertIn("none", row)
+        self.assertNotIn(BAR_FULL, row)
+        self.assertNotIn(BAR_EMPTY, row)
         unknown = format_metrics(sample())  # the fixture sample never read swap at all
-        self.assertIn("swap  n/a", unknown)
+        row = next(line for line in unknown.splitlines() if line.startswith("swap"))
+        self.assertIn("n/a", row)
 
 
 class FilesViewTest(ServiceViewHarness):
@@ -920,10 +985,17 @@ class ProcessOutputTest(ServiceHarness):
 
 
 class SystemFoldTest(unittest.TestCase):
-    """The size ladder, as a pure function: what hides first, and what always survives."""
+    """The pass-2 fold: columns first, then the ladder, then the floor. Alignment on every rung.
 
-    def monitor(self, cores: int = 16) -> SystemSnapshot:
-        return sample(
+    Retargeted by name from pass 1's single-block ladder to the boxed shape: the same promises
+    (sparkline folds first, cores fold one row at a time in kernel order, the floor is CPU +
+    RAM + uptime) now hold per *section*, and two new invariants carry the defect this pass
+    fixes — every bar in a section starts at one identical column, and the horizontal collapse
+    happens before any row is lost.
+    """
+
+    def monitor(self, cores: int = 16, **overrides) -> SystemSnapshot:
+        base = dict(
             cpu_percent=42.0,
             cpu_per_core=tuple([10.0] * cores),
             swap_total=2**30,
@@ -933,62 +1005,167 @@ class SystemFoldTest(unittest.TestCase):
             memory_cached=1400 * 1024**2,
             thermal=(ThermalZone("cpu-thermal", 48.0),),
             disks=(DiskUsage("/", 1000, 400, 600, 40.0),),
+            cpu_model="Rockchip RK3588",
+            ip_address="10.0.0.7",
         )
+        base.update(overrides)
+        return sample(**base)
+
+    # -- the alignment invariant (THE acceptance criterion) --------------------------------
+
+    def test_every_bar_in_a_section_starts_at_one_column(self):
+        """The reported defect, pinned: the aggregate CPU bar and every cpuN bar share a column.
+
+        Measured on the rendered plain text at every width the WM can deliver, in every section
+        that draws bars: the first block glyph of a bar row must sit at the same index for all
+        rows of that section. Pass 1's aggregate row (load/cores on its tail, bar on the next
+        line) fails this shape by construction; pass 2's single gutter per section makes it
+        structural — the test just refuses to let it drift.
+        """
+        for width in (30, 40, 53, TWO_COL_INNER, 64, 78, 120):
+            for height in (999, 14, 7):
+                report = plan_report(self.monitor(), (), width=width, height=height)
+                for section, rows in report.sections.items():
+                    starts = set()
+                    for _markup, plain in rows:
+                        positions = [
+                            column
+                            for column in (plain.find(BAR_FULL), plain.find(BAR_EMPTY))
+                            if column >= 0
+                        ]
+                        if positions:
+                            starts.add(min(positions))
+                    self.assertTrue(
+                        len(starts) <= 1,
+                        f"bars misaligned in {section} at width {width} height {height}: {sorted(starts)}",
+                    )
+
+    def test_the_value_column_survives_the_gap_rows(self):
+        """An `n/a` bar is padded into the bar slot: a gap row is the same width as a read row.
+
+        The alignment invariant includes the honest gaps — cpu (no reading), cpu0 (no reading)
+        and mem (a real number) must all come to the identical column count, or the fold has
+        quietly two-track-indented the box whenever a sample cannot answer.
+        """
+        report = plan_report(
+            self.monitor(cpu_percent=None, cpu_per_core=(None, None)), (), width=78, height=999
+        )
+        by_label = {plain.split()[0]: plain for _m, plain in report.sections["metrics"]}
+        cpu, cpu0, mem = by_label["cpu"], by_label["cpu0"], by_label["mem"]
+        self.assertEqual(len(cpu), len(cpu0), f"{cpu!r} vs {cpu0!r}")
+        self.assertEqual(len(cpu), len(mem), f"{cpu!r} vs {mem!r}")
+        self.assertTrue(cpu.rstrip().endswith("?"), cpu)
+        self.assertIn("n/a", cpu)
+        self.assertNotIn(BAR_FULL, cpu)  # a gap never fakes blocks, padded or otherwise
+
+    # -- the ladder ------------------------------------------------------------------
 
     def test_the_floor_shape_is_two_bars_and_uptime(self):
-        """32×8 (content 30×5): CPU bars, RAM bars, uptime. Every number, no section clipped."""
-        text, spark = plan_report(self.monitor(), (1.0, 2.0), width=30, height=5)
-        rows = text.splitlines()
-        self.assertEqual(len(rows), 5)
-        self.assertTrue(rows[0].startswith("cpu"))
-        self.assertIn("42.0%", rows[0])
-        self.assertIn(BAR_EMPTY, rows[1])  # the CPU bar row
-        self.assertTrue(rows[2].startswith("mem"))
-        self.assertIn(BAR_EMPTY, rows[3])  # the RAM bar row
-        self.assertTrue(rows[4].startswith("up"))
-        self.assertFalse(spark)
-        self.assertNotIn("cpu0", text, "per-core detail is the first big thing to go")
+        """32×8 (content 30×5): the bars box alone — CPU row, RAM row, uptime. Nothing clipped."""
+        report = plan_report(self.monitor(), (1.0, 2.0), width=30, height=5)
+        self.assertEqual(list(report.sections), ["metrics"], "only the bars box survives the floor")
+        labels = [plain.split()[0] for _m, plain in report.sections["metrics"]]
+        self.assertEqual(labels, ["cpu", "mem", "up"])
+        self.assertTrue(report.sections["metrics"][0][1].startswith("cpu"))
+        self.assertIn("42.0%", report.sections["metrics"][0][1])
+        self.assertIn(BAR_EMPTY, report.sections["metrics"][0][1])
+        self.assertIn(BAR_EMPTY, report.sections["metrics"][1][1])
+        self.assertFalse(report.spark)
+        self.assertFalse(report.columns)
+
+    def test_two_columns_collapse_before_any_row_is_lost(self):
+        """The width axis: 2×2 to one stack with the SAME rows — nothing drops on width alone."""
+        wide = plan_report(self.monitor(), (), width=78, height=999)
+        self.assertTrue(wide.columns)
+        for narrow_width in (TWO_COL_INNER - 1, 40, 32):
+            narrow = plan_report(self.monitor(), (), width=narrow_width, height=999)
+            self.assertFalse(narrow.columns, f"{narrow_width} must be the stacked shape")
+            self.assertEqual(
+                set(narrow.sections), set(wide.sections), "no section lost on the width axis"
+            )
+            for section in wide.sections:
+                # Row COUNT is the invariant: tails (net totals, disk detail segments) degrade
+                # with width by design — rows are never lost to width alone.
+                self.assertEqual(
+                    len(wide.sections[section]), len(narrow.sections[section]),
+                    f"section {section} lost rows when only the width changed",
+                )
 
     def test_the_history_sparkline_folds_before_the_per_core_block(self):
         wide = self.monitor()
-        _text, spark = plan_report(wide, (), width=78, height=29)
-        self.assertTrue(spark, "a tall enough window shows the history row")
-        text, spark = plan_report(wide, (), width=78, height=27)
-        self.assertFalse(spark, "the sparkline is the first unit a tightening window drops")
-        self.assertIn("cpu15", text, "…while the core rows are still all there")
+        tall = plan_report(wide, (), width=78, height=999)
+        self.assertTrue(tall.spark, "a tall window shows the history row")
+        # One row below the full shape's cost: the sparkline goes, every core row stays.
+        full_cost = self._cost(tall, 78)
+        tight = plan_report(wide, (), width=78, height=full_cost - 1)
+        self.assertFalse(tight.spark, "the sparkline is the first thing a short window drops")
+        joined = "\n".join(plain for _m, plain in tight.sections["metrics"])
+        self.assertIn("cpu15", joined, "…and the per-core block folds only after it")
 
     def test_core_rows_fold_one_row_at_a_time_in_kernel_order(self):
-        text, _spark = plan_report(self.monitor(), (), width=78, height=22)
-        self.assertIn("cpu0", text)
-        self.assertNotIn("cpu12", text, "the rows that fit are the rows you see")
-        # …and what you see is a prefix, never a scatter: cpu12 gone means cpu13 is gone too.
-        for index in range(16):
-            if f"cpu{index}" not in text:
-                for later in range(index, 16):
-                    self.assertNotIn(f"cpu{later} ", text)
-                break
+        full = plan_report(self.monitor(), (), width=78, height=999)
+        base = self._cost(full, 78)
+        report = plan_report(self.monitor(), (), width=78, height=base - 4)
+        # The ladder spends the sparkline (SPARK_COST rows) before touching cores; the remaining
+        # two rows come off the END of the core block, never the middle and never cpu0.
+        self.assertFalse(report.spark)
+        labels = [plain.split()[0] for _m, plain in report.sections["metrics"]]
+        core_labels = [name for name in labels if re.fullmatch(r"cpu\d+", name)]
+        self.assertEqual(core_labels, [f"cpu{index}" for index in range(14)],
+                         "cores fold newest-first, in order, after the sparkline")
 
-    def test_the_fold_is_sane_at_every_height(self):
-        """No height produces more rows than it was given (each unit costs its wrapped rows)."""
-        for height in range(0, 34):
-            for width in (30, 45, 78):
-                text, _spark = plan_report(self.monitor(cores=4), (), width=width, height=height)
-                self.assertLessEqual(len(text.splitlines()), height)
+    def test_the_fold_is_sane_at_every_rung(self):
+        """No size produces more screen than it was given: chrome, wraps and all."""
+        for width in (30, 40, 53, TWO_COL_INNER, 78):
+            for height in range(0, 34):
+                report = plan_report(self.monitor(cores=4), (), width=width, height=height)
+                self.assertLessEqual(
+                    self._cost(report, width), max(height, 0),
+                    f"overflow at {width}x{height}: {self._cost(report, width)} > {height}",
+                )
 
     def test_missing_data_folds_without_crashing(self):
         broken = sample(
             cpu_percent=None, cpu_per_core=None, memory_percent=None, swap_total=None,
             thermal=(), load=None, cores=None, uptime_seconds=None,
         )
-        text, spark = plan_report(broken, (), width=30, height=5)
-        self.assertEqual(len(text.splitlines()), 5)
-        self.assertIn("n/a", text)
-        self.assertFalse(spark)
+        report = plan_report(broken, (), width=30, height=5)
+        rows = report.sections["metrics"]
+        self.assertLessEqual(len(rows), 5)
+        self.assertIn("n/a", "\n".join(plain for _m, plain in rows))
+        self.assertFalse(report.spark)
+        # …and the full form states every gap by name.
+        wide = plan_report(broken, (), width=78, height=999)
+        text = "\n".join(plain for rows in wide.sections.values() for _m, plain in rows)
+        for gap in ("model  n/a", "ip     n/a", "temp   n/a", "n/a"):
+            self.assertIn(gap, text)
 
     def test_the_empty_state_is_unchanged(self):
-        text, spark = plan_report(None)
-        self.assertIn("no sample taken yet", text)
-        self.assertFalse(spark)
+        report = plan_report(None)
+        self.assertIn("no sample taken yet", report.text("metrics"))
+        self.assertFalse(report.spark)
+        self.assertFalse(report.columns)
+
+    @staticmethod
+    def _cost(report: object, width: int) -> int:
+        """Screen rows the drawn report occupies — the test's own count of the production model:
+        box chrome plus each section's wrapped rows, max per column when 2-up, plus the spark."""
+        def box_rows(section):
+            rows = report.sections.get(section)
+            if not rows:
+                return 0
+            box_width = (width // 2 if report.columns else width) - 4
+            import math
+
+            return BOX_BORDER + sum(
+                max(1, math.ceil(len(plain) / box_width)) for _m, plain in rows
+            )
+
+        if report.columns:
+            body = max(box_rows("system") + box_rows("metrics"), box_rows("disk") + box_rows("net"))
+        else:
+            body = sum(box_rows(name) for name in ("system", "metrics", "disk", "net"))
+        return body + (SPARK_COST if report.spark else 0)
 
 
 class SystemPanelAgreementTest(unittest.TestCase):
@@ -1004,15 +1181,20 @@ class SystemPanelAgreementTest(unittest.TestCase):
         panel.set_metrics(snapshot)
         chips = panel.build_metrics()
         self.assertEqual(len(chips), 3, "load / mem / cpu, the panel's trio")
-        text = format_metrics(snapshot, (1.0,))
+        report = plan_report(snapshot, (1.0,), width=78, height=999)
+        text = "\n".join(
+            plain for rows in report.sections.values() for _m, plain in rows
+        )
         # cpu: the panel rounds whole, the app shows a decimal — same field, one sample apart
         # by construction, and never two readings that could drift (§1's one source).
+        # Retargeted by name for pass 2: the cpu row is the bars box's first aligned row.
         panel_cpu = float(chips[2].rsplit(" ", 1)[1].rstrip("%"))
-        app_cpu = float(text.splitlines()[1].split()[1].rstrip("%"))
+        cpu_row = next(plain for plain in text.splitlines() if plain.startswith("cpu"))
+        app_cpu = float(cpu_row.rstrip().rstrip("%").split()[-1])
         self.assertAlmostEqual(app_cpu, panel_cpu, delta=0.5)
-        # mem: the panel's free-memory text is the app's free-memory text, byte for byte.
+        # mem: the panel's free-memory number is the app's free-memory number, byte for byte.
         self.assertIn(chips[1].split()[1], text)
-        # load: the panel shows the 1-minute value; the app's cpu line carries the same triple.
+        # load: the panel shows the 1-minute value; the app's load row carries the same triple.
         self.assertIn(chips[0].split()[1], text)
 
 
@@ -1101,7 +1283,7 @@ class SystemMonitorWindowTest(unittest.IsolatedAsyncioTestCase):
     """The fold in a real window: the WM's floor and the declared default, driven through the
     manager's own door — the calculator's live-fold test pattern (2026-12-03)."""
 
-    size = (100, 30)
+    size = (110, 40)  # room for the declared default *and* one taller resize rung
 
     async def asyncSetUp(self) -> None:
         self.app = NhsdApp()
@@ -1131,12 +1313,14 @@ class SystemMonitorWindowTest(unittest.IsolatedAsyncioTestCase):
             await self.pilot.pause()
             if view.size.width:
                 break
-        self.assertEqual((window.record.cols, window.record.rows), (56, 23))
+        self.assertEqual((window.record.cols, window.record.rows), (64, 26))
         # Drive one full synthetic sample through the view's own signal door — a live 2 s tick
         # is not something a test waits on, and `refresh_view` is the callback the sweep calls.
         snapshot = sample(
             cpu_percent=41.7,
             cpu_per_core=(10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0),
+            cpu_model="Rockchip RK3588",
+            ip_address="10.0.0.7",
             swap_total=2**30,
             swap_used=2**29,
             memory_free=5 * 1024**3,
@@ -1147,28 +1331,43 @@ class SystemMonitorWindowTest(unittest.IsolatedAsyncioTestCase):
         self.workspace.system._snapshot = snapshot
         view.refresh_view(snapshot)
         self.assertEqual(view.paints, 1, "one delivery, one repaint (§8)")
+        # The 26-row default is 2-up but tight: the boxes' chrome means the sparkline (the
+        # first ladder rung) is what gives way, and a couple of newest cores with it — while
+        # cpu0 and every identity row survive. This is the ladder, not a layout accident.
         body = view.query_one("#system-metrics", Static).content
         self.assertIn("cpu0", body, "the default window has room for the per-core block")
         self.assertIn(BAR_FULL, body)
-        self.assertFalse(view.history_folded, "…and for the history row (its budget fits)")
-        self.assertTrue(view.query_one(MetricSparkline).display)
+        self.assertTrue(view.stacked is False, "64 columns is above the two-column threshold")
+        self.assertTrue(view.history_folded, "the history row is the first thing the budget drops")
+        self.assertFalse(view.query_one(MetricSparkline).display)
+        system_body = view.query_one("#monitor-system", Static).content
+        self.assertIn("Rockchip RK3588", system_body)
+        self.assertIn("10.0.0.7", system_body)
 
-        # The WM's 32×8 floor: bars and uptime survive, detail folds — in the declared order.
+        # The WM's 32×8 floor: the bars box alone, one gutter, cpu + mem + up. The other three
+        # boxes are hidden — not emptied — in the declared order.
         self.manager.apply_desired(window.record, window.record.x, window.record.y, 32, 8)
         await self.pilot.pause()
         await self.pilot.pause()
         self.assertTrue(view.history_folded, "the sparkline is the first fold")
-        self.assertFalse(view.query_one(MetricSparkline).display)
+        for section in ("system", "disk", "net"):
+            self.assertFalse(
+                view.query_one(f"#{BOXES[section]}", Static).display,
+                f"{section} box must fold away before the bars box loses its rows",
+            )
         body = view.query_one("#system-metrics", Static).content
-        self.assertNotIn("cpu0", body, "per-core detail is gone before the header even asks")
-        self.assertIn("cpu   41.7%", body, "the aggregate keeps its number at the floor")
+        labels = [line.split()[0] for line in body.splitlines() if line.strip()]
+        self.assertEqual(labels, ["cpu", "mem", "up"], "the floor is CPU + RAM + uptime, in order")
+        self.assertIn("41.7%", body, "the aggregate keeps its number at the floor")
         self.assertIn(BAR_EMPTY, body, "…and its bar")
-        self.assertIn("mem", body)
 
-        # Room returns, the report returns — the fold is size-driven, never latched (§8).
-        self.manager.apply_desired(window.record, window.record.x, window.record.y, 56, 23)
+        # Room returns, the report returns — the fold is size-driven, never latched (§8). The
+        # taller rung (64×30 = 27 content rows) is the shape the ladder reserves for everything.
+        self.manager.apply_desired(window.record, window.record.x, window.record.y, 64, 30)
         await self.pilot.pause()
         await self.pilot.pause()
         self.assertFalse(view.history_folded)
         body = view.query_one("#system-metrics", Static).content
-        self.assertIn("cpu0", body)
+        self.assertIn("cpu7", body, "the full per-core block is back")
+        self.assertTrue(view.query_one("#monitor-system", Static).display)
+        self.assertTrue(view.query_one("#monitor-net", Static).display)

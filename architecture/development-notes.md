@@ -2010,3 +2010,172 @@ history graphs (new ring buffers per metric for no asked answer); a `system.*` r
 file keys on id `system`, tiles/startmenu read the registry, and the rename is not this chunk's
 ask); colour animation and tweens (every visual change is a data tick); any edit to the top
 panel's rendering, the taskbar, `workspace.py`, other apps, or the installer lane's files.
+
+---
+
+## Post-release tooling — installer C5 validator, fixed against the owner's first real wheel dir — 2026-12-04
+
+**What the owner hit.** The D3 recipe (`pip download "textual[syntax]==8.2.8" -d …`) on solaris
+delivered **25 wheels**; `install.sh --with-syntax` refused them all. The refusal machinery was
+right — zero writes, every offender named — the *validator* was wrong in two ways:
+
+1. **Compound PEP-425 fields.** Real PyPI wheels carry dot-joined platform tags
+   (`manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64`); (5b) matched the
+   whole field against single-tag patterns, and even the *first* component uses the old
+   underscore-less `manylinux2014_…` form the patterns didn't carry. Fix: split python/ABI/
+   platform fields on `.` and accept when **any** component satisfies the per-tag rules — the
+   rules themselves unchanged, so a wheel whose every component is x86_64, or built for cp314,
+   is still refused by name with reason.
+2. **Core-skip by exact filename.** The recipe resolves the transitive cores *unpinned*, so
+   `markdown_it_py-4.3.0`, `mdit_py_plugins-0.7.0`, `platformdirs-4.14.9` arrived under names the
+   exact `MANIFEST` filename match missed, landing in `unknown-wheel`. Fix: core is recognised by
+   **package name** (the name field of the 9 MANIFEST wheels) at any version, and skipped
+   entirely — the staged prefix keeps the vendored pins; a downloaded newer core is never
+   unpacked. Unknown non-core packages still refuse.
+
+**Why the harness missed it.** My fake-wheel fixtures used single-component tags and byte-exact
+core filenames — the shapes `debian/vendor` carries, not the shapes *PyPI emits*. The test
+builder now writes the owner's **verbatim** filenames (compound tags, real per-grammar versions,
+cp39/cp310-abi3 split included), and `OwnerDeliveredSetTest` reconstructs the exact 25-wheel dir
+— 16 tree-sitter + 9 core, 3 of them newer — and asserts the install succeeds with syntax
+verified and the pins kept (site has `platformdirs-4.12.2.dist-info`, never `4.14.9`). Negatives
+kept and extended: all-foreign compound tag refuses, cp314 refuses, duplicate refuses, missing
+refuses, unknown non-core refuses, single-component tags still accepted. **Live proof against
+the owner's real `~/nhsd-syntax-wheels` under a throwaway HOME**: rc 0, "16 tree-sitter wheels,
+9 core duplicates skipped", the staged `-P -E` probe imports the real binary grammars, and the
+prefix still reports the vendored `platformdirs 4.12.2 / markdown-it-py 4.2.0`.
+
+**Tests.** `tests/test_installer.py` 35 → **39, OK, 111.4 s**. Guards unchanged:
+`test_architecture`+`test_packaging`+`test_cli`+`test_version` — **107, OK (1 pre-existing skip)**.
+Fresh in-tree collectible total: **2167**. `bash -n` clean; shellcheck still absent on the box.
+Docs: this record, installer-plan.md D3 corrected with the defect record and the owner's
+verbatim evidence, `install.sh` (5b) + `-h` wording updated. No `debian/`, `nhsd/`, pyproject or
+Makefile change; the owner's real prefix was never touched — all proofs ran under throwaway
+HOMEs (the concurrent system-lane files in the tree are another agent's and stand as found).
+
+---
+
+## Post-release refinement — the System monitor, visual pass 2: boxed sections, one gutter, two columns — 2026-12-04
+
+**What.** The owner's sketch, applied to the app committed hours earlier (`b6663a4`): the System
+app's flat stack of bar rows became **four bordered sections** — System (host, OS, CPU model, IP,
+temp, uptime), CPU & RAM (aggregate bar, per-core bars, load/cores as their own rows, RAM bar,
+breakdown, swap), Disk (per-mount bar + total/used/free), Network (down/up rates + totals) — in a
+2×2 arrangement (System | Disk over CPU & RAM | Network) that stacks to one column on narrower
+windows. Borders and titles are *Textual's own*: `border: round $primary` plus the
+`Widget.border_title` descriptor (measured on 8.2.8; the repo's own precedent is
+`apps/ide/view.py:398`, the shortcut sheet's frame), and a single `.-stacked` class flips the row
+container's `layout` to vertical — no DOM churn, no re-parenting, no second set of widgets. **No
+hand-drawn box character exists in any content string**; the box is chrome, the text is data.
+
+**The alignment fix (the accepted defect) is structural, not cosmetic.** Pass 1 drew the
+aggregate row with load and cores sharing its tail and its bar on the following line, so the
+aggregate bar and the `cpuN` bars started at different columns. Pass 2: every section owns one
+label gutter (`bars.GUTTERS`: system 6, metrics 8, disk 7, net 6 — a constant of the *section*,
+independent of what the fold removes), every bar in a section takes one cell count, every value
+right-aligns into one slot (`VALUE_SLOT = 6`, the width of `100.0%` — measured so the 32-wide
+window's 22-column box still fits its minimum bar at the floor), and `n/a` gaps are *padded into
+the bar slot*, so a row without a reading occupies exactly the same columns as one with it.
+`tests/test_apps.py::SystemFoldTest::test_every_bar_in_a_section_starts_at_one_column` measures
+the first block glyph of every drawn bar row per section at seven widths and three heights — the
+invariant the owner named as the acceptance criterion is a machine check now.
+
+**The fold, redefined in writing (`bars.FOLD_HIDDEN_FIRST`, pass-2 ladder).** The axes are
+explicit and ordered: *width first* — at `TWO_COL_INNER = 54` content columns the boxes go 2×2,
+below it one stack, and **no row is ever lost to width alone** (pinned by
+`test_two_columns_collapse_before_any_row_is_lost`, comparing per-section row counts at 53/40/32
+against 78). *Height second*, removing fold units one at a time, re-costing the real layout
+(box chrome 2, wrapped rows, the max of the two columns) after every single drop: sparkline,
+per-core rows newest-first, IP, model, temp, host/OS, network rows, disk detail then disk bars,
+swap, cache, free, core count, load. The ladder's end IS the 32×8 floor: the bars box with
+`cpu`, `mem`, `up` — and `up` **relocates** from a System box that has folded away rather than
+going with it (a whole box to show one line would cost the floor its bars), so the last standing
+row is a number. Below the floor the surrender order is `up`, then `mem`, then — only when there
+is truly no row's worth of room — the CPU bar; the clamp is explicit code, not the ladder
+sliding past its own point. Tail *segments* degrade before rows wrap: cache drops `buffers`,
+net drops the `(total)`, disk detail drops segments to `used {x}` — because a wrapped secondary
+row silently spends two rows of the boxes' height budget (measured live: a 29-char cache row in
+a 25-column box was pushing the sparkline out of the default window; degrading it earned the
+history line back).
+
+**The two service fields, and only those.** `SystemSnapshot` grew `cpu_model` and `ip_address`,
+and the sweep grew no timer and no cadence change. The model is one `/proc/cpuinfo` read, cached
+for the service's whole life (`parse_cpu_model`: first `model name`, else `Hardware`, else the
+device-tree `Model`; the lowercase x86 numeric `model:` field deliberately does not count —
+tested). The IP is `probe_route_ip()`: a UDP `connect()` to the *literal* `8.8.8.8` — a kernel
+route-table lookup, no packet sent, no name resolved, nothing that can wait (measured 0.03–0.12 ms
+on the box, same answer with the socket non-blocking, which it is set to anyway; a no-route box
+answers `None` and the sweep tries again on a later tick for free, caching only on success).
+Both are injectable (`ip_probe=`) so every hermetic fixture keeps its promise of never reading
+this box — 12 synthetic-service sites across `test_apps`/`test_dashboard`/`test_metric`/
+`test_system` now pin `ip_probe=lambda: None` exactly as pass 1 did for `thermal_root`. On the
+real machine the honest outcome is on display: this ARM kernel prints no model line, so the box
+reads `model  n/a` (the absence case, verified live, not mocked).
+
+**Gates held.** `test_architecture.py` passes **unchanged**: the interval set is still
+`["nhsd-clock", "nhsd-system"]` (no new timer anywhere — the pass-1 static/live timer guard now
+also keeps `ProgressBar`'s `None`-percentage `auto_refresh = 1/15` trap out, and `Report` proved
+it needs none), the app's file cap holds at three files (`__init__`, `view`, `bars` — no fifth
+file was needed), the layering and i18n AST guards pass over the new marked templates
+(`_("{avail} of {total}")`, `_("{cache}  buffers {buffers}")`, the disk-detail segment ladder —
+words marked, numbers as slots). Panel agreement re-pinned against the boxed rows: one sample,
+the panel's whole-percent cpu and the app's one-decimal cpu remain the same field within 0.5.
+The declared `default_size` moved to the audited **(64, 26)** — `test_registry.py`'s named
+`audited_overrides` entry retargeted by name (56×23 → 64×26; the boxes need both columns above
+`TWO_COL_INNER` and the left column's two stacked boxes need the rows).
+
+**Tests.** `tests/test_system.py` **80 → 92** (+12: `CpuIdentityTest` — x86/ARM/device-tree lines,
+the lowercase-numeric-model trap, control chars, the one-time read proven by *deleting* the file
+after the first read, absence without an error entry; `RouteIpTest` — seam injection, a probe
+that raises cannot fail the sweep, retry-until-success caching proven by call counts, the real
+probe's promptness bound (50 ms against ~0.1 measured), and a late-resolving IP moving the
+publish key). `tests/test_apps.py` **82 → 85** (the fold suite rewritten for `Report`: alignment
+sweep, value-slot-padded gaps, the 2→1 collapse rung, sparkline-before-cores, per-core prefix
+folding, a full-layout cost sanity sweep over every height 0–33 at five widths, floor/missing/
+empty cases; the live window test now drives 64×26 → 32×8 → 64×30 through the manager and asserts
+exact floor row labels and per-box `display`; +the panel/timer guards re-pinned to the boxed
+rows). Retargeted-by-name, none weakened (several strengthened, called out in the record):
+`FormatMetricsTest.test_every_available_metric_is_rendered` (row forms + new identity rows),
+`.test_a_missing_metric_...` (row-based, now *both* n/a and ? required per row),
+`.test_a_disk_row_shows_usage` (degraded detail at 78 columns, full three-segment detail pinned
+at 120), the mounted `.test_the_view_renders_the_first_sample` / `.test_a_changed_sample_...` /
+`.test_bar_rows_and_the_detail_line...` (per-box queries), `SystemBarsTest.test_none_paints_n_a...`
+(gap padded to the slot: len == cells, no blocks), the swap-wording test, `SystemPanelAgreementTest`,
+`SystemMonitorWindowTest`, and `test_registry.py`'s `audited_overrides["system"]`. Runs on the final
+tree: **test_apps 85, OK, 45 s**; **test_system 92, OK, 21 s**;
+**test_architecture+test_metric+test_dashboard 119, OK, 116 s**; **test_workspace+test_tray+
+test_session+test_tiles+test_startmenu+test_cli+test_version 181, OK (1 pre-existing conditional
+skip), 321 s**; **test_settings_app 69, OK, 122 s** — 576 tests across every file this diff
+touches or any guard reads; the earlier 242-test batch also green (re-verified on the final
+sources). Fresh in-tree collectible total measured by import-only discovery at the end of this
+chunk: **2167** — reconciled exactly: pass 1's 2148 + this chunk's **+15** (system +12, apps +3)
++ the concurrent installer agent's **+4** (`tests/test_installer.py` 35→39, *their* uncommitted
+lane, not mine). Full suite again **not run** for the recorded reason: the installer agent is
+live in this tree; the whole-suite gate belongs to an idle box. `read_now` re-measured on this
+box: median **1.69 ms** warm (model/IP cached — the cached path is the sweep's real path; cold
+first read incl. cpuinfo + route probe **1.92 ms**), i.e. pass 2 added microseconds-to-nothing
+at the 2 s cadence.
+
+**Docs.** README "System monitor" section rewritten to the shipped layout (boxes, gutter,
+2→1 fold, the declined disk rates, the two new fields); CHANGELOG gained the newest-first
+refinement entry; `future-improvements.md` 1.1 needed no change (its 2026-12-04 status line still
+reads true); no frozen record touched, this file appended only.
+
+**Deviations, named.** (1) The sketch's section titled "RAM" contains the CPU bars it listed in
+it — the title is "CPU & RAM" so the frame does not mislabel its contents. (2) Disk read/write
+rates are **declined**: they need `/proc/diskstats` delta sampling, a new data class outside this
+chunk's two-field service budget; the Disk box ships the usage numbers that *are* sampled. (3) The
+bars box is one section rather than two (CPU, RAM) because the owner's own content list puts the
+per-core block and the RAM bar in the same box — and one gutter across both is what makes their
+bars start at one column, the acceptance criterion. (4) `min_size` and the WM floor are unchanged;
+the floor's shape differs from pass 1's (one boxed group instead of three bare rows) because the
+box is now the unit of the design.
+
+**Refused, with reasons.** Process-list scaffolding in any form (parked chunk — no stub, no
+column, no import); any third service field or data source; any new settings key; any timer,
+interval, tween or animation (the two new fields ride the one sweep; the identity probes are
+cached, and the IP probe is route-lookup-only by construction); truecolour/`rgb`/hex in any row
+(ANSI-16 names and theme roles only — the box border is `$primary`, the theme role the five
+shipped themes all answer); history rings for RAM/disk/net (the service keeps no such ring —
+"no history graphs" holds); edits to the installer lane's files, `workspace.py`, the panel, or
+any other app.
