@@ -1619,3 +1619,142 @@ all still assert what they asserted, and pass over the new grid. `GridLayoutTest
 cases described above (grid shape, button↔key for all eighteen, ten-cap and order, error/repaint not
 recorded, the `h` toggle, the three-line budget, no persistence, both folds, the two display lines,
 the 80×24 clamp and the tiled cell). **Targeted runs.** <!--B_COUNTS-->
+
+---
+
+## Post-release defect fix — the workspace switcher stopped moving its chips — 2026-12-04
+
+**The report.** Owner, live on solaris: switching workspaces shifts the taskbar row horizontally —
+the current workspace renders `[2]` while the others render bare `1`, so the selected chip is two
+columns wider and the row re-layouts on every switch. §1.9 of `future-improvements.md` had captured
+the same mechanism on 2026-12-03 (the bracketed label "renders shifted", the width arithmetic "does
+not compensate") and HELD the fix; this record is the fix, and §1.9 is marked delivered.
+
+**Phase 0: confirmed, with one 8.2.8 wrinkle worth recording.** The bracket is added only to the
+current chip (`sync`: `f"[{index + 1}]" if index == current else str(index + 1)`), and each entry
+is a framework `Button` measured by `Button.get_content_width` — the max label cell length **plus
+a baked-in two** (padding: 0 does not remove it), so the bracketed chip's box is exactly two cells
+wider than a bare sibling's. Measured on the live desktop at 100×30 with four workspaces and
+workspace 1 current: chip boxes `[5, 3, 3, 3]`; after forcing the remeasurement the live terminal
+performs (each switch remounts window buttons, and any `layout=True` refresh): `[3, 5, 3, 3]` —
+the selected chip inflates and every chip behind it steps two columns. The wrinkle: `Button.label`
+is a reactive declared without `layout=True`, so a label-only change repaints **over stale boxes**
+until something else re-measures them (in the harness: no switch-triggered relayout at all — the
+boxes stayed `[5, 3, 3, 3]` with swapped labels, bracket painted into a bare chip's box). Both
+faces of the same cause; constant-width labels make measurement idempotent, so the widget is now
+correct whether or not anything re-measures.
+
+**The fix (one line of behaviour, `sync`).** Every chip renders at the bracket's width: the current
+workspace `[N]`, the others `N` padded with a space each side — three cells either way, five-cell
+boxes either way. The bracket stays the structural, colour-independent marker of the current
+workspace (the 2026-12-01 rule is untouched: state never reads colour-only); the palette, the
+colour settings, the click routing and the keyboard bindings are untouched; no timer, no new child,
+no new key. Post-fix measured: `[5, 5]` at two workspaces and `[5, 5, 5, 5]` at four, chip x's
+identical whichever workspace is current, the clock still flush at the strip's right.
+
+**Width arithmetic, re-measured.** The switcher's cluster claim grows from 4 to 10 cells at the
+default two workspaces (8 was `[5,3]`, now `[5,5]`) and from 14 to 20 at four; the right-hand chips
+together claim 25–35 cells (was 23–29); the buttons area at the §7 floor with five windows and
+default config is 44 cells at 80 columns, 64 at 100, 104 at 140, 164 at 200 (was 46/66/106/166) —
+the two-button floor (28) holds everywhere, and the 2026-12-03 record's numbers stand as the
+history of their own day. `shell/taskbar.py`'s module docstring and the `WindowButtons` CSS note
+carry the new figures.
+
+**Guards: none weakened; three named pins retargeted, not deleted.** The affordance-set pin
+(`test_architecture.test_taskbar_carries_the_documented_affordance_set`) and the `TRAY_SURFACES`
+zero-timer guard (`test_the_tray_surfaces_add_no_poll_loops`, of which `taskbar.py` is a member)
+pass UNCHANGED. Existing exact-label assertions legitimately move to the padded rendering, each
+still an equality pin as strict as the old one: `test_one_entry_per_workspace_at_every_supported_count`
+(`[i==0 ? "[N]" : " N "]`), `test_a_window_opened_on_another_workspace_keeps_the_entry_count`
+(`["1", "[2]"]` → `[" 1 ", "[2]"]`), `test_the_grown_count_reaches_the_switcher_live` (`["[1]",
+"2", "3", "4"]` → `["[1]", " 2 ", " 3 ", " 4 "]`). `test_a_single_workspace_desktop_offers_no_choice`
+(`["[1]"]`) and the bracket-visibility assertions of
+`test_the_current_workspace_is_marked_without_colour` hold verbatim on both sides.
+
+**The regression test.** `WorkspaceSwitcherTest.test_switching_workspaces_moves_no_chip` (new,
+2026-12-04): at two workspaces it captures every chip's `(x, width)` with workspace 1 current,
+switches to 2 — running the same `action_switch_workspace` the bindings and the click share —
+re-captures after forcing the remeasurement, and asserts the geometry lists are **identical**
+(widths equal, positions unmoved) while the labels stay `[1]  2 ` → ` 1 [2]`. Verified against the
+pre-fix code by restoring the old line for the purpose: the label pin fails first
+(`['[1]', '2'] != ['[1]', ' 2 ']`) and with the label pins stripped the width assertion itself
+fails `[3, 5] != [5, 3]` — the bug, caught by name. In-tree: 53 → 54 tests in `test_workspace`.
+
+**Targeted runs (2026-12-04, `testing`, this tree, post-fix).** `tests.test_workspace`: **Ran 54
+tests in 149.578s — OK**. One process over `tests.test_architecture`, `tests.test_startmenu`,
+`tests.test_settings`: **Ran 143 tests in 84.680s — OK**. One process over the two big shell-side
+files the geometry could reach, `tests.test_wm`, `tests.test_settings_app`: **Ran 163 tests in
+658.406s — OK**. Whole tree, same day, same tree state: `unittest discover` — **Ran 2088 tests in
+3778.372s — OK (skipped=1)**, zero failures or errors; the one skip is unrelated to this strip.
+
+---
+
+## Post-release tooling — the offline installer: plan approved, `install.sh` C1–C4 delivered — 2026-12-04
+
+**What.** The owner approved the installer plan (produced 2026-12-03/04, amendments binding) and
+authorised chunks **C1–C4 only**: `install.sh` at the repo root — bash + system-`python3` stdlib
+(+ coreutils/tar), fully offline, per-user, PEP-668-clean — plus its plan of record
+(`architecture/installer-plan.md`), the gate test file (`tests/test_installer.py`), and the index
+line. Nothing under `nhsd/`, `debian/`, `Makefile`, `pyproject.toml`, `start_nhsd.sh` changed: the
+installer is pure addition beside the .deb route, and §1.11's *deb-front-end* proposal (Option B)
+stays unphased and unbuilt — debt 2.3 still gates it.
+
+**Why it exists.** Three copies of nhsd already coexist on this box (dpkg 0.0.0 at `/opt/nhsd`,
+the dev checkout at 0.1.0, now a user prefix), and debt 2.1 means the packaged launcher silently
+runs the *repo tree* when invoked inside the repo — re-measured 2026-12-04 before any design work
+(`/usr/bin/nhsd --version`: `0.1.0` from the repo root, `0.0.0` from `/tmp`). This installer closes
+that class of confusion on its own door: the launcher it installs runs
+`python3 -P -E -m nhsd` — `-P` drops the cwd from `sys.path`, `-E` drops `PYTHONPATH`/`PYTHONHOME`
+too (decision recorded in installer-plan.md D4: nhsd reads none of the `PYTHON*` variables —
+measured — determinism wins on deploy boxes, the dev route stays the escape hatch) — and every
+install ends by printing the one canonical answer: version, prefix, measured `nhsd.__file__`
+(from inside the source tree, no less), every *other* copy detected with each measured from a
+neutral directory so the report cannot lie, PATH resolution from a real login shell, the
+tmux/hunspell/syntax probe lines, rollback and verify commands.
+
+**The mechanism, reused not reinvented.** The staging recipe is `debian/rules`
+`override_dh_auto_install` ported to bash: `python3 -m venv --without-pip`, strip `activate*`/
+`include`, unpack the same nine `debian/vendor` wheels with `python3 -m zipfile -e`, tar-copy
+`nhsd/` excluding `__pycache__`, byte-compile with the staging path rewritten to the final one,
+install the two launchers — no pip, no network, no interpreter-env luck. The 9-wheel MANIFEST in
+`install.sh` is drift-pinned against `debian/rules` and `debian/vendor-requirements.txt`
+(`tests/test_installer.py`), the same documentary discipline §10 applied to the control file:
+if §14's pins move, all three move in the same commit. Coexistence rules are refusals, not
+prompts: a dpkg-owned target, a target inside the source tree, an existing target without this
+installer's `INSTALL-INFO` marker, a stale `.build`, a system-tree path, a wrong-band interpreter
+(3.13 only, per pyproject + control), a missing/foreign wheel, an unusable `venv` (live probe, so
+the bare-board unknown needs no package assumptions) and a short filesystem each print an exact
+message ending "Nothing was changed." — every gate runs before the first write outside a
+self-cleaned mktemp probe. Upgrades build `$PREFIX.build`, verify it, then `mv`-swap keeping
+`$PREFIX.old` with a printed rollback line; `--with-syntax` and `--uninstall` (C5/C6) are
+recognised and refused, never parsed-and-ignored.
+
+**Gates, as demonstrated.** G1: the refusal matrix runs all ten trips as tests (stub `python3`s
+for missing/out-of-band/broken-venv, wheel removed/added via a copied source, non-source dir,
+dpkg-owned `/opt/nhsd`, unmarked target, nested prefix, `NHSD_INSTALLER_MIN_FREE_KB`). G2: the
+only `pip`/`apt`/`sudo` bytes in the script live in comments and refusal texts — asserted by a
+parser that strips them (a `--without-pip` *flag name* is not an invocation). G3: the staged
+`-P -E -m nhsd --version` must report `nhsd 0.1.0` / `textual 8.2.8` / `rich 15.0.0` before the
+swap runs. G4 (the anti-shadowing regression, with its paired control): installed launcher from
+the repo root → prefix code; the same interpreter *without* the flags → repo tree (the guard can
+fail, so it means something); `PYTHONPATH=<repo>` cannot inject over `-E`. G5: upgrade rotation
+keeps a marker-bearing `.old` and prints the rollback; the `NHSD_INSTALLER_SIMULATE_FAILURE` seam
+proves a mid-build failure removes staging and leaves the live prefix booting. G6: every run
+happens under a throwaway HOME; the real `~/.config/nhsd`, `~/.local/state/nhsd`, `~/.cache/nhsd`
+and `~/.local/bin` are stat-asserted unchanged. G7: `bash -n` clean; shellcheck is not installed
+on this box (reported, not installed, per brief).
+
+**Tests.** New `tests/test_installer.py`: **23 tests, OK, ~29 s** (four real installs inside —
+baseline, upgrade, foreign-slot re-run, simulated failure — the lifecycle shared as subTests;
+baseline install itself ~6 s on the SBC). Existing files run unchanged and green in one process:
+`tests.test_architecture` + `tests.test_packaging` + `tests.test_cli` + `tests.test_version`:
+**107 tests, OK (1 pre-existing conditional skip)**. The full suite was deliberately *not* run —
+another agent was working in this clone (`nhsd/shell/taskbar.py`, `tests/test_workspace.py`, and
+the 2026-12-04 switcher record in this file were in flight; their work stands untouched and
+unreviewed by me). In-tree collectible total measured today by import-only discovery: **2065
+tests** (this file adds 23).
+
+**Deferred by plan, not by accident.** C5 (`--with-syntax` offline tree-sitter dir; the 16
+binary wheels are not in the vendored closure — arch/board availability recorded as a
+known-unknown), C6 (`--uninstall`), C7 (bare-board dress rehearsal). And the `.deb` launcher's
+own `-P` fix stays debt 2.1: unapproved, unchanged, now with one door that cannot shadow.
