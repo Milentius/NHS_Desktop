@@ -472,8 +472,11 @@ plus a `ws 1/2` marker; `alt+1..9` jumps where the terminal protocol supports it
 classic-wire pair — `ctrl+pageup` / `ctrl+pagedown` — works over plain xterm (§0 P6's key lesson
 again). `AppSpec.workspace` pins an app to a workspace. Since the 2026-12-01 enhancement the strip
 also carries the **workspace switcher** at the bottom-right: one entry per workspace showing its
-number, the current one bracketed so the state reads without colour, and a click runs exactly the
-keyboard action (`[1] [2]` in the default two-workspace desktop; `workspace.*` settings, live). The
+number, the current one bracketed so the state reads without colour, every entry holding the same
+three cells (padded number on the others, fixed 2026-12-04) so a switch moves the marker but never
+a chip — the row does not re-layout on switching — and a click runs exactly the keyboard action
+(`[1]  2 ` in the default two-workspace
+desktop; `workspace.*` settings, live). The
 `?` overlay's key table is now *derived* from the real `BINDINGS` — the hand-typed list is how a
 working feature advertised `alt+2` to terminals that cannot send that chord.
 
@@ -1248,9 +1251,11 @@ The two bars each took one job off the other, so each reads as one thing:
   the post-refactor row was `[ ◆ start · window buttons ⋯ · ⏻ session · ▲ n · clock ]`). Start stays
   bottom-left, the clock stays the flush-right anchor, and the notification tray moved from the
   row's head to **beside the clock**. `#window-buttons` is the row's only `1fr` child again.
-- **Measured at the floor** (five windows, 80 columns; re-measured 2026-12-03): the buttons area
-  keeps 46 cells against its 28-cell two-button floor (it was 35 with the session chip in the
-  row, 43 before the switcher), every chip sits inside the strip, the clock is flush with the
+- **Measured at the floor** (five windows, 80 columns; re-measured 2026-12-04 with the
+  constant-width switcher chips): the buttons area
+  keeps 44 cells against its 28-cell two-button floor (it was 35 with the session chip in the
+  row, 43 before the switcher, 46 before the constant-width chip), every chip sits inside the
+  strip, the clock is flush with the
   right-hand padding, the session door is flush at the top bar's right edge, and the hints yield
   their tail inside their own box (the config path yielded first until the 2026-12-03 relocation
   removed it from the line). At 100, 140 and 200 columns the same holds with more slack.

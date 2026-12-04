@@ -135,7 +135,7 @@ were not captured on 2026-12-03.**
 then each splits into its own PROPOSED item. Until then nothing is scheduled — this entry
 exists so the *fact* of the annoyances survives the conversation.
 
-### 1.9 Workspace switcher visual polish — PROPOSED (diagnosis captured 2026-12-03, fix HELD)
+### 1.9 Workspace switcher visual polish — **DELIVERED 2026-12-04** (diagnosis captured 2026-12-03, fix HELD until then)
 **What.** The switcher's `[1] 2` rendering mispositions: the bracketed current-workspace label
 **renders as `1 [`** — the entry reads shifted, not as `[1]`. The captured diagnosis (owner,
 2026-12-03): the bracket pair makes the current workspace's label **two characters wider** than
@@ -153,6 +153,12 @@ relocation task, which changed only which chips sit in the row; recorded here so
 state is on file.
 **Constraint.** Whatever the fix, the 2026-12-01 recorded rule stands: **the current-workspace
 state reads with zero colour** (the bracket is the marker; no colour-only substitute — §6/§14).
+**2026-12-04 — delivered.** The fix landed as recorded in `development-notes.md`: every chip now
+holds the bracket's width (current `[N]`, the others `N` padded a space each side), so the width
+arithmetic carries the marker and no switch moves a chip; the bracket rule is untouched, honoured
+by `test_workspace.WorkspaceSwitcherTest.test_switching_workspaces_moves_no_chip`. The right
+cluster claim above is superseded by measurement: 25–35 cells now (10 at two workspaces, 20 at
+four). Item retired per §4's marking convention; the entry stays as the diagnosis record.
 
 ### 1.10 Network config viewer — read-only first — PROPOSED
 **What.** Show the machine's network state (addresses, routes, interfaces, what is listening).

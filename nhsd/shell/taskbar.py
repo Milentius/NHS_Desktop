@@ -21,8 +21,9 @@ belong one stray click from the window buttons): the row is
 `[ ◆ start · window buttons ⋯ · ▲ n · [ws] · clock ]`, the affordance set of this file is exactly
 those five, and the session's mouse door is now `shell/panel.py:SessionButton`.
 `#window-buttons` is once again the row's only `1fr` child; everything fixed sits behind it, and
-the right-hand chips together claim about 23–29 cells with the switcher's default two entries, so
-the window list — never a chip — takes the squeeze at the §7 floor (see `WindowButtons`).
+the right-hand chips together claim about 25–35 cells (the switcher's ten at the default two
+entries, twenty at four — constant-width chips since 2026-12-04), so the window list — never a
+chip — takes the squeeze at the §7 floor (see `WindowButtons`).
 """
 
 from __future__ import annotations
@@ -223,6 +224,11 @@ class WorkspaceSwitcher(Horizontal):
     bracketed so the state reads *without colour* — the `WindowButton`/`TrayButton` marker
     convention (§6), and the fixed answer to NHSD painting into terminals nobody has seen: a
     colour-only marker can arrive unreadable with no feedback that it failed, a bracket cannot.
+    Every entry occupies the *same three cells* (2026-12-04): the current workspace renders `[N]`,
+    the others render `N` padded a space each side, so selecting a workspace moves the marker
+    inside a fixed box and never the box — a bracketed chip used to be two columns wider than its
+    bare siblings, and the row shifted horizontally on every switch (owner, live on solaris;
+    `test_workspace.WorkspaceSwitcherTest.test_switching_workspaces_moves_no_chip`).
     Colours come from `workspace.ws<N>_bg`/`_fg` — defaults only, deliberately unchecked for
     contrast; the bracket keeps working through any pair the user chooses.
 
@@ -280,8 +286,9 @@ class WorkspaceSwitcher(Horizontal):
             self.sync(current, count, settings)
 
     def sync(self, current: int, count: int, settings: WorkspaceSettings) -> None:
-        """Paint `count` entries with `current` bracketed, in the settings' colours. Event-driven
-        only — the screen calls this from `_sync_taskbar`, never a timer (§11 P13's rule)."""
+        """Paint `count` entries with `current` bracketed (all entries at the bracket's width),
+        in the settings' colours. Event-driven only — the screen calls this from `_sync_taskbar`,
+        never a timer (§11 P13's rule)."""
         self.display = settings.show_switcher
         if not self.is_attached:
             # The Taskbar's own start-up lesson (the §0 P7 measurement): a sync can land before
@@ -311,7 +318,9 @@ class WorkspaceSwitcher(Horizontal):
             self._painted.append(("", "", ""))
             self.mount(button)
         for index, button in enumerate(self._buttons):
-            label = f"[{index + 1}]" if index == current else str(index + 1)
+            # 2026-12-04: constant width. The bracket marks the current chip; every other chip is
+            # padded to the same 3 cells so no switch changes any chip's box and nothing re-layouts.
+            label = f"[{index + 1}]" if index == current else f" {index + 1} "
             bg, fg = colours[index] if index < 4 else ("ansi_white", "ansi_black")
             painted = self._painted[index]
             if label != painted[0]:
@@ -333,11 +342,12 @@ class WindowButtons(Horizontal):
         /* §11 P23: the floor the squeeze at 100 columns taught, and the layout refactor kept it.
            The hint line — the row's long, intrinsically ~95-cell child — moved to the top bar, so
            every fixed thing left here is `◆ start` (9) plus the right-hand chips `▲ n` (5), the
-           workspace switcher (8 at the two-workspace default, 14 at four — 2026-12-01) and the
-           clock (10), plus 4 cells of padding — the two-button floor fits with room to spare
-           (re-measured 2026-12-03 after the relocation took `⏻ session` (11) up to the panel,
-           five windows, default config: this area is 46 cells at the 80-column floor, 66 at
-           100, 106 at 140, 166 at 200). P23's lesson stands: the window list, never a chip,
+           workspace switcher (10 at the two-workspace default, 20 at four — every chip is the
+           bracket's width since the 2026-12-04 shift fix, so this no longer wobbles with the
+           selection) and the clock (10), plus 4 cells of padding — the two-button floor fits
+           with room to spare (re-measured 2026-12-04 with the fixed-width chips, five windows,
+           default config: this area is 44 cells at the 80-column floor, 64 at
+           100, 104 at 140, 164 at 200). P23's lesson stands: the window list, never a chip,
            takes the squeeze — slack still flows here, anything past the floor clips here in order
            of opening, and the keyboard cycle (`tab`) reaches every window whatever the strip can
            show. */
