@@ -150,9 +150,15 @@ def tile_shortcuts() -> tuple[TileShortcut, ...]:
 
 @dataclass
 class SystemSettings:
-    """Cadence for the P2 system service (§8 update-interval table)."""
+    """Cadence for the P2 system service (§8 update-interval table).
 
-    sample_seconds: float = 3.0
+    2026-12-04: the default moved 3.0 → 2.0 for the visual System monitor (§8's own table allows
+    "CPU / load | 2–3 s"; the owner asked for ~2 s, and one swept number drives the top panel, the
+    System app and the Dashboard alike — no app got a timer of its own). Config-overridable as ever;
+    `tests/test_architecture.py`'s pinned interval *names* are untouched, only this default value.
+    """
+
+    sample_seconds: float = 2.0
     disk_seconds: float = 30.0
     disk_timeout_seconds: float = 5.0
     history_samples: int = 60
@@ -568,7 +574,7 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
         config.terminal.min_rows = max(24, config.terminal.min_rows)
     # Service cadences: a zero or negative interval would spin the event loop, and an unbounded
     # buffer is the memory failure §8 calls out, so both are clamped rather than honoured.
-    _positive(config.system.sample_seconds, "system.sample_seconds", 3.0, config, warnings)
+    _positive(config.system.sample_seconds, "system.sample_seconds", 2.0, config, warnings)
     _positive(config.system.disk_seconds, "system.disk_seconds", 30.0, config, warnings)
     _positive(config.system.disk_timeout_seconds, "system.disk_timeout_seconds", 5.0, config, warnings)
     _bounded(config.system, "history_samples", 2, 600, 60, warnings)

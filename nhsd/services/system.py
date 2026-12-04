@@ -13,6 +13,15 @@ unit test rather than a monkeypatch. `proc_root` is a constructor argument for t
 Blocking policy (§5): the `/proc` reads are cheap enough to run inline (measured in the memo), but disk
 usage can block on an unresponsive or network-mounted filesystem, so it goes to a thread with a timeout
 and is cached behind its own, slower cadence (§8: disk every 30 s, not every tick).
+
+The 2026-12-04 monitor extension (post-release, recorded in `architecture/development-notes.md`) grew
+the *same* snapshot, never a second sampler: per-core CPU from the one `/proc/stat` read already taken
+(the core lines are in that same buffer), swap and the RAM breakdown from the one `/proc/meminfo`
+read already parsed, and thermal zones from `/sys/class/thermal` — every zone discovered by reading
+its own `type` file, never a hardcoded zone path, because zone numbering is not a kernel API (an
+absent root is normal on containers and degrades to an empty tuple, not an error). All of it rides the
+one `nhsd-system` sweep; nothing here starts a timer, and absent values stay `None` so the UI can
+print an honest `n/a` instead of a fabricated zero.
 """
 
 from __future__ import annotations
@@ -40,6 +49,13 @@ LOG = logging.getLogger("nhsd.system")
 
 DEFAULT_PROC_ROOT = Path("/proc")
 DEFAULT_OS_RELEASE = Path("/etc/os-release")
+# Where the thermal zones live. The zones themselves are *enumerated* (each directory's `type`
+# file says what it measures); only this root is a fixed path, and a machine with no such
+# directory simply has no heat data (§6: degrade, never crash).
+DEFAULT_THERMAL_ROOT = Path("/sys/class/thermal")
+# A machine reports a handful of zones; a bound keeps a hostile or broken sysfs from turning
+# the sweep into an unbounded read (§8's bounds rule, applied to `/sys` like everywhere else).
+THERMAL_ZONE_LIMIT = 16
 # The mounts the panel reports. `/` is the one that can fill up and brick an SBC; anything else is a
 # P4/P8 question about the user's actual layout.
 DEFAULT_MOUNTS: tuple[str, ...] = ("/",)
@@ -78,6 +94,19 @@ class DiskUsage:
 
 
 @dataclass(frozen=True)
+class ThermalZone:
+    """One sysfs thermal zone: the kernel's own name from its `type` file, and the temperature.
+
+    `name` is untrusted machine text (§9): stripped of control characters here, escaped by the
+    view that renders it. `celsius` may be `None` — a zone whose `temp` file does not answer is
+    a zone with a name and no number, not a reason to drop the reading or to invent one.
+    """
+
+    name: str
+    celsius: Optional[float]
+
+
+@dataclass(frozen=True)
 class SystemSnapshot:
     """What the panel and the system app render. Every field may be absent, none may raise."""
 
@@ -96,6 +125,19 @@ class SystemSnapshot:
     net_tx_bytes: Optional[int] = None
     net_rx_rate: Optional[float] = None
     net_tx_rate: Optional[float] = None
+    # 2026-12-04 monitor extension (§11 post-release, `architecture/development-notes.md`): the same
+    # sweep, three fields richer. Per-core utilisation is a tuple parallel to the core numbers the
+    # kernel reported (absent until a second sample exists, one entry `None` when that core's counters
+    # refused a delta); swap and the memory breakdown read the meminfo table that was already parsed;
+    # thermal zones come from enumerating `/sys/class/thermal` by each zone's own `type` file. Every
+    # field degrades to absent rather than a zero — an `n/a` on screen is the honest state (§6).
+    cpu_per_core: Optional[tuple[Optional[float], ...]] = None
+    swap_total: Optional[int] = None
+    swap_used: Optional[int] = None
+    memory_free: Optional[int] = None
+    memory_buffers: Optional[int] = None
+    memory_cached: Optional[int] = None
+    thermal: tuple[ThermalZone, ...] = ()
     errors: tuple[str, ...] = ()
 
     def display_key(self) -> tuple:
@@ -115,8 +157,15 @@ class SystemSnapshot:
             None if self.load is None else tuple(round(item, 2) for item in self.load),
             self.cores,
             round_or(self.cpu_percent, 1),
+            None if self.cpu_per_core is None else tuple(round_or(v, 1) for v in self.cpu_per_core),
             self.memory_available,
             round_or(self.memory_percent, 1),
+            self.memory_free,
+            self.memory_buffers,
+            self.memory_cached,
+            self.swap_total,
+            self.swap_used,
+            tuple((zone.name, round_or(zone.celsius, 1)) for zone in self.thermal),
             tuple((disk.mount, round(disk.percent, 1), disk.error) for disk in self.disks),
             self.net_rx_bytes,
             self.net_tx_bytes,
@@ -130,7 +179,7 @@ class SystemSnapshot:
 
 
 def parse_stat(text: str) -> Optional[CpuTimes]:
-    """The aggregate `cpu` line only — per-core detail is not rendered anywhere (§8: read less)."""
+    """The aggregate `cpu` line only — the per-core lines are `parse_stat_cores`' business."""
     for line in text.splitlines():
         if not line.startswith("cpu "):
             continue
@@ -144,6 +193,52 @@ def parse_stat(text: str) -> Optional[CpuTimes]:
         user, nice, system, idle, iowait, irq, softirq, steal = numbers
         return CpuTimes(user, nice, system, idle, iowait, irq, softirq, steal)
     return None
+
+
+def parse_stat_cores(text: str) -> tuple[tuple[int, CpuTimes], ...]:
+    """The per-core `cpuN` lines, as (index, times) in the file's order.
+
+    The index is the kernel's own number, so an offline core (a gap in the sequence) stays a gap
+    the caller can see rather than a silently shifted list. A line that does not parse is skipped —
+    one unreadable core is no reason to lose the others, and no reason to record an error either
+    (§6: the aggregate line already carries the file's health).
+    """
+    cores: list[tuple[int, CpuTimes]] = []
+    for line in text.splitlines():
+        label, _, rest = line.partition(" ")
+        if not label.startswith("cpu") or label == "cpu":
+            continue
+        digits = label[3:]
+        if not digits.isdigit():
+            continue
+        fields = rest.split()
+        try:
+            numbers = [int(field) for field in fields[:8]]
+        except ValueError:
+            continue
+        while len(numbers) < 8:
+            numbers.append(0)
+        user, nice, system, idle, iowait, irq, softirq, steal = numbers
+        cores.append(
+            (int(digits), CpuTimes(user, nice, system, idle, iowait, irq, softirq, steal))
+        )
+    return tuple(cores)
+
+
+def cpu_percents(
+    previous: Optional[tuple[tuple[int, CpuTimes], ...]],
+    current: Optional[tuple[tuple[int, CpuTimes], ...]],
+) -> Optional[tuple[Optional[float], ...]]:
+    """Per-core utilisation between two core tables — the same delta arithmetic as the aggregate.
+
+    `None` (no section to show) when either side is missing: the first sample has no previous, and
+    an unreadable `/proc/stat` has nothing to difference. An individual core whose counters refused
+    a delta is `None` in the tuple — its own honest gap, not a fabricated 0% bar.
+    """
+    if not previous or not current:
+        return None
+    previous_by_index = dict(previous)
+    return tuple(cpu_percent(previous_by_index.get(index), times) for index, times in current)
 
 
 def cpu_percent(previous: Optional[CpuTimes], current: Optional[CpuTimes]) -> Optional[float]:
@@ -190,6 +285,38 @@ def memory_summary(values: dict[str, int]) -> tuple[Optional[int], Optional[int]
         available = values.get("MemFree", 0)
     available = max(0, min(available, total))
     return total, available, 100.0 * (total - available) / total
+
+
+def swap_summary(values: dict[str, int]) -> Optional[tuple[int, int, float]]:
+    """(total, used, percent) from the meminfo table already parsed, or None if it says nothing.
+
+    `SwapTotal: 0` is a real answer — a machine with no swap — and arrives as (0, 0, 0.0); only an
+    absent line (unreadable meminfo) is None. The distinction is what lets the view print "none"
+    versus "n/a" instead of lying about a machine it never asked (§6).
+    """
+    total = values.get("SwapTotal")
+    if total is None:
+        return None
+    free = values.get("SwapFree", 0)  # an unreadable SwapFree degrades to *all used*: the
+    used = max(0, total - free)      # warning-shaped error, never a hidden full swap
+    return total, used, (100.0 * used / total) if total else 0.0
+
+
+def memory_detail(values: dict[str, int]) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    """(free, buffers, cached) for the RAM breakdown line — each None if the kernel said nothing.
+
+    `cached` follows the htop convention, `Cached + SReclaimable` (both are reclaimable page cache,
+    and dropping SReclaimable under-reports what the machine can get back without swapping). The
+    components degrade one by one; `used` never comes from here — it stays `total - available`, the
+    one number `memory_summary` already owns.
+    """
+    free = values.get("MemFree")
+    buffers = values.get("Buffers")
+    cached = values.get("Cached")
+    sreclaimable = values.get("SReclaimable")
+    if cached is not None and sreclaimable is not None:
+        cached = cached + sreclaimable
+    return free, buffers, cached
 
 
 def parse_uptime(text: str) -> Optional[float]:
@@ -300,6 +427,7 @@ class SystemService:
         *,
         proc_root: Path | str = DEFAULT_PROC_ROOT,
         os_release_path: Path | str = DEFAULT_OS_RELEASE,
+        thermal_root: Path | str = DEFAULT_THERMAL_ROOT,
         mounts: Iterable[str] = DEFAULT_MOUNTS,
         hostname: Optional[str] = None,
         monotonic=time.monotonic,
@@ -307,6 +435,7 @@ class SystemService:
         self._settings = settings or SystemSettings()
         self._proc = Path(proc_root)
         self._os_release = Path(os_release_path)
+        self._thermal_root = Path(thermal_root)
         self._mounts = tuple(mounts) or DEFAULT_MOUNTS
         # Stripped, not just escaped: the panel does this to its own hostname and the system view
         # renders this one, so a non-printable from `uname` must not reach the terminal (§9).
@@ -316,6 +445,7 @@ class SystemService:
         self._monotonic = monotonic
         self._snapshot: Optional[SystemSnapshot] = None
         self._previous_cpu: Optional[CpuTimes] = None
+        self._previous_cpu_cores: Optional[tuple[tuple[int, CpuTimes], ...]] = None
         self._previous_net: Optional[tuple[int, int]] = None
         self._previous_net_at: Optional[float] = None
         self._published_key: Optional[tuple] = None
@@ -363,6 +493,11 @@ class SystemService:
             errors.append("/proc/stat unreadable")
         percent = cpu_percent(self._previous_cpu, current_cpu)
         self._previous_cpu = current_cpu
+        # The per-core lines are in the same buffer that was just read — one file, two parses,
+        # still one `/proc` access for CPU (§8: the sweep reads less, never more, than it had to).
+        current_cores = parse_stat_cores(stat_text) if stat_text is not None else None
+        per_core = cpu_percents(self._previous_cpu_cores, current_cores)
+        self._previous_cpu_cores = current_cores
         history_value = percent if percent is not None else (self.cpu_history[-1] if self.cpu_history else None)
         if history_value is not None:
             self.cpu_history.append(history_value)
@@ -370,7 +505,10 @@ class SystemService:
         meminfo_text = self._read_text("meminfo")
         if meminfo_text is None:
             errors.append("/proc/meminfo unreadable")
-        total, available, mem_percent = memory_summary(parse_meminfo(meminfo_text or ""))
+        mem_values = parse_meminfo(meminfo_text or "")
+        total, available, mem_percent = memory_summary(mem_values)
+        swap = swap_summary(mem_values)
+        mem_free, mem_buffers, mem_cached = memory_detail(mem_values)
 
         uptime_text = self._read_text("uptime")
         if uptime_text is None:
@@ -394,9 +532,16 @@ class SystemService:
             load=self._loadavg(),
             cores=os.cpu_count(),
             cpu_percent=percent,
+            cpu_per_core=per_core,
             memory_total=total,
             memory_available=available,
             memory_percent=mem_percent,
+            memory_free=mem_free,
+            memory_buffers=mem_buffers,
+            memory_cached=mem_cached,
+            swap_total=swap[0] if swap is not None else None,
+            swap_used=swap[1] if swap is not None else None,
+            thermal=self._thermal(),
             net_rx_bytes=rx_bytes,
             net_tx_bytes=tx_bytes,
             errors=tuple(errors),
@@ -436,6 +581,43 @@ class SystemService:
         except OSError:
             return "Linux"
         return os_release_name(parse_os_release(text))
+
+    def _thermal(self) -> tuple[ThermalZone, ...]:
+        """Enumerate thermal zones through their own `type` files — never a hardcoded zone path.
+
+        Which `thermal_zoneN` is the CPU is not a kernel API (it differs across boards and even
+        boot orders), so the zone's own `type` file is its name and the reader decides what to
+        show. Absence is a *normal* machine state — containers and stripped kernels expose no
+        root, and a zone whose `temp` does not answer is skipped, not zeroed (§6). The reads are
+        one small file per zone, tens of microseconds each, so they ride this sweep inline; a
+        directory nobody can list is simply no data. Bounded by `THERMAL_ZONE_LIMIT` (§8).
+        """
+        zones: list[ThermalZone] = []
+        try:
+            candidates = sorted(self._thermal_root.iterdir())
+        except OSError:
+            return ()
+        for directory in candidates:
+            if not directory.name.startswith("thermal_zone"):
+                continue
+            try:
+                temp_text = (directory / "temp").read_text(encoding="ascii", errors="replace").strip()
+            except OSError:
+                continue  # a zone without an answering temperature carries no reading, not a zero
+            try:
+                celsius = int(temp_text) / 1000.0
+            except ValueError:
+                continue  # a kernel that prints nonsense is reported as no reading
+            name = directory.name
+            try:
+                type_text = (directory / "type").read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                type_text = ""
+            label = strip_control(type_text.split("\n", 1)[0].strip()) or name
+            zones.append(ThermalZone(name=label, celsius=celsius))
+            if len(zones) >= THERMAL_ZONE_LIMIT:
+                break
+        return tuple(zones)
 
     def _with_network_rates(self, snapshot: SystemSnapshot) -> SystemSnapshot:
         """Rates need a previous sample, so the first tick reports totals and no rate."""

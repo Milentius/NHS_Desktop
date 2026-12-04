@@ -91,6 +91,7 @@ class WidgetHarness(ServiceHarness):
             SystemSettings(**settings),
             proc_root=proc,
             os_release_path=release,
+            thermal_root=root / "no-thermal",  # 2026-12-04: the synthetic box has no zones
             hostname="testhost",
         )
 

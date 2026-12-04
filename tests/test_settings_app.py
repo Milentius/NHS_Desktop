@@ -476,7 +476,10 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         await self._type("banana")
         await self.pilot.press("enter")
         self.assertTrue(await self._wait_rejected(view, 1))
-        self.assertEqual(self.workspace.config.system.sample_seconds, 3.0)
+        # The default, as shipped since 2026-12-04 (`SystemSettings.sample_seconds`): the guard
+        # pins that a refused edit leaves the live value untouched — the number it names moved
+        # with the cadence default (3.0 → 2.0) and was updated by name, not weakened.
+        self.assertEqual(self.workspace.config.system.sample_seconds, 2.0)
 
     async def test_zero_interval_is_refused_by_the_positive_rule(self) -> None:
         view = await self._open_settings()

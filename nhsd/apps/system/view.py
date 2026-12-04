@@ -1,101 +1,59 @@
-"""The system monitor view (§11 P2: metrics + Sparkline).
+"""The system monitor view (§11 P2: metrics + Sparkline; 2026-12-04: bars, per-core CPU, fold).
 
-Renders whatever the service already sampled; it never reads `/proc` itself (§1: services own the
-outside world). `format_metrics` is a pure function so the text is testable without a mounted widget.
+Renders whatever the service already sampled; it never reads `/proc` or `/sys` itself (§1:
+services own the outside world) and never schedules anything of its own — the one `nhsd-system`
+sweep drives the top panel, this view and the dashboard alike, and while the desktop is covered
+(`on_screen_suspend` pauses the sweep) nobody samples and nothing repaints: the app inherits the
+pause, it does not fight it. Every visual change therefore happens on a data tick or a resize,
+never on a timer, and the no-new-timer rule is guarded in `tests/test_apps.py` both statically
+and against the live message pump.
 
-P19 extracted the reusable half of this presentation into `widgets/metric.py` — the sparkline
-container and the load/rate/uptime formatters — because the dashboard became the second consumer
-§2 asked for. The extraction is behaviour-preserving: same widget ids (`#system-metrics`,
-`#system-spark`), same markup, same `paints` semantics, same cadence (the service's one signal), and
-P2's tests in `tests/test_apps.py` run through the refactor unmodified.
+The visual layer itself lives in `bars.py` — pure functions, snapshot in / markup out, testable
+without a mount, which is also what keeps *this* file a subscription with a layout: it composes
+two widgets (`#system-metrics`, `#system-spark` — the ids P19 pinned), subscribes to the one
+service signal on mount, unsubscribes on unmount, and writes to the DOM only when a rendered
+value actually moved (§8). `format_metrics` remains importable from here (P2's entry point, now
+delegating to `bars.plan_report`), so `tests/test_apps.py`'s text assertions and the app package's
+exports are unchanged.
 
-Colour is semantic (`$primary`, `$text`) rather than literal, and the state markers are ASCII as well as
-coloured, so the view still reads on the 8-colour floor §0 measured.
+The fold follows the calculator's precedent (2026-12-03): size decisions made by the view,
+expressed as reactive classes, and every tier re-checked on every resize — no polling. The
+history sparkline is the first thing a tightening window drops (`bars.FOLD_HIDDEN_FIRST` says
+the rest); CPU bars, RAM bars and uptime are what always survive. Colour is by value threshold
+and state is never colour-only: numbers sit beside every bar.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
-from rich.markup import escape
 from textual.containers import Vertical
+from textual.reactive import var
 from textual.widgets import Static
 
+from nhsd.apps.system.bars import format_metrics, plan_report
 from nhsd.services.system import SystemSnapshot
 from nhsd.util.i18n import _
-from nhsd.util.text import fit, human_bytes, strip_control
-from nhsd.widgets.metric import MetricSparkline, format_load, format_rate, format_uptime
+from nhsd.widgets.metric import MetricSparkline
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from nhsd.services.system import SystemService
 
-ROWS = 4
-
-
-def format_metrics(snapshot: Optional[SystemSnapshot], history: tuple[float, ...] = ()) -> str:
-    """The metric block. Missing values print `?` instead of a fabricated zero.
-
-    The load/rate/uptime wordings come from `widgets.metric` (P19's shared
-    presentation), so this block and the dashboard's tiles say the same things.
-    """
-    if snapshot is None:
-        return "[dim]" + _("no sample taken yet") + "[/dim]"
-    lines = [f"[b]{escape(snapshot.hostname)}[/b]  {escape(strip_control(snapshot.system_name))}"]
-    # §11 P21: each row is one fixed template (label words marked) with measured values inserted
-    # as data slots — numbers, human-byte text and mount names never go through `_()`.
-    lines.append(
-        _("cpu   {cpu}%   load {load}   cores {cores}").format(
-            cpu="?" if snapshot.cpu_percent is None else f"{snapshot.cpu_percent:4.1f}",
-            load=format_load(snapshot),
-            cores=snapshot.cores or "?",
-        )
-    )
-    lines.append(
-        _("mem   {free} free of {total}  {percent}%").format(
-            free=human_bytes(snapshot.memory_available),
-            total=human_bytes(snapshot.memory_total),
-            percent="?" if snapshot.memory_percent is None else f"{snapshot.memory_percent:4.1f}",
-        )
-    )
-    for disk in snapshot.disks:
-        if disk.error:
-            lines.append(
-                _("disk  {mount}").format(mount=escape(fit(disk.mount, 18)))
-                + f" [yellow]{escape(disk.error)}[/yellow]"
-            )
-        else:
-            lines.append(
-                _("disk  {mount} {free} free of {total}  {percent}%").format(
-                    mount=escape(fit(disk.mount, 18)),
-                    free=human_bytes(disk.free),
-                    total=human_bytes(disk.total),
-                    percent=f"{disk.percent:4.1f}",
-                )
-            )
-    lines.append(
-        _("net   down {rx}   up {tx}").format(
-            rx=format_rate(snapshot.net_rx_rate), tx=format_rate(snapshot.net_tx_rate)
-        )
-    )
-    lines.append(
-        _("up    {uptime}").format(uptime=format_uptime(snapshot.uptime_seconds))
-        + "   "
-        + _("[dim]{count} cpu samples[/dim]").format(count=len(history))
-    )
-    return "\n".join(lines)
+ROWS = 4  # kept for the §11 P2 surface; the visible row count is the fold's answer
 
 
 class SystemView(Vertical):
-    """Metric text plus a CPU sparkline, refreshed by the service's signal.
+    """Metric bars plus a CPU sparkline, refreshed by the service's one signal.
 
-    The sparkline renders through `widgets.metric.MetricSparkline` (P19): the
-    inner `Sparkline` keeps its `#system-spark` id, and the widget's own CSS
-    carries the `width: 1fr; height: auto; margin-top: 1` the view previously
-    stated on the child — the same lines on screen, now shared with the
-    dashboard through one presentation file.
+    `paints` keeps its P2 meaning: DOM writes made by a *sample*, never by compose or a resize
+    (the resize path rebuilds because the size changed, not because a value moved — the
+    unchanged-sample test counts signal writes only, and still measures exactly one per change).
     """
 
     window_title = _("System")
+
+    #: True when the window is too short for the sparkline row (the first fold tier).
+    history_folded = var(False)
 
     DEFAULT_CSS = """
     SystemView {
@@ -107,6 +65,9 @@ class SystemView(Vertical):
         width: 1fr;
         height: auto;
     }
+    SystemView.history-folded > MetricSparkline {
+        display: none;
+    }
     """
 
     def __init__(self, system: "SystemService") -> None:
@@ -117,11 +78,15 @@ class SystemView(Vertical):
         self.paints = 0
 
     def compose(self):
-        yield Static(self.build_text(), id="system-metrics")
+        # Seed the diff state from what compose itself renders, so the first `_rebuild`/tick
+        # writes only when something actually moved (§8: compose is not a repaint).
+        text = self.build_text()
+        self._last_text = text
+        yield Static(text, id="system-metrics")
         yield MetricSparkline(self.build_history(), sparkline_id="system-spark")
 
     def build_text(self) -> str:
-        return format_metrics(self._system.snapshot, self._system.history)
+        return self._plan()[0]
 
     def build_history(self) -> list[float]:
         return list(self._system.history)
@@ -129,14 +94,32 @@ class SystemView(Vertical):
     def on_mount(self) -> None:
         # §1 rule 2: the only sanctioned service → UI broadcast is a Textual Signal.
         self._system.system_changed.subscribe(self, self.refresh_view)
+        # Compose ran against a size of 0 (widgets are laid out after); re-read the settled
+        # size once, the same lesson `apps/calculator/view.py` records — without it a window
+        # mounted small then grown (or restored from the session) would fold on stale numbers.
+        self._rebuild()
 
     def on_unmount(self) -> None:
         self._system.system_changed.unsubscribe(self)
 
+    def on_resize(self, event) -> None:
+        # Event-driven (§8): a resize re-runs the fold, a tick re-renders the numbers, and no
+        # third path exists. Rebuild diffs, so a resize that changes nothing writes nothing.
+        # (The pre-compose guard mirrors the calculator's: a Resize cannot reach an unmounted
+        # widget in practice, and a fold that queried the DOM before `compose` would be a crash
+        # waiting for a harness that makes it possible.)
+        if not self.is_mounted:
+            return
+        self._rebuild()
+
+    def watch_history_folded(self, folded: bool) -> None:
+        self.set_class(folded, "history-folded")
+
     def refresh_view(self, _snapshot: SystemSnapshot) -> None:
         """Write to the DOM only when a rendered value actually moved (§8)."""
-        text = self.build_text()
+        text, spark_visible = self._plan()
         history = self.build_history()
+        self.history_folded = not spark_visible
         if text == self._last_text and history == list(self._last_history):
             return
         self.paints += 1
@@ -144,3 +127,33 @@ class SystemView(Vertical):
         self._last_history = tuple(history)
         self.query_one("#system-metrics", Static).update(text)
         self.query_one(MetricSparkline).set_history(history)
+
+    # -- the fold, measured in the view's own settled box ------------------------------
+
+    def _plan(self) -> tuple[str, bool]:
+        return plan_report(
+            self._system.snapshot,
+            self._system.history,
+            width=self._content_width(),
+            height=self._content_height(),
+        )
+
+    def _content_width(self) -> int:
+        # `padding: 0 1` costs one cell each side; an un-laid-out widget reports 0, and the
+        # wide fallback keeps compose-time text sane until the first real size lands.
+        return self.size.width - 2 if self.size.width else 78
+
+    def _content_height(self) -> int:
+        return self.size.height if self.size.height else 99
+
+    def _rebuild(self) -> None:
+        """Re-derive the report for the current size; write only what moved (§8).
+
+        A resize changes *which rows exist*, so the fold class and the text are both re-read
+        here; neither write happens when the size moved without the rendered content moving.
+        """
+        text, spark_visible = self._plan()
+        self.history_folded = not spark_visible
+        if text != self._last_text:
+            self._last_text = text
+            self.query_one("#system-metrics", Static).update(text)

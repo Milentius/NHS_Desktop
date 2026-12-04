@@ -1840,3 +1840,173 @@ tests** (this file adds 23).
 binary wheels are not in the vendored closure — arch/board availability recorded as a
 known-unknown), C6 (`--uninstall`), C7 (bare-board dress rehearsal). And the `.deb` launcher's
 own `-P` fix stays debt 2.1: unapproved, unchanged, now with one door that cannot shadow.
+
+---
+
+## Post-release tooling — the offline installer completes: C5 `--with-syntax`, C6 `--uninstall`, C7 rehearsal, one report defect fixed — 2026-12-04
+
+**What.** The same week's second installer chunk, on `testing` atop merge `8079e97`. Three
+capabilities and one named fix, all gate-tested:
+
+- **C5 `--with-syntax WHEELDIR`** — the optional `textual[syntax]==8.2.8` extra (16 binary
+  tree-sitter wheels, *never* added to the 9-wheel core MANIFEST) installs fully offline from a
+  user-supplied directory. Preflight validates the set exactly — all 16 names, no unknowns, no
+  duplicates, PEP-425 tags usable on this interpreter (cp313) and board (`uname -m`) — and any
+  mismatch **refuses the whole run before a single write**, the same "Nothing was changed."
+  discipline as the core gates. Unpack is the same `python3 -m zipfile -e` loop; the staged verify
+  then *imports all 16 grammar modules* through `-P -E` before the swap — and with the flag absent
+  it asserts the opposite: a `tree_sitter` that imports in a core-only prefix is a build failure,
+  so the IDE's plain-text degradation is *verified*, not assumed. `INSTALL-INFO` records
+  `syntax_wheels=N`. Producing a wheel dir (`pip download "textual[syntax]==8.2.8"` on a matching
+  networked box) is documented in installer-plan.md D3; the installer itself still touches no
+  network, ever.
+- **C6 `--uninstall`** — marker-keyed removal per the owner's amendment: it keys off
+  `INSTALL-INFO` at the given `--prefix` and **never hunts** for another install; unmarked or
+  absent targets are refused byte-identically to install's unknown-directory rule. It removes only
+  the marked prefix, its marked `.old`/`.build`, and `~/.local/bin` symlinks whose `readlink -f`
+  resolves inside those trees (links handled *before* the trees go). Unmarked siblings, foreign
+  links and files are kept and reported; the output prints Removed / Left-in-place /
+  Deliberately-never-touched. It runs without the source tree at all (dispatch precedes `--source`
+  resolution), so uninstalling after deleting a checkout works.
+- **C7 dress rehearsal** — `DressRehearsalTest` plus a scripted transcript: install → `nhsd
+  --version` → `nhsd-tmux --version` under a dummy `TMUX` (the wrapper's own clean pass-through
+  path — zero side effects, no session, no ImportError) → upgrade rotation → a bad extras dir
+  refused *over a live prefix that demonstrably still boots, untouched mtime* → uninstall → zero
+  artefacts, seeded user state intact. The bare-board `python3-venv` leg stays a fresh-image
+  experiment; the venv-probe gate (plan D6/3) is its standing detector.
+- **The defect (owner's first real install, verbatim):** the survey printed `login shell resolves
+  nhsd to: /home/milentius/.local/bin/nhsd — NOT this install; it shadows
+  /home/milentius/.local/bin/nhsd on PATH` — the installer called its **own** symlink foreign
+  because the literal `type -a` path never starts with `$PREFIX`. Fix: `realpath` the resolved
+  path before the comparison (plus a `$PREFIX/bin/*` branch naming the symlink route). The
+  foreign-shadow branch must keep working too, so `PathSurveyTest` tests **both directions** with
+  a stock-Debian `~/.profile` fixture (the survey runs a real login shell, and `/etc/profile`
+  resets PATH — measured, which is why the fixtures carry the profile line).
+
+**Tests.** `tests/test_installer.py` grows 23 → **35 tests, OK, 96.1 s** on the SBC (six real
+installs across the new classes; the two former refuse-stub tests are *retargeted by name*, not
+deleted — `test_usage_documents_the_real_flags`, `test_uninstall_is_marker_keyed_never_guesses`,
+`test_with_syntax_requires_a_directory_value`). The discipline scan caught itself: the report's
+degradation line originally embedded the literal `pip download` recipe and tripped the
+no-invocation guard — reworded to point at installer-plan.md D3 instead, so the guard stays
+airtight and the recipe stays documented. Existing guards unchanged and green in one process:
+`test_architecture` + `test_packaging` + `test_cli` + `test_version` — **107, OK (1 pre-existing
+conditional skip)**. Full suite not run (concurrent agent in the tree); in-tree collectible total
+measured fresh by import-only discovery: **2100** (was 2065).
+
+**Docs.** `architecture/installer-plan.md` re-statused delivered C1–C7 with the D3/D5 behaviour
+rewritten to what shipped and the defect recorded with its evidence; `install.sh` header/-h
+updated to reality; this record. No `debian/`, `nhsd/`, `pyproject.toml`, `Makefile` or
+`start_nhsd.sh` change: the extra wheels stay outside the core MANIFEST by rule.
+
+---
+
+## Post-release enhancement — the System app becomes a visual monitor (bars, per-core CPU, RAM detail, thermal) — 2026-12-04
+
+**What.** `apps/system` went from the P2 number readout to a bar monitor, presentation only:
+threshold-coloured block bars beside every number — aggregate CPU, one labelled bar per logical
+core (kernel order), RAM with a used / cache / free breakdown, swap, plus the surviving P2 lines
+(load triple, uptime, disks, net, sample count) and a thermal line showing the hottest zone. The
+app's file shape stays inside §2's cap at three files: `__init__.py` (SPEC), `view.py` (the
+mounted subscription), `bars.py` (new: every row builder, the thresholds and the fold, all pure).
+
+**One sampling source, kept.** The app consumes `SystemService`'s cached snapshot through the one
+`system_changed` signal — no `set_interval`, no `set_timer`, no named timer, no second `/proc`
+reader anywhere in the app (guarded statically *and* against the live `MessagePump._timers`, both
+directions in `tests/test_apps.py::SystemMonitorTimerGuardTest`, planted-probe included). The
+workspace's pinned interval set — `["nhsd-clock", "nhsd-system"]` — passes **unchanged**, and so
+does `test_dashboard.py`'s "no new timer names while a monitor app runs" guard. The missing
+metrics were extended into the service's *same sweep*: per-core deltas from the `/proc/stat`
+buffer the read already took (one file, two parses), swap and the memory breakdown from the
+`/proc/meminfo` table the parser already produced, and thermal zones enumerated from
+`/sys/class/thermal` **through each zone's own `type` file** — zone numbering is not a kernel API;
+on this SBC the enumeration answers `cpul/cpub/gpu/npu/ddr/skin` zones a hardcoded path could
+never have found. Absent data degrades honestly and distinctly: unreadable → `n/a`, real zero
+swap → `none`, and no bar is ever drawn for a gap (`bar(None, cells)` is the text `n/a`, never an
+empty track that would read "0 %").
+
+**Cadence — one number.** `SystemSettings.sample_seconds` default **3.0 → 2.0** (§8's own table
+band for CPU/load is "2–3 s"; the owner asked for ~2 s). No timer was added anywhere: the same
+`nhsd-system` interval re-arms from this value, so the **top panel follows the same clock**
+(one sweep, both consumers), and the covered-desktop pause reaches the app through that pause —
+the monitor goes still with the sweep and never resamples. The validator's repair fallback moved
+with the default (`settings.py:_positive`), so an invalid config resets to the shipped number.
+No new settings keys.
+
+**Widgets, measured on the installed 8.2.8.** `ProgressBar`/`Bar` were evaluated and refused:
+`Bar.watch_percentage` sets `auto_refresh = 1 / 15` whenever its percentage is `None`
+(`widgets/_progress_bar.py:88-97`) — the indeterminate animation is a live 15 Hz timer per bar,
+and "no reading yet" *is* this app's `n/a` state; `Bar` is not even exported from
+`textual.widgets` (measured: `ImportError`); its default CSS is a fixed `width: 32`. Textual's
+own `Sparkline` renders the block family `▁▂▃▄▅▆▇█` (`renderables/sparkline.py:32`), so
+full-block/empty-block bars are the framework's *own* glyph family, drawn here as one `Static`
+line set with P2's diff-before-write: same visual information, zero widgets per bar, zero timers,
+zero animation — every change lands on a sample or a resize. The existing `MetricSparkline`
+history stays (it is the earned P19 consumer — removing it would break §2's condition and P19's
+guard), and **no new history graphs** were added: a per-metric ring would be a second data
+series per metric (§8's cost, stated, declined).
+
+**Thresholds, argued.** Bar colour is a pure function of value: `< 60 %` green, `60–85 %`
+inclusive yellow, `> 85 %` red; temperature bands at 70 / 85 °C (SBC-class SoCs start passive
+mitigation near 60–70 and hard-throttle at 80–85, so yellow warns with headroom and red *is*
+the throttling zone). Colours are the bare ANSI-16 names P2 already wrote in markup (`[green]`,
+`[yellow]`, `[red]`, `[dim]`) — legible on the 8-colour floor §0 measured, no truecolour, no
+hex. State is never colour-only by construction: every bar row ends in its number (a test sweeps
+every bar row for exactly that invariant), and the `?`/`n/a` words are text.
+
+**The fold, explicit.** `bars.FOLD_HIDDEN_FIRST` is the written answer to "what hides first":
+sparkline → per-core rows → host line → temp → net → disks → load triple → RAM detail → swap →
+RAM bar → CPU bar → uptime last. Height costs are counted in *wrapped* rows at the real width, so
+the promise holds at every size, not just the tested ones. At the WM's 32×8 floor the surviving
+shape is exactly the CPU value+bar, the RAM value+bar and uptime; templates also shorten below
+46 columns (the load triple splits to its own foldable row), so a row is never clipped mid-number.
+The window declares `default_size=(56, 23)` — the audited `test_registry.py` override list, the
+calculator's 2026-12-03 route (20 content rows: both value+bar pairs, detail, swap, net, temp,
+header, an 8-core block and the history row); the WM clamps it like every geometry request, and
+`min_size` stays the WM's floor. `SystemMonitorWindowTest` proves the ladder live through the
+manager's own resize door: floor folds, room unfolds, nothing latches.
+
+**Tests.** `tests/test_system.py` **55 → 80** (+25: core-line parsing incl. index gaps, per-core
+deltas keeping their gaps, swap three-state (absent/none/used — a missing `SwapFree` degrades to
+*all used*, the warning-shaped error), the memory detail incl. the `Cached + SReclaimable`
+convention, thermal enumeration (type-named, garbage-temp skipped, control-chars stripped, bounded
+at `THERMAL_ZONE_LIMIT`, absent root is normal), the new fields inside the publish-diff key, and
+the read-cost budget), `tests/test_apps.py` **59 → 82** (+23: bars full/empty/mid/None, the exact
+band edges 59.9/60/85/85.1 and 69.9/70/85/85.1, no-truecolour and never-colour-only sweeps, the
+floor/mid/tall fold ladder incl. per-row core folding and a every-height sanity sweep, panel
+agreement from one sample (panel and app report the same `cpu`/`mem`/`load` fields of the *same*
+object), the timer guard both static and live, and the two mounted-view n/a/`swap none` cases).
+Existing assertions touched **by name, none weakened**: `test_settings_app.py`'s refused-edit
+default `3.0 → 2.0` (still a "rejection leaves the live value untouched" check), `test_registry.py`'s
+`audited_overrides` gains the named `system` entry, and the three synthetic-service fixtures
+(`test_apps`/`test_dashboard`/`test_metric`, plus `test_system`'s class) now pass
+`thermal_root` at a nonexistent dir so the hermetic promise the classes state — "nothing here
+reads this box" — stays true with the new reader present. P2's `FormatMetricsTest` strings all
+pass **unmodified** through the visual upgrade (the labels and `?` gaps are the same templates;
+the bars arrived beside them). Runs: `test_system` **80, OK, 11.4 s**; `test_apps` **82, OK,
+18.5 s**; `test_metric`+`test_dashboard`+`test_architecture`+`test_registry` **150, OK, 90.0 s**;
+`test_settings_app`+`test_settings`+`test_session`+`test_tiles`+`test_startmenu` **201, OK,
+291.6 s**; `test_workspace`+`test_tray`+`test_cli`+`test_version` **99, OK (1 pre-existing
+conditional skip), 102.3 s** — 612 tests across every file this diff touches or any guard reads.
+Full suite **not run**: a concurrent agent is working in this clone (its C5–C7 installer record
+above is uncommitted alongside), so per the brief the whole-suite gate is deferred to a clean
+tree. Fresh in-tree collectible total measured here by import-only discovery: **2148** —
+reconciled exactly: the C5–C7 record's own fresh total 2100 (which already carries its installer
+delta; the C1–C4-era number 2088 predates it) + this chunk's **+48**. `read_now` re-measured on
+this box (8 cores, 8 thermal zones): median **1.98 ms**, max **3.86 ms** over 50 reads — still
+inline-cheap at the 2 s cadence (~0.1 % duty), no thread, no subprocess; the psutil memo's 0.5 ms
+figure was the pre-extension snapshot, recorded honestly rather than re-cited.
+
+**Docs.** README: the P2 cadence sentence retargeted (3→2 s, with the reason), and a new dated
+section **"System monitor (post-release, 2026-12-04)"** describes what shipped (bars, thresholds,
+fold, one sweep); CHANGELOG gains the matching newest-first entry; `future-improvements.md` 1.1
+gets a dated **Status** line — the monitor half delivered, the dashboard-content half still
+PROPOSED on the recorded AI dependency. No frozen record `00–23` was touched; `performance.md`'s
+mirror table already permits 2–3 s, so no mirror correction is needed.
+
+**Refused, with reasons.** Process list (non-goal, heavier feature); psutil (§10, the memo stands);
+`ProgressBar`/`Bar` as widgets (the `None`-percentage 15 Hz animation timer — measured); per-metric
+history graphs (new ring buffers per metric for no asked answer); a `system.*` rename (the session
+file keys on id `system`, tiles/startmenu read the registry, and the rename is not this chunk's
+ask); colour animation and tweens (every visual change is a data tick); any edit to the top
+panel's rendering, the taskbar, `workspace.py`, other apps, or the installer lane's files.

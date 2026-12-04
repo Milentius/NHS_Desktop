@@ -39,6 +39,13 @@ usage by day/week/month** — which depends on the AI integration maturing (as o
 `services/ai.py` has chat/models/status and *no* usage accumulator). This item therefore feeds
 two: monitor first, dashboard content second.
 
+**Status (2026-12-04): the monitor half is DELIVERED** — the System app now draws threshold-
+coloured block bars (aggregate CPU, per-core CPU, RAM with used/cache/free detail, swap) and a
+thermal line, all from the one `SystemService` sweep, which grew per-core/swap/thermal into the
+same sample; the dashboard-content half (AI stats, daily/weekly usage) stays PROPOSED on the
+recorded AI dependency. Record: `development-notes.md` 2026-12-04; shipped text: README
+"System monitor (post-release, 2026-12-04)".
+
 ### 1.2 Service manager — a `systemctl` TUI — PROPOSED, high value
 **What.** List units, **start / stop / restart / logs**.
 **Why it matters for an SBC desktop.** HIGH value — the owner runs **Gitea, cloudflared,

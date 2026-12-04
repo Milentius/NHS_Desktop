@@ -108,6 +108,7 @@ class DashboardHarness(ServiceHarness):
             SystemSettings(**settings),
             proc_root=proc,
             os_release_path=root / "os-release",
+            thermal_root=root / "no-thermal",  # 2026-12-04: the synthetic box has no zones
             hostname="testhost",
             mounts=(str(root) if live_disk else "/nhsd-not-a-mount",),
         )

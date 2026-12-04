@@ -7,6 +7,35 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release enhancement — the System app becomes a visual monitor (2026-12-04)
+
+* **What shipped.** `ctrl+s` now opens bars, not a list: an aggregate CPU bar, a labelled bar per
+  logical core, a RAM bar with a used / cache / free breakdown, swap, load, uptime, the P2 disk and
+  net lines, and the hottest thermal zone. The app still samples nothing itself — one `SystemService`
+  snapshot, one `system_changed` signal, and the app owns no timer (guarded statically *and* against
+  the live message pump, §8). The service grew the missing metrics into the same sweep: per-core
+  deltas from the `/proc/stat` buffer already read, swap and detail from the meminfo table already
+  parsed, and `/sys/class/thermal` zones enumerated through their own `type` files — an absent
+  machine says `n/a` (or `none` for real zero swap), never a fabricated zero bar.
+* **Thresholds, not tweens.** Colour is a pure function of value: <60 % green, 60–85 % yellow,
+  >85 % red; 70 °C / 85 °C for temperature — the bands where an interactive SBC starts losing
+  clocks. Every bar sits beside its number (state is never colour-only), the palette is the bare
+  ANSI-16 names P2 already used, and `ProgressBar`/`Bar` were measured and refused on the installed
+  8.2.8: a `None` percentage bar is a live `auto_refresh = 1/15` animation timer per bar — exactly
+  the `n/a` state this app must draw — and `Bar` is not even a public export.
+* **Cadence, one number.** `system.sample_seconds` defaults 3.0 → 2.0 (inside §8's own "2–3 s"
+  band, the owner's ask); the validator's repair fallback moved with it. The top panel, the System
+  app and the Dashboard all ride this one clock — no app got a timer, the pinned interval *names*
+  (`nhsd-clock`, `nhsd-system`) are untouched, and while the desktop is covered the sweep pauses
+  and the monitor goes still with it.
+* **The fold.** The app declares an audited `default_size` of (56, 23) (`test_registry.py`'s named
+  list, the calculator's route) and the view folds by row budget: at the 32×8 floor the surviving
+  shape is the CPU bar, the RAM bar and uptime; hidden first: sparkline, per-core block, host,
+  temp, net, disk, load, RAM detail, swap. Rows are budgeted at their wrapped height, so the fold
+  is honest at every width, and the two pinned assertions that name old numbers (the settings
+  rejection test's default, the registry override list) were updated by name, not weakened.
+
+
 ## Post-release refinement — the Calculator's layout becomes a grid of keys (2026-12-03)
 
 * **The finding.** Seen side by side with Windows Calculator, the app read as a text list where a

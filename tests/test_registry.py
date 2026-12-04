@@ -185,6 +185,9 @@ class RegistryShapeTest(unittest.TestCase):
             "terminal": (72, 20),  # §11 Phase B1 (window defaults)
             "editor": (64, 16),    # §11 Phase B1 (window defaults, f9 panel floor)
             "calculator": (48, 24),  # post-release 2026-12-03 (the 4×5 key grid + history strip)
+            "system": (56, 23),    # post-release 2026-12-04 (per-core bars + RAM detail + history;
+                                   # the rows P2's 48×12 could not hold — audited in the monitor
+                                   # record in architecture/development-notes.md)
         }
         # The Control Panel's own override: a category rail (17 cells) plus grouped rows cannot
         # be read inside the WM's 48×12 default — the same audited rule the IDE's parts earned.

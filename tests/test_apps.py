@@ -9,10 +9,17 @@ Three rules get tested here rather than assumed:
 Widget-mounted cases use `tests.helpers.ServiceHarness`, which gives a real event loop and a real
 DOMNode to own Signals (architecture.md §0, P1 addendum). No assertion here depends on wall-clock
 text or on what this machine's `/proc` happens to say.
+
+2026-12-04 (the visual monitor, `architecture/development-notes.md`): `SystemBarsTest` pins the
+threshold bands and block bars as pure text, `SystemFoldTest` pins the size ladder (what hides
+first, and that the floor keeps the CPU/RAM bars with their numbers), the `SystemViewTest`
+additions mount those claims into a real DOM with the §8 diff discipline, and
+`SystemMonitorTimerGuardTest` is the static-and-live proof that the upgrade owns no timer.
 """
 
 from __future__ import annotations
 
+import ast
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,12 +29,22 @@ from textual.widgets import DataTable, RichLog, Sparkline, Static
 
 from nhsd.apps.about.view import build_report
 from nhsd.apps.files.view import FilesView, format_row, summarize
+from nhsd.apps.system.bars import (
+    BAR_EMPTY,
+    BAR_FULL,
+    bar,
+    level,
+    plan_report,
+    temp_level,
+)
 from nhsd.apps.system.view import SystemView, format_metrics
 from nhsd.app import NhsdApp
 from nhsd.services.files import EntryKind, FileService
 from nhsd.services.launcher import Launch, LauncherService, ProcessState
-from nhsd.services.system import DiskUsage, SystemService, SystemSnapshot
+from nhsd.services.system import DiskUsage, SystemService, SystemSnapshot, ThermalZone
 from nhsd.settings import FilesSettings, LauncherSettings, SystemSettings, default_config
+from nhsd.shell.panel import DesktopPanel
+from nhsd.widgets.metric import MetricSparkline
 from nhsd.widgets.process import ProcessOutput, process_status
 from tests.helpers import ServiceHarness, python_command, wait_until
 
@@ -494,6 +511,7 @@ class ServiceViewHarness(ServiceHarness):
             SystemSettings(history_samples=4, disk_seconds=3600.0),
             proc_root=proc,
             os_release_path=release,
+            thermal_root=root / "no-thermal",  # 2026-12-04: the synthetic box has no zones
             hostname="testhost",
         )
 
@@ -566,6 +584,118 @@ class SystemViewTest(ServiceViewHarness):
                 await service.refresh()
                 await self.settle()
             self.assertEqual(view.paints, 0, "the subscription should be gone with the widget")
+
+    async def test_bar_rows_and_the_detail_line_land_in_the_widget(self):
+        """The 2026-12-04 visual report, mounted: bars where there are numbers, n/a where not."""
+        with tempfile.TemporaryDirectory(prefix="nhsd-view-") as tmp:
+            service = self.proc_fixture(Path(tmp))
+            view = await self.show(SystemView(service))
+            with mock.patch("os.getloadavg", return_value=(0.0, 0.0, 0.0)):
+                await service.refresh()
+                await self.settle()
+            body = view.query_one("#system-metrics", Static).content
+            # Memory is the metric this fixture can show: 25 % used paints a real bar, and the
+            # breakdown line says `?` for the meminfo lines the fixture never wrote.
+            self.assertIn(BAR_FULL, body)
+            self.assertIn(BAR_EMPTY, body)
+            self.assertIn("cache", body)
+            # CPU has no delta (one sample) and the box has no swap, no zones, no cores detail:
+            # every gap says so out loud instead of drawing a zero bar (§6, rule 2).
+            self.assertIn("n/a", body)
+            self.assertIn("swap  n/a", body)
+            self.assertIn("temp  n/a", body)
+            self.assertNotIn(BAR_FULL * 24, body, "an absent metric must never fake a full bar")
+
+    async def test_the_mounted_view_owns_no_timer(self):
+        """Live half of the no-timer rule (§8, rule 1): the view's pump stays empty.
+
+        `MessagePump._timers` is read the way `test_dashboard.py` and P13 read Textual internals:
+        no production code touches it — a test asserts the framework's own ledger says zero.
+        """
+        with tempfile.TemporaryDirectory(prefix="nhsd-view-") as tmp:
+            service = self.proc_fixture(Path(tmp))
+            view = await self.show(SystemView(service))
+            with mock.patch("os.getloadavg", return_value=(0.0, 0.0, 0.0)):
+                for _ in range(4):
+                    await service.refresh()
+                    await self.settle()
+            self.assertEqual(len(view._timers), 0, "SystemView created a timer (§8 ban)")
+
+
+class SystemBarsTest(unittest.TestCase):
+    """The bar primitives, as pure text (§11 P2's own testable-formatting rule, carried forward)."""
+
+    def test_a_full_bar_is_all_blocks(self):
+        markup, plain = bar(100.0, 10)
+        self.assertEqual(plain, BAR_FULL * 10)
+        self.assertTrue(markup.startswith("[red]"), "100 % is the high band")
+
+    def test_an_empty_bar_draws_the_track_not_blanks(self):
+        markup, plain = bar(0.0, 10)
+        self.assertEqual(plain, BAR_EMPTY * 10)
+        self.assertTrue(markup.startswith("[green]"))
+
+    def test_a_half_bar_fills_the_proportion(self):
+        _markup, plain = bar(50.0, 20)
+        self.assertEqual(plain.count(BAR_FULL), 10)
+        self.assertEqual(plain.count(BAR_EMPTY), 10)
+
+    def test_none_paints_n_a_never_an_empty_bar(self):
+        # An empty bar reads "0 %"; n/a reads "no answer". Rule 2's degradation, as a bar.
+        self.assertEqual(bar(None, 12), ("[dim]n/a[/dim]", "n/a"))
+
+    def test_the_band_edges_are_pinned(self):
+        self.assertEqual(level(59.9), "normal")
+        self.assertEqual(level(60.0), "elevated")  # the band is inclusive at both ends …
+        self.assertEqual(level(85.0), "elevated")
+        self.assertEqual(level(85.01), "high")
+        self.assertEqual(level(None), None)
+
+    def test_the_band_colours_come_from_the_ansi_names(self):
+        self.assertIn("[green]", bar(10.0, 10)[0])
+        self.assertIn("[yellow]", bar(60.0, 10)[0])
+        self.assertIn("[red]", bar(99.0, 10)[0])
+
+    def test_the_temperature_bands(self):
+        self.assertEqual(temp_level(69.9), "normal")
+        self.assertEqual(temp_level(70.0), "elevated")
+        self.assertEqual(temp_level(85.0), "elevated")
+        self.assertEqual(temp_level(85.1), "high")
+
+    def test_no_truecolour_and_no_hex_colours_anywhere_in_the_report(self):
+        text = format_metrics(
+            sample(
+                cpu_percent=62.0,
+                cpu_per_core=(62.0, 88.0),
+                swap_total=2**30,
+                swap_used=2**29,
+                thermal=(ThermalZone("cpu-thermal", 91.5),),
+            )
+        )
+        self.assertNotIn("#", text)
+        self.assertNotIn("rgb", text)
+
+    def test_every_bar_row_carries_its_number(self):
+        """Rule 4 as a machine check: no row is *only* a bar — a number or a gap sits beside it."""
+        text = format_metrics(sample(cpu_percent=41.7, cpu_per_core=(0.0, 50.0, 100.0)))
+        for line in text.splitlines():
+            if BAR_FULL in line or BAR_EMPTY in line:
+                self.assertTrue("%" in line, f"colour-only state in row: {line!r}")
+
+    def test_hottest_zone_wins_the_temp_line(self):
+        text = format_metrics(
+            sample(thermal=(ThermalZone("acpitz", 40.0), ThermalZone("cpu-thermal", 77.5)))
+        )
+        self.assertIn("77.5°C", text)
+        self.assertIn("cpu-thermal", text)
+        self.assertIn("[yellow]", text, "70–85 °C is the elevated band")
+
+    def test_a_no_swap_machine_says_none_and_an_unreadable_meminfo_says_n_a(self):
+        none_swap = format_metrics(sample(swap_total=0, swap_used=0))
+        self.assertIn("swap  none", none_swap)
+        self.assertNotIn("swap  █", none_swap)
+        unknown = format_metrics(sample())  # the fixture sample never read swap at all
+        self.assertIn("swap  n/a", unknown)
 
 
 class FilesViewTest(ServiceViewHarness):
@@ -787,3 +917,258 @@ class ProcessOutputTest(ServiceHarness):
         self.assertNotIn("\x1b", launch.command)
         self.assertIn("a", launch.command)
         self.assertIn("b", launch.command)
+
+
+class SystemFoldTest(unittest.TestCase):
+    """The size ladder, as a pure function: what hides first, and what always survives."""
+
+    def monitor(self, cores: int = 16) -> SystemSnapshot:
+        return sample(
+            cpu_percent=42.0,
+            cpu_per_core=tuple([10.0] * cores),
+            swap_total=2**30,
+            swap_used=2**29,
+            memory_free=5 * 1024**3,
+            memory_buffers=64 * 1024**2,
+            memory_cached=1400 * 1024**2,
+            thermal=(ThermalZone("cpu-thermal", 48.0),),
+            disks=(DiskUsage("/", 1000, 400, 600, 40.0),),
+        )
+
+    def test_the_floor_shape_is_two_bars_and_uptime(self):
+        """32×8 (content 30×5): CPU bars, RAM bars, uptime. Every number, no section clipped."""
+        text, spark = plan_report(self.monitor(), (1.0, 2.0), width=30, height=5)
+        rows = text.splitlines()
+        self.assertEqual(len(rows), 5)
+        self.assertTrue(rows[0].startswith("cpu"))
+        self.assertIn("42.0%", rows[0])
+        self.assertIn(BAR_EMPTY, rows[1])  # the CPU bar row
+        self.assertTrue(rows[2].startswith("mem"))
+        self.assertIn(BAR_EMPTY, rows[3])  # the RAM bar row
+        self.assertTrue(rows[4].startswith("up"))
+        self.assertFalse(spark)
+        self.assertNotIn("cpu0", text, "per-core detail is the first big thing to go")
+
+    def test_the_history_sparkline_folds_before_the_per_core_block(self):
+        wide = self.monitor()
+        _text, spark = plan_report(wide, (), width=78, height=29)
+        self.assertTrue(spark, "a tall enough window shows the history row")
+        text, spark = plan_report(wide, (), width=78, height=27)
+        self.assertFalse(spark, "the sparkline is the first unit a tightening window drops")
+        self.assertIn("cpu15", text, "…while the core rows are still all there")
+
+    def test_core_rows_fold_one_row_at_a_time_in_kernel_order(self):
+        text, _spark = plan_report(self.monitor(), (), width=78, height=22)
+        self.assertIn("cpu0", text)
+        self.assertNotIn("cpu12", text, "the rows that fit are the rows you see")
+        # …and what you see is a prefix, never a scatter: cpu12 gone means cpu13 is gone too.
+        for index in range(16):
+            if f"cpu{index}" not in text:
+                for later in range(index, 16):
+                    self.assertNotIn(f"cpu{later} ", text)
+                break
+
+    def test_the_fold_is_sane_at_every_height(self):
+        """No height produces more rows than it was given (each unit costs its wrapped rows)."""
+        for height in range(0, 34):
+            for width in (30, 45, 78):
+                text, _spark = plan_report(self.monitor(cores=4), (), width=width, height=height)
+                self.assertLessEqual(len(text.splitlines()), height)
+
+    def test_missing_data_folds_without_crashing(self):
+        broken = sample(
+            cpu_percent=None, cpu_per_core=None, memory_percent=None, swap_total=None,
+            thermal=(), load=None, cores=None, uptime_seconds=None,
+        )
+        text, spark = plan_report(broken, (), width=30, height=5)
+        self.assertEqual(len(text.splitlines()), 5)
+        self.assertIn("n/a", text)
+        self.assertFalse(spark)
+
+    def test_the_empty_state_is_unchanged(self):
+        text, spark = plan_report(None)
+        self.assertIn("no sample taken yet", text)
+        self.assertFalse(spark)
+
+
+class SystemPanelAgreementTest(unittest.TestCase):
+    """One sample, two consumers: the app and the top panel must not disagree (§1)."""
+
+    def monitor(self) -> SystemSnapshot:
+        return sample(cpu_percent=41.7, memory_available=6 * 1024**3, memory_total=8 * 1024**3,
+                      memory_percent=25.0, load=(0.10, 0.20, 0.30))
+
+    def test_the_app_and_the_panel_report_the_same_sample(self):
+        snapshot = self.monitor()
+        panel = DesktopPanel(show_hostname=False, show_terminal_info=False)
+        panel.set_metrics(snapshot)
+        chips = panel.build_metrics()
+        self.assertEqual(len(chips), 3, "load / mem / cpu, the panel's trio")
+        text = format_metrics(snapshot, (1.0,))
+        # cpu: the panel rounds whole, the app shows a decimal — same field, one sample apart
+        # by construction, and never two readings that could drift (§1's one source).
+        panel_cpu = float(chips[2].rsplit(" ", 1)[1].rstrip("%"))
+        app_cpu = float(text.splitlines()[1].split()[1].rstrip("%"))
+        self.assertAlmostEqual(app_cpu, panel_cpu, delta=0.5)
+        # mem: the panel's free-memory text is the app's free-memory text, byte for byte.
+        self.assertIn(chips[1].split()[1], text)
+        # load: the panel shows the 1-minute value; the app's cpu line carries the same triple.
+        self.assertIn(chips[0].split()[1], text)
+
+
+class SystemMonitorTimerGuardTest(unittest.TestCase):
+    """Rule 1, static half: the System app owns no timer and no acquisition arm (§8, §11 P13 style).
+
+    The same predicate shape as `test_architecture.WidgetMetricRuleTest._acquisition_offences`,
+    applied to `apps/system/*` — plus the `auto_refresh` assignment, because the *framework's*
+    indeterminate `ProgressBar` animation (measured: `auto_refresh = 1 / 15` on a `None` bar) is
+    exactly the trap this app's `n/a` state would walk into. The app draws its own bars; this
+    guard keeps it that way.
+    """
+
+    APP_DIR = Path(__file__).resolve().parent.parent / "nhsd" / "apps" / "system"
+
+    ACQUISITION_CALLS = {
+        "set_interval",
+        "set_timer",
+        "set_repeating_timer",
+        "run_worker",
+        "run_async",
+        "create_task",
+        "create_subprocess_exec",
+        "create_subprocess_shell",
+        "to_thread",
+    }
+    ACQUISITION_IMPORTS = {"subprocess", "asyncio", "threading"}
+
+    def offences(self, path: Path) -> list[str]:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        found: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr in self.ACQUISITION_CALLS:
+                    found.append(f"{path.name}:{node.lineno} calls {node.func.attr}()")
+            elif isinstance(node, (ast.Assign, ast.AugAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if isinstance(target, ast.Attribute) and target.attr == "auto_refresh":
+                        found.append(f"{path.name}:{node.lineno} assigns {target.attr}")
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = ([a.name for a in node.names]
+                         if isinstance(node, ast.Import) else [node.module or ""])
+                for name in names:
+                    if name.split(".")[0] in self.ACQUISITION_IMPORTS:
+                        found.append(f"{path.name}:{node.lineno} imports {name}")
+        return found
+
+    def test_the_system_app_holds_no_timer_or_acquisition_call(self):
+        offenders: list[str] = []
+        files = sorted(p for p in self.APP_DIR.rglob("*.py") if "__pycache__" not in p.parts)
+        self.assertEqual(len(files), 3, "apps/system keeps §2's three-file shape")
+        for path in files:
+            offenders.extend(self.offences(path))
+        self.assertEqual(offenders, [], "the System app grew a timer or a poll loop (§8)")
+
+    def test_the_timer_guard_actually_detects(self):
+        """A guard that cannot fail is not a guard (§11 P23's probe convention)."""
+        planted = (
+            "class V:\n"
+            "    def on_mount(self):\n"
+            "        self.set_interval(2, self.tick)\n"
+            "        self.set_timer(1, self.once)\n"
+            "        self.auto_refresh = 1 / 15\n"
+            "        self.run_worker(self.work)\n"
+            "import asyncio\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="nhsd-timer-probe-") as tmp:
+            probe = Path(tmp) / "probe.py"
+            probe.write_text(planted, encoding="utf-8")
+            found = self.offences(probe)
+        for call in ("set_interval", "set_timer", "auto_refresh", "run_worker", "asyncio"):
+            self.assertTrue(any(call in line for line in found), f"{call} undetected")
+        clean = (
+            "class V:\n"
+            "    def on_mount(self):\n"
+            "        self.system.system_changed.subscribe(self, self.refresh)\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="nhsd-timer-probe-") as tmp:
+            probe = Path(tmp) / "clean.py"
+            probe.write_text(clean, encoding="utf-8")
+            self.assertEqual(self.offences(probe), [])
+
+
+class SystemMonitorWindowTest(unittest.IsolatedAsyncioTestCase):
+    """The fold in a real window: the WM's floor and the declared default, driven through the
+    manager's own door — the calculator's live-fold test pattern (2026-12-03)."""
+
+    size = (100, 30)
+
+    async def asyncSetUp(self) -> None:
+        self.app = NhsdApp()
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.workspace = self.app.screen
+        self.manager = self.workspace.window_manager
+        # Pause the one real sweep before any case runs (the `test_dashboard.py` guards' own
+        # technique): these cases drive the view's signal door manually from an injected sample,
+        # and a live 2 s tick landing mid-assertions would overwrite it with this box's numbers.
+        self.workspace._sweep.pause()
+        self.addAsyncCleanup(self._close)
+
+    async def _close(self) -> None:
+        from contextlib import suppress
+
+        with suppress(Exception):
+            await self._session.__aexit__(None, None, None)
+
+    async def test_the_window_floor_folds_the_visual_report(self):
+        window = await self.workspace.context.open_app("system")
+        view = window.record.content
+        self.assertIs(window.record.content, view)
+        # The WM honours the audited default size on this desktop (the area is big enough).
+        for _ in range(12):
+            await self.pilot.pause()
+            if view.size.width:
+                break
+        self.assertEqual((window.record.cols, window.record.rows), (56, 23))
+        # Drive one full synthetic sample through the view's own signal door — a live 2 s tick
+        # is not something a test waits on, and `refresh_view` is the callback the sweep calls.
+        snapshot = sample(
+            cpu_percent=41.7,
+            cpu_per_core=(10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0),
+            swap_total=2**30,
+            swap_used=2**29,
+            memory_free=5 * 1024**3,
+            memory_buffers=64 * 1024**2,
+            memory_cached=1400 * 1024**2,
+            thermal=(ThermalZone("cpu-thermal", 66.0),),
+        )
+        self.workspace.system._snapshot = snapshot
+        view.refresh_view(snapshot)
+        self.assertEqual(view.paints, 1, "one delivery, one repaint (§8)")
+        body = view.query_one("#system-metrics", Static).content
+        self.assertIn("cpu0", body, "the default window has room for the per-core block")
+        self.assertIn(BAR_FULL, body)
+        self.assertFalse(view.history_folded, "…and for the history row (its budget fits)")
+        self.assertTrue(view.query_one(MetricSparkline).display)
+
+        # The WM's 32×8 floor: bars and uptime survive, detail folds — in the declared order.
+        self.manager.apply_desired(window.record, window.record.x, window.record.y, 32, 8)
+        await self.pilot.pause()
+        await self.pilot.pause()
+        self.assertTrue(view.history_folded, "the sparkline is the first fold")
+        self.assertFalse(view.query_one(MetricSparkline).display)
+        body = view.query_one("#system-metrics", Static).content
+        self.assertNotIn("cpu0", body, "per-core detail is gone before the header even asks")
+        self.assertIn("cpu   41.7%", body, "the aggregate keeps its number at the floor")
+        self.assertIn(BAR_EMPTY, body, "…and its bar")
+        self.assertIn("mem", body)
+
+        # Room returns, the report returns — the fold is size-driven, never latched (§8).
+        self.manager.apply_desired(window.record, window.record.x, window.record.y, 56, 23)
+        await self.pilot.pause()
+        await self.pilot.pause()
+        self.assertFalse(view.history_folded)
+        body = view.query_one("#system-metrics", Static).content
+        self.assertIn("cpu0", body)

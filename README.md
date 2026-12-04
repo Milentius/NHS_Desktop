@@ -159,8 +159,10 @@ Notes:
 
 Everything that touches the machine outside Python lives in `nhsd/services/`, and apps never read files
 or spawn processes themselves (§1). The top panel gains load, free memory and CPU from a `/proc` sample
-taken every 3 s (config `system.sample_seconds`); disk usage is on its own slower 30 s cadence, off the
-event loop with a timeout, because a dead NFS mount must not freeze a desktop.
+taken every 2 s (config `system.sample_seconds`; the default moved 3→2 s with the 2026-12-04 System
+monitor — one swept clock drives the panel, the System app and the Dashboard alike); disk usage is on its
+own slower 30 s cadence, off the event loop with a timeout, because a dead NFS mount must not freeze a
+desktop.
 
 **Running a command** (`ctrl+r`) is capture-only, and deliberately *not* a shell:
 
@@ -1416,6 +1418,37 @@ registry, types `2+2=` and reads `4` off the display). The existing registry and
 guards (`test_registry.py`, `test_architecture.py`, `test_settings_app.py`) pass unchanged
 over the new rows, and the `ctrl+@` row lands in the key-help table by the 2026-12-01
 derivation with no hand-edit.
+
+## System monitor (post-release, 2026-12-04)
+
+`ctrl+s` still opens it; what opens is now a **monitor** rather than a readout. The System app
+renders block-character bars beside every number — aggregate CPU, per-core CPU (one labelled bar per
+logical core, in the kernel's own order), RAM with a used / cache / free breakdown, and swap — plus
+load averages, uptime, the P2 disk and network lines, and a thermal line showing the hottest zone
+the machine reports. Nothing new samples: all of it arrives through `SystemService`'s one cached
+snapshot on the one `nhsd-system` sweep, and the app owns **no timer of its own** (guarded both
+statically and against the live message pump). The service grew the missing metrics *into the same
+sweep* — per-core deltas from the `/proc/stat` buffer it already read, swap and the memory detail
+from the `/proc/meminfo` table it already parsed, and `/sys/class/thermal` zones enumerated through
+their own `type` files (zone numbering is not a kernel API) — so the cadence is config as ever
+(`system.sample_seconds`, now defaulting to 2 s, which the top panel follows because it is the same
+clock) and the whole extended read stays sub-millisecond on the box.
+
+Bars colour by **value thresholds**, never by the clock: under 60 % green, 60–85 % yellow, above
+85 % red (the common sysadmin triage bands; temperatures band at 70 °C / 85 °C where SBCs start and
+finish throttling), and every bar sits beside its number — state is never colour-only, the palette
+is the bare ANSI-16 names the 8-colour floor already carries, and every visual change happens on a
+data tick. Absent metrics are honest: a machine with no swap says `swap  none`, a sample that cannot
+answer says `n/a`, and neither fabricates a zero or an empty bar.
+
+The fold is explicit (the calculator's mechanism): the window declares an audited default of
+56×23 (§14's override route, clamped by the WM like every geometry request) and sizes down cleanly
+to the 32×8 floor, where what survives is exactly the CPU bar, the RAM bar and uptime. What hides
+first, in order: the history sparkline, then the per-core block, host identity, temperature,
+network, disks, the load triple, the RAM detail, swap — bars before numbers before context. The
+sparkline keeps its history as always: the service's fixed ring buffer (`system.history_samples`),
+no second series and no new graphs.
+
 
 ## Configuration
 

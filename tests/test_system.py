@@ -9,15 +9,20 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from nhsd.services.system import (
+    THERMAL_ZONE_LIMIT,
     CpuTimes,
     DiskUsage,
     SystemService,
+    ThermalZone,
     cpu_percent,
+    cpu_percents,
+    memory_detail,
     memory_summary,
     network_totals,
     os_release_name,
@@ -26,8 +31,10 @@ from nhsd.services.system import (
     parse_net_dev,
     parse_os_release,
     parse_stat,
+    parse_stat_cores,
     parse_uptime,
     rate_since,
+    swap_summary,
 )
 from nhsd.settings import SystemSettings
 from tests.helpers import ServiceHarness
@@ -35,15 +42,26 @@ from tests.helpers import ServiceHarness
 STAT_TWO_SAMPLES = (
     "cpu  1000 0 500 8000 200 0 0 0 0 0\n"
     "cpu0 250 0 125 2000 50 0 0 0 0 0\n"
+    "cpu1 250 0 125 2000 50 0 0 0 0 0\n"
     "intr 12345\n"
     "ctxt 99\n"
 )
-STAT_BUSIER = "cpu  1100 0 600 8300 200 0 0 0 0 0\ncpu0 250 0 125 2000 50 0 0 0 0 0\n"
+# cpu0's counters are deliberately identical between the two samples (that core's delta is None,
+# a per-core gap the view must survive), while cpu1 went 100 % busy.
+STAT_BUSIER = (
+    "cpu  1100 0 600 8300 200 0 0 0 0 0\n"
+    "cpu0 250 0 125 2000 50 0 0 0 0 0\n"
+    "cpu1 350 0 200 2000 50 0 0 0 0 0\n"
+)
 MEMINFO = (
     "MemTotal:       7943552 kB\n"
     "MemFree:         250000 kB\n"
     "MemAvailable:   6500000 kB\n"
     "Buffers:          12345 kB\n"
+    "Cached:          800000 kB\n"
+    "SReclaimable:     50000 kB\n"
+    "SwapTotal:       512000 kB\n"
+    "SwapFree:        412000 kB\n"
     "Dirty:               12 kB\n"
     "HugePages_Total:       0\n"
     "bogus line without a value\n"
@@ -246,6 +264,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         self.os_release.write_text(OS_RELEASE, encoding="utf-8")
         self.service = SystemService(
             self.owner, SystemSettings(), proc_root=self.proc, os_release_path=self.os_release,
+            thermal_root=self.root / "no-thermal",
             hostname="testbox", mounts=(str(self.root),),
         )
         self.samples = self.observe(self.service.system_changed)
@@ -286,6 +305,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         clock = [1000.0]
         service = SystemService(
             self.owner, SystemSettings(), proc_root=self.proc, os_release_path=self.os_release,
+            thermal_root=self.root / "no-thermal",
             mounts=("/nhsd-not-a-mount",), monotonic=lambda: clock[0],
         )
         first = await service.refresh()
@@ -309,6 +329,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
     async def test_unreadable_mount_is_reported_not_raised(self):
         service = SystemService(
             self.owner, SystemSettings(), proc_root=self.proc, os_release_path=self.os_release,
+            thermal_root=self.root / "no-thermal",
             mounts=("/definitely/not/a/mount",),
         )
         snapshot = await service.refresh()
@@ -319,6 +340,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         settings = SystemSettings(disk_timeout_seconds=0.05, disk_seconds=0.0)
         service = SystemService(
             self.owner, settings, proc_root=self.proc, os_release_path=self.os_release,
+            thermal_root=self.root / "no-thermal",
             mounts=(str(self.root),),
         )
 
@@ -338,6 +360,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         empty.mkdir()
         service = SystemService(
             self.owner, SystemSettings(), proc_root=empty, os_release_path=self.root / "missing",
+            thermal_root=self.root / "no-thermal",
         )
         snapshot = service.read_now()
         self.assertIsNone(snapshot.cpu_percent)
@@ -362,6 +385,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         # legitimately change disk usage and therefore legitimately publish.
         service = SystemService(
             self.owner, SystemSettings(), proc_root=self.proc, os_release_path=self.os_release,
+            thermal_root=self.root / "no-thermal",
             mounts=("/nhsd-not-a-mount",),
         )
         seen = self.observe(service.system_changed)
@@ -388,10 +412,56 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
         snapshot = await self.service.refresh()
         self.assertIs(self.service.snapshot, snapshot)
 
+    async def test_per_core_swap_and_detail_ride_the_same_reads(self):
+        """2026-12-04: the new fields come from the files the sweep already read (§1, §8)."""
+        with mock.patch("nhsd.services.system.os.getloadavg", return_value=(0.0, 0.0, 0.0)):
+            first = self.service.read_now()  # primes the per-core previous
+            write_proc(self.proc, "stat", STAT_BUSIER)
+            second = self.service.read_now()
+        self.assertIsNone(first.cpu_per_core)  # one sample cannot be a delta (rule: not 0%)
+        self.assertEqual(len(second.cpu_per_core), 2)
+        self.assertIsNone(second.cpu_per_core[0])  # cpu0's counters did not move between reads
+        self.assertAlmostEqual(second.cpu_per_core[1], 100.0)
+        self.assertEqual(second.swap_total, 512000 * 1024)
+        self.assertEqual(second.swap_used, 100000 * 1024)
+        self.assertEqual(second.memory_free, 250000 * 1024)
+        self.assertEqual(second.memory_buffers, 12345 * 1024)
+        self.assertEqual(second.memory_cached, 850000 * 1024)
+        self.assertEqual(second.thermal, ())  # the synthetic box has no thermal root (§6: n/a, no error)
+        self.assertEqual(second.errors, ())
+
+    async def test_only_a_new_field_moving_still_publishes(self):
+        """The display key carries the new fields, so the one signal stays the one source."""
+        service = SystemService(
+            self.owner, SystemSettings(), proc_root=self.proc, os_release_path=self.os_release,
+            thermal_root=self.root / "no-thermal", mounts=("/nhsd-not-a-mount",),
+        )
+        seen = self.observe(service.system_changed)
+        with mock.patch("nhsd.services.system.os.getloadavg", return_value=(0.0, 0.0, 0.0)):
+            await service.refresh()  # primes (and publishes the first sample)
+            await self.settle()
+            count = len(seen)
+            write_proc(self.proc, "meminfo", MEMINFO.replace("SwapFree:        412000 kB",
+                                                             "SwapFree:        112000 kB"))
+            await service.refresh()
+            await self.settle()
+        self.assertEqual(len(seen), count + 1, "a swap-only move must reach the UI through the key")
+        self.assertEqual(seen[-1].swap_used, 400000 * 1024)
+        # And a core-only move (aggregate identical) publishes too: per-core values are in the key.
+        write_proc(self.proc, "stat", "cpu  1000 0 500 8000 200 0 0 0 0 0\n"
+                                      "cpu0 900 0 125 2000 50 0 0 0 0 0\n"
+                                      "cpu1 350 0 200 2000 50 0 0 0 0 0\n")
+        count = len(seen)
+        with mock.patch("nhsd.services.system.os.getloadavg", return_value=(0.0, 0.0, 0.0)):
+            await service.refresh()
+            await self.settle()
+        self.assertEqual(len(seen), count + 1, "a per-core-only move must reach the UI as well")
+
     async def test_history_is_bounded(self):
         settings = SystemSettings(history_samples=3)
         service = SystemService(
             self.owner, settings, proc_root=self.proc, os_release_path=self.os_release,
+            thermal_root=self.root / "no-thermal",
             mounts=(str(self.root),),
         )
         for _ in range(10):
@@ -404,7 +474,7 @@ class SystemServiceSyntheticProcTest(ServiceHarness):
     async def test_history_length_follows_config(self):
         service = SystemService(
             self.owner, SystemSettings(history_samples=2), proc_root=self.proc,
-            os_release_path=self.os_release,
+            os_release_path=self.os_release, thermal_root=self.root / "no-thermal",
         )
         self.assertEqual(service.cpu_history.maxlen, 2)
 
@@ -417,6 +487,162 @@ class SystemSettingsBoundsTest(unittest.TestCase):
     def test_history_size_follows_config(self):
         service = SystemService(mock.Mock(), SystemSettings(history_samples=12))
         self.assertEqual(service.cpu_history.maxlen, 12)
+
+    def test_the_sweep_default_is_the_owner_cadence(self):
+        """2026-12-04: 2.0 s — §8's own "CPU / load | 2–3 s" band, and the one clock the
+        top panel, the System app and the Dashboard all ride (no second timer exists to pin).
+        Updated by name from the P2 default of 3.0; the validator's repair fallback moved with
+        it, so an invalid config resets to the same number the dataclass ships."""
+        self.assertEqual(SystemSettings().sample_seconds, 2.0)
+
+
+class StatCoresParserTest(unittest.TestCase):
+    """2026-12-04: the per-core lines of the same `/proc/stat` buffer, parsed but never re-read."""
+
+    def test_core_lines_come_back_in_kernel_order(self):
+        cores = parse_stat_cores(STAT_TWO_SAMPLES)
+        self.assertEqual([index for index, _times in cores], [0, 1])
+        self.assertEqual(cores[1][1].user, 250)
+        self.assertEqual(cores[1][1].total, 250 + 125 + 2000 + 50)
+
+    def test_the_aggregate_line_is_not_a_core(self):
+        cores = parse_stat_cores("cpu  1 0 1 1\ncpu0 9 0 9 9\n")
+        self.assertEqual([index for index, _times in cores], [0])
+
+    def test_a_gap_in_the_index_sequence_survives(self):
+        # An offline core: the kernel simply does not print its line. The indices are the file's,
+        # so a consumer aligning rows to numbers stays honest about what is present.
+        cores = parse_stat_cores("cpu0 1 0 1 1\ncpu2 3 0 3 3\n")
+        self.assertEqual([index for index, _times in cores], [0, 2])
+
+    def test_malformed_core_lines_are_skipped_not_fatal(self):
+        cores = parse_stat_cores("cpu0 1 0 1 1\ncpu1 a b c d\ncpuX 1 2 3 4\n")
+        self.assertEqual([index for index, _times in cores], [0])
+
+    def test_short_lines_are_padded_like_the_aggregate(self):
+        cores = parse_stat_cores("cpu0 10 20 30 40\n")
+        self.assertEqual(cores[0][1].total, 100)
+
+    def test_no_cores_is_an_empty_tuple(self):
+        self.assertEqual(parse_stat_cores(""), ())
+        self.assertEqual(parse_stat_cores("intr 1\nctxt 2\n"), ())
+
+
+class CpuPercentsTest(unittest.TestCase):
+    def test_no_previous_sample_is_no_section(self):
+        self.assertIsNone(cpu_percents(None, parse_stat_cores(STAT_TWO_SAMPLES)))
+
+    def test_no_current_sample_is_no_section(self):
+        self.assertIsNone(cpu_percents(parse_stat_cores(STAT_TWO_SAMPLES), ()))
+
+    def test_deltas_are_per_core_and_gaps_stay_gaps(self):
+        first = parse_stat_cores(STAT_TWO_SAMPLES)
+        second = parse_stat_cores(STAT_BUSIER)
+        values = cpu_percents(first, second)
+        self.assertEqual(len(values), 2)
+        # cpu0's counters were identical: its delta refuses, and `None` reaches the view (which
+        # prints its n/a bar) instead of a fabricated 0 %; cpu1 went fully busy: 175/175 = 100 %.
+        self.assertIsNone(values[0])
+        self.assertAlmostEqual(values[1], 100.0)
+
+
+class SwapAndMemoryDetailTest(unittest.TestCase):
+    def test_absent_swap_lines_are_none_not_zero(self):
+        self.assertIsNone(swap_summary(parse_meminfo("MemTotal: 100 kB\n")))
+
+    def test_a_machine_with_no_swap_answers_zero_and_stays_distinguishable(self):
+        self.assertEqual(swap_summary({"SwapTotal": 0, "SwapFree": 0}), (0, 0, 0.0))
+
+    def test_swap_usage_and_percent(self):
+        values = parse_meminfo("SwapTotal: 512000 kB\nSwapFree: 412000 kB\n")
+        total, used, percent = swap_summary(values)
+        self.assertEqual(total, 512000 * 1024)
+        self.assertEqual(used, 100000 * 1024)
+        self.assertAlmostEqual(percent, 100.0 * 100000 / 512000, places=3)
+
+    def test_missing_swapfree_counts_as_all_used_not_all_free(self):
+        # A monitor that invented "all free" for an unreadable SwapFree could hide a swap that is
+        # completely full; the degraded read is the warning-shaped one.
+        self.assertEqual(swap_summary({"SwapTotal": 100}), (100, 100, 100.0))
+
+    def test_detail_components_come_from_the_parsed_table(self):
+        free, buffers, cached = memory_detail(parse_meminfo(MEMINFO))
+        self.assertEqual(free, 250000 * 1024)
+        self.assertEqual(buffers, 12345 * 1024)
+        # htop's cache convention: Cached + SReclaimable.
+        self.assertEqual(cached, (800000 + 50000) * 1024)
+
+    def test_detail_components_degrade_one_by_one(self):
+        free, buffers, cached = memory_detail({"MemFree": 10})
+        self.assertEqual((free, buffers, cached), (10, None, None))
+
+    def test_cached_without_sreclaimable_is_still_cached(self):
+        self.assertEqual(memory_detail({"Cached": 7})[2], 7)
+
+
+class ThermalReadTest(unittest.TestCase):
+    """Zones are discovered through their own `type` files; absence is the normal state (§6)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="nhsd-thermal-")
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.proc = self.root / "proc"
+        self.proc.mkdir()
+        write_proc(self.proc, "stat", "cpu  1 0 1 1\n")
+        write_proc(self.proc, "meminfo", "MemTotal: 1 kB\n")
+        write_proc(self.proc, "uptime", "1.0 1.0\n")
+
+    def service(self, thermal_root) -> SystemService:
+        return SystemService(
+            mock.Mock(), SystemSettings(), proc_root=self.proc,
+            os_release_path=self.root / "missing", thermal_root=thermal_root,
+        )
+
+    def make_zone(self, name: str, type_text=None, temp_text=None) -> None:
+        zone = self.root / "thermal" / name
+        zone.mkdir(parents=True, exist_ok=True)
+        if type_text is not None:
+            (zone / "type").write_text(type_text, encoding="utf-8")
+        if temp_text is not None:
+            (zone / "temp").write_text(temp_text + "\n", encoding="ascii")
+
+    def test_missing_root_is_no_zones_and_never_an_error(self):
+        snapshot = self.service(self.root / "nowhere").read_now()
+        self.assertEqual(snapshot.thermal, ())
+        self.assertEqual(snapshot.errors, ())  # heat data is optional; /proc failures are not
+
+    def test_zones_are_enumerated_by_their_own_type_files(self):
+        self.make_zone("thermal_zone0", "x86_pkg_temp\n", "48250")
+        self.make_zone("thermal_zone1", "acpitz\n", "55000")
+        (self.root / "thermal" / "cooling_device0").mkdir()  # not a zone: must be ignored
+        snapshot = self.service(self.root / "thermal").read_now()
+        self.assertEqual(
+            [(zone.name, zone.celsius) for zone in snapshot.thermal],
+            [("x86_pkg_temp", 48.25), ("acpitz", 55.0)],
+        )
+
+    def test_a_zone_without_a_readable_temp_carries_no_reading(self):
+        self.make_zone("thermal_zone0", "socpu\n")            # type but no temp: skipped entirely
+        self.make_zone("thermal_zone1", "gpu\n", "not-an-int")  # garbage temp: skipped
+        self.make_zone("thermal_zone2", None, "36000")         # temp, no type: named by sysfs dir
+        snapshot = self.service(self.root / "thermal").read_now()
+        self.assertEqual(
+            [(zone.name, zone.celsius) for zone in snapshot.thermal],
+            [("thermal_zone2", 36.0)],
+        )
+
+    def test_control_characters_in_a_zone_name_are_stripped(self):
+        self.make_zone("thermal_zone0", "evil\x1b[31mname\n", "40000")
+        snapshot = self.service(self.root / "thermal").read_now()
+        self.assertEqual(snapshot.thermal[0].name, "evil[31mname")
+        self.assertNotIn("\x1b", snapshot.thermal[0].name)
+
+    def test_the_enumeration_is_bounded(self):
+        for index in range(THERMAL_ZONE_LIMIT + 6):
+            self.make_zone(f"thermal_zone{index}", f"zone{index}\n", "30000")
+        snapshot = self.service(self.root / "thermal").read_now()
+        self.assertLessEqual(len(snapshot.thermal), THERMAL_ZONE_LIMIT)
 
 
 class SystemServiceRealProcTest(ServiceHarness):
@@ -440,6 +666,32 @@ class SystemServiceRealProcTest(ServiceHarness):
         self.assertGreaterEqual(first.memory_percent, 0.0)
         self.assertLessEqual(first.memory_percent, 100.0)
         self.assertEqual(first.errors, ())
+        # 2026-12-04 fields, on the machine that is allowed to be read: meminfo answers swap on
+        # this kernel, and thermal is *always* a tuple — empty is a real state, never a crash.
+        self.assertIsInstance(first.swap_total, int)
+        self.assertIsInstance(first.thermal, tuple)
+        for zone in first.thermal:
+            self.assertIsInstance(zone, ThermalZone)
+            self.assertTrue(zone.name)
+            self.assertTrue(zone.celsius is None or -50.0 < zone.celsius < 200.0)
+
+    async def test_the_new_reads_cost_the_sweep_no_file(self):
+        """The per-core and swap numbers read files the sweep had already opened (§8: read less).
+
+        Measured here against the box: the whole extended `read_now` stays well under the cost
+        budget the psutil memo recorded for the old snapshot (~0.5 ms at 3 s cadence); 25 ms is a
+        generous CI-safe bound whose point is the *class* of cost — microseconds-to-tens, not a
+        thread, not a subprocess, not a second reader of anything.
+        """
+        service = SystemService(self.owner, SystemSettings())
+        service.read_now()  # prime, so the delta arithmetic runs too
+        start = time.perf_counter()
+        iterations = 20
+        for _ in range(iterations):
+            snapshot = service.read_now()
+        elapsed_ms = (time.perf_counter() - start) / iterations * 1000.0
+        self.assertIsNotNone(snapshot.memory_total)
+        self.assertLess(elapsed_ms, 25.0, f"extended read_now measured {elapsed_ms:.2f} ms")
 
     async def test_real_disk_usage_matches_the_stdlib(self):
         service = SystemService(self.owner, SystemSettings())
@@ -458,6 +710,11 @@ class SystemServiceRealProcTest(ServiceHarness):
         second = service.read_now()
         self.assertIsNotNone(second.cpu_percent)
         self.assertGreater(second.cpu_percent, 0.0)
+        # The per-core tuple exists whenever the aggregate does (same file, same arithmetic),
+        # and this thread burned at least one core.
+        self.assertIsNotNone(second.cpu_per_core)
+        self.assertGreaterEqual(len(second.cpu_per_core), 1)
+        self.assertTrue(any(value is not None and value > 0.0 for value in second.cpu_per_core))
 
     async def test_the_first_sample_reaches_subscribers(self):
         service = SystemService(self.owner, SystemSettings())
