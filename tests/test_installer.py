@@ -6,9 +6,12 @@ never runs the UI: every test drives ``bash install.sh`` as a subprocess under a
 the anti-shadowing gate G4 *with its paired control* (the same interpreter without ``-P -E`` must
 still resolve the repo tree — otherwise the guard proves nothing).
 
-Costly happy-path runs share one class-level installation (install ~6 s on the SBC; no wall-clock
-gates here, only subprocess timeouts). C5 (--with-syntax) and C6 (--uninstall) are deliberately
-refuse-stubs — asserted as such below.
+Costly happy-path runs share class-level state (install ~6 s on the SBC; no wall-clock gates
+here, only subprocess timeouts). C5 (--with-syntax) and C6 (--uninstall) shipped in the same
+week as C1-C4: their former refuse-stub tests are RETARGETED to behaviour tests, never deleted.
+The syntax wheels in tests are fakes built from thin pure-Python modules under REAL wheel names
+and tags — enough to drive the tag validator and the import probe; real grammar wheels come from
+a networked box (see architecture/installer-plan.md D3), never from these tests.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 
 from nhsd import __version__
@@ -162,12 +166,16 @@ class InstallerSourceDisciplineTest(unittest.TestCase):
         inst = dict(re.findall(r'EXPECT_(TEXTUAL|RICH)="([\w.]+)"', self.text))
         self.assertEqual(inst, {"TEXTUAL": deps["textual"], "RICH": deps["rich"]})
 
-    def test_usage_exit_zero_documents_pending_flags(self):
+    def test_usage_documents_the_real_flags(self):
+        # Retargeted 2026-12-04 from test_usage_exit_zero_documents_pending_flags: with C5/C6
+        # delivered, -h documents real behaviour — the pip line is a producer instruction for a
+        # DIFFERENT box, never an invocation here (the no-invocation guard test still pins that).
         home = _fake_home()
         self.addCleanup(shutil.rmtree, home, True)
         result = _run(["--help"], home)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for token in ("--with-syntax", "--uninstall", "NOT implemented", "--prefix", "--source"):
+        for token in ("--with-syntax DIR", "--uninstall", "--prefix", "--source",
+                      "marker-verified", "offline"):
             self.assertIn(token, result.stdout)
 
     def test_unknown_flag_is_rejected(self):
@@ -302,19 +310,25 @@ class PreflightMatrixTest(unittest.TestCase):
                       env_extra={"NHSD_INSTALLER_MIN_FREE_KB": "999999999999"})
         self._assert_refusal(result, "insufficient space")
 
-    def test_refused_stub_uninstall(self):
-        result = _run(["--uninstall"], self.home)
+    def test_uninstall_is_marker_keyed_never_guesses(self):
+        # Retargeted 2026-12-04 from test_refused_stub_uninstall (C6 delivered): an unmarked (or
+        # absent) target is refused with nothing created — the same "never hunt elsewhere" rule.
+        (self.prefix / "junk.txt").mkdir(parents=True)
+        (self.prefix / "junk.txt" / "keep").write_text("x", encoding="utf-8")
+        result = _run(["--uninstall", "--prefix", str(self.prefix)], self.home)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--uninstall flag is recognised but not implemented", result.stderr)
-        self.assertIn("chunk C6", result.stderr)
+        self.assertIn("keys off the marker", result.stderr)
         self.assertIn("Nothing was changed.", result.stderr)
+        self.assertTrue((self.prefix / "junk.txt" / "keep").is_file())
 
-    def test_refused_stub_with_syntax(self):
-        result = _run(["--with-syntax", "/tmp"], self.home)
+    def test_with_syntax_requires_a_directory_value(self):
+        # Retargeted 2026-12-04 from test_refused_stub_with_syntax (C5 delivered): the flag now
+        # installs; a missing argument is still refused exactly like every other gate.
+        result = _run(["--prefix", str(self.prefix), "--with-syntax"], self.home)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--with-syntax flag is recognised but not implemented", result.stderr)
-        self.assertIn("chunk C5", result.stderr)
+        self.assertIn("needs a wheel directory", result.stderr)
         self.assertIn("Nothing was changed.", result.stderr)
+        self.assertFalse(self.prefix.exists())
 
 
 class InstallLifecycleTest(unittest.TestCase):
@@ -480,6 +494,281 @@ class InstallLifecycleTest(unittest.TestCase):
         with self.subTest("no probe dirs leak after the full flow"):
             leftovers = list((self.home / "tmp").glob("nhsd-install-probe.*"))
             self.assertEqual(leftovers, [])
+
+
+SYNTAX_GRAMMARS = ("bash", "css", "go", "html", "java", "javascript", "json", "markdown",
+                   "python", "regex", "rust", "sql", "toml", "xml", "yaml")
+
+
+def _build_fake_syntax_wheels(wheel_dir: Path, arch: str, cp: str = "313") -> list:
+    """Write the 16 textual[syntax] wheel NAMES with real PEP-425 tags, thin importable bodies.
+
+    Offline, stdlib zipfile only. The tag shapes mirror what this board's .venv actually carries
+    (measured 2026-12-04: tree_sitter cp313-cp313-manylinux_2_17_aarch64, grammars *-abi3-*) —
+    enough to drive install.sh's validator and the staged import probe without any network.
+    """
+    wheel_dir.mkdir(parents=True, exist_ok=True)
+    made = []
+    entries = [("tree_sitter", "0.27.0", f"cp{cp}-cp{cp}")]
+    entries += [(f"tree_sitter_{g}", "0.1.0", "cp310-abi3") for g in SYNTAX_GRAMMARS]
+    for name, ver, tag in entries:
+        fn = wheel_dir / f"{name}-{ver}-{tag}-manylinux_2_17_{arch}.whl"
+        with zipfile.ZipFile(fn, "w") as z:
+            z.writestr(f"{name}/__init__.py", "__liteweight__ = True\n")
+            z.writestr(f"{name}-{ver}.dist-info/RECORD", "")
+        made.append(fn)
+    return made
+
+
+class SyntaxWheelSetTest(unittest.TestCase):
+    """C5: --with-syntax validation, offline unpack, import-verified extras, degradation proof."""
+
+    ARCH = os.uname().machine
+
+    def setUp(self):
+        self.home = _fake_home()
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.prefix = self.home / ".local" / "share" / "nhsd"
+        self.wheels = self.home / "wheels"
+
+    def _install(self, extra=None, timeout=INSTALL_TIMEOUT):
+        args = ["--prefix", str(self.prefix)]
+        if extra is not None:
+            args = ["--with-syntax", str(extra)] + args
+        return _run(args, self.home, timeout=timeout)
+
+    def test_absent_extra_proves_the_designed_degradation(self):
+        result = self._install(None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("syntax degradation verified: no tree_sitter", result.stdout)
+        self.assertIn("not installed — the IDE opens plain text", result.stdout)
+        site = next((self.prefix / "lib").glob("python*/site-packages"))
+        self.assertFalse((site / "tree_sitter").exists())
+
+    def test_happy_extra_installs_and_imports(self):
+        made = _build_fake_syntax_wheels(self.wheels, self.ARCH)
+        result = self._install(self.wheels)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("syntax verify passed: 16 tree-sitter modules import", result.stdout)
+        self.assertIn("INSTALLED — 16 tree-sitter wheels", result.stdout)
+        info = (self.prefix / "INSTALL-INFO").read_text(encoding="utf-8")
+        self.assertIn("syntax_wheels=16", info)
+        probe = subprocess.run(
+            [str(self.prefix / "bin" / "python3"), "-P", "-E",
+             "-c", "import tree_sitter, tree_sitter_python, tree_sitter_yaml; print('ok')"],
+            cwd="/", capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertEqual(len(made), 16)
+
+    def test_missing_grammar_refused_before_any_write(self):
+        made = _build_fake_syntax_wheels(self.wheels, self.ARCH)
+        gone = [f for f in made if f.name.startswith("tree_sitter_yaml-")][0]
+        gone.unlink()
+        result = self._install(self.wheels)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("wheel set rejected: missing: tree_sitter_yaml", result.stderr)
+        self.assertIn("Nothing was changed.", result.stderr)
+        self.assertFalse(self.prefix.exists())
+        self.assertFalse(Path(str(self.prefix) + ".build").exists())
+
+    def test_foreign_arch_refused(self):
+        _build_fake_syntax_wheels(self.wheels, self.ARCH)
+        other = "x86_64" if self.ARCH != "x86_64" else "aarch64"
+        (self.wheels / f"tree_sitter_yaml-0.1.0-cp310-abi3-manylinux_2_17_{other}.whl").write_bytes(b"")
+        (self.wheels / f"tree_sitter_yaml-0.1.0-cp310-abi3-manylinux_2_17_{self.ARCH}.whl").unlink()
+        result = self._install(self.wheels)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"platform-manylinux_2_17_{other}-vs-board-{self.ARCH}", result.stderr)
+        self.assertIn("Nothing was changed.", result.stderr)
+        self.assertFalse(self.prefix.exists())
+
+    def test_unknown_wheel_refused(self):
+        _build_fake_syntax_wheels(self.wheels, self.ARCH)
+        (self.wheels / f"frobnicate_it-9.9-cp313-cp313-manylinux_2_17_{self.ARCH}.whl").write_bytes(b"")
+        result = self._install(self.wheels)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("frobnicate_it-9.9", result.stderr)
+        self.assertIn("unknown-wheel", result.stderr)
+
+    def test_missing_dir_refused(self):
+        result = self._install(self.home / "nowhere")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not exist", result.stderr)
+
+
+class UninstallTest(unittest.TestCase):
+    """C6: marker-keyed removal; foreign/unknown content survives byte-identically."""
+
+    def setUp(self):
+        self.home = _fake_home()
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.prefix = self.home / ".local" / "share" / "nhsd"
+        # seeded user state — the uninstall must leave ALL of this behind
+        for rel in ("config", "state", "cache"):
+            d = self.home / {
+                "config": ".config/nhsd", "state": ".local/state/nhsd", "cache": ".cache/nhsd"}[rel]
+            d.mkdir(parents=True)
+            (d / "sentinel.txt").write_text(rel, encoding="utf-8")
+
+    def _sentinels_intact(self):
+        for rel, d in (("config", ".config/nhsd"), ("state", ".local/state/nhsd"),
+                       ("cache", ".cache/nhsd")):
+            self.assertEqual((self.home / d / "sentinel.txt").read_text(encoding="utf-8"), rel)
+
+    def test_uninstall_removes_only_its_own_artifacts(self):
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        inst = _run([], self.home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(inst.returncode, 0, inst.stderr)
+        up = _run([], self.home, timeout=INSTALL_TIMEOUT)  # creates $PREFIX.old
+        self.assertEqual(up.returncode, 0, up.stderr)
+        self.assertTrue(self.prefix.is_dir() and Path(str(self.prefix) + ".old").is_dir())
+        result = _run(["--uninstall"], self.home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("NHSD uninstalled", result.stdout)
+        self.assertIn(str(self.prefix), result.stdout)
+        self.assertIn(str(Path(str(self.prefix) + ".old")), result.stdout)
+        for name in ("nhsd", "nhsd-tmux"):
+            self.assertFalse((self.home / ".local" / "bin" / name).exists(),
+                             f"symlink {name} survived the uninstall")
+        leftovers = list((self.home / ".local" / "share").glob("nhsd*"))
+        self.assertEqual(leftovers, [], f"prefix artefacts survived: {leftovers}")
+        self._sentinels_intact()
+        # uninstalling twice: the second is a marker refusal, not a guess
+        again = _run(["--uninstall"], self.home, timeout=PROBE_TIMEOUT)
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("no marked nhsd install at", again.stderr)
+
+    def test_foreign_symlink_into_other_target_survives(self):
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        inst = _run([], self.home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(inst.returncode, 0, inst.stderr)
+        slot = self.home / ".local" / "bin" / "nhsd"
+        slot.unlink()
+        slot.symlink_to("/usr/bin/env")  # a symlink, but not into our trees
+        result = _run(["--uninstall"], self.home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(slot.is_symlink(), "uninstall removed a symlink it does not own")
+        self.assertEqual(os.readlink(slot), "/usr/bin/env")
+        self.assertIn("Left in place", result.stdout)
+        self.assertFalse(self.prefix.exists())
+        self._sentinels_intact()
+
+    def test_unmarked_dot_old_is_kept(self):
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        inst = _run([], self.home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(inst.returncode, 0, inst.stderr)
+        old = Path(str(self.prefix) + ".old")
+        shutil.rmtree(old) if old.exists() else None
+        old.mkdir()
+        (old / "not-ours.txt").write_text("keep", encoding="utf-8")
+        result = _run(["--uninstall"], self.home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((old / "not-ours.txt").read_text(encoding="utf-8"), "keep")
+        self.assertIn("not ours to remove", result.stdout)
+
+
+class PathSurveyTest(unittest.TestCase):
+    """The C4 report defect (owner, 2026-12-04) in BOTH directions, end to end.
+
+    The survey runs a real login shell, so the fixtures reproduce stock Debian: /etc/profile
+    resets PATH, ~/.profile prepends ~/.local/bin (the line every Debian default home carries).
+    """
+
+    PROFILE = ('\nif [ -d "$HOME/.local/bin" ] ; then\n    PATH="$HOME/.local/bin:$PATH"\nfi\n')
+
+    def setUp(self):
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        self.home = _fake_home()
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.prefix = self.home / ".local" / "share" / "nhsd"
+        (self.home / ".profile").write_text(self.PROFILE, encoding="utf-8")
+        (self.home / ".local" / "bin").mkdir(parents=True)
+
+    def test_installer_own_symlink_reports_exactly_this_install(self):
+        result = _run([], self.home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertIn("resolves nhsd to:", out)
+        self.assertIn("exactly this install", out)
+        self.assertNotIn("NOT this install", out)
+
+    def test_foreign_nhsd_earlier_on_path_still_reports_not_this_install(self):
+        foreign = self.home / "foreign-bin"
+        foreign.mkdir()
+        (foreign / "nhsd").write_text("#!/bin/sh\necho imposter\n", encoding="utf-8")
+        os.chmod(foreign / "nhsd", 0o755)
+        (self.home / ".profile").write_text(
+            self.PROFILE + f'\nPATH="{foreign}:$PATH"\n', encoding="utf-8")
+        result = _run([], self.home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertIn("NOT this install", out)
+        self.assertNotIn("exactly this install", out)
+
+
+class DressRehearsalTest(unittest.TestCase):
+    """C7: one unbroken owner-perspective cycle, throwaway HOME throughout.
+
+    install → launch checks → upgrade → bad --with-syntax refused over the live install →
+    uninstall → zero artefacts, user state intact. (The bare-board python3-venv leg stays a
+    fresh-image experiment: the venv-probe gate is its standing detector — plan D6/3.)
+    """
+
+    def test_full_cycle(self):
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        home = _fake_home()
+        self.addCleanup(shutil.rmtree, home, True)
+        prefix = home / ".local" / "share" / "nhsd"
+        (home / ".local" / "bin").mkdir(parents=True)
+        (home / ".profile").write_text(PathSurveyTest.PROFILE, encoding="utf-8")
+        state = home / ".local" / "state" / "nhsd"
+        state.mkdir(parents=True)
+        (state / "session.json").write_text('{"sentinel": true}', encoding="utf-8")
+        mtime_before = state.stat().st_mtime_ns
+
+        r = _run([], home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("exactly this install", r.stdout)
+
+        v = subprocess.run([str(home / ".local" / "bin" / "nhsd"), "--version"], cwd="/",
+                           capture_output=True, text=True, timeout=PROBE_TIMEOUT,
+                           env={"PATH": f"{home}/.local/bin:{os.environ['PATH']}",
+                                "HOME": str(home)})
+        self.assertIn(f"nhsd {__version__}", v.stdout)
+        t = subprocess.run([str(prefix / "bin" / "nhsd-tmux"), "--version"], cwd="/",
+                           capture_output=True, text=True, timeout=PROBE_TIMEOUT,
+                           env={"PATH": os.environ["PATH"], "HOME": str(home),
+                                "TMUX": "rehearsal-not-a-real-server"})
+        self.assertEqual(t.returncode, 0, t.stdout + t.stderr)
+        self.assertIn(f"nhsd {__version__}", t.stdout)
+        self.assertNotIn("ModuleNotFoundError", t.stdout + t.stderr)
+
+        r = _run([], home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Rollback one step:", r.stdout)
+        self.assertTrue(Path(str(prefix) + ".old").is_dir())
+
+        bad = home / "bad-wheels"
+        bad.mkdir()
+        (bad / f"tree_sitter-0.27.0-cp313-cp313-manylinux_2_17_{os.uname().machine}.whl").write_bytes(b"")
+        before = prefix.stat().st_mtime_ns
+        r = _run(["--with-syntax", str(bad)], home, timeout=INSTALL_TIMEOUT)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("wheel set rejected", r.stderr)
+        self.assertEqual(prefix.stat().st_mtime_ns, before, "a refused extras run touched the live prefix")
+        self.assertFalse(Path(str(prefix) + ".build").exists())
+
+        r = _run(["--uninstall"], home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(list((home / ".local" / "share").glob("nhsd*")), [])
+        self.assertFalse((home / ".local" / "bin" / "nhsd").exists())
+        self.assertEqual((state / "session.json").read_text(encoding="utf-8"), '{"sentinel": true}')
+        self.assertEqual(state.stat().st_mtime_ns, mtime_before)
 
 
 if __name__ == "__main__":

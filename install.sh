@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 
 # install.sh — offline, per-user installer for NHS Desktop (nhsd).
-# Plan of record: architecture/installer-plan.md (approved 2026-12-04; chunks C1-C4 delivered,
-# C5/C6 deliberately refused here). Tests: tests/test_installer.py.
+# Plan of record: architecture/installer-plan.md (approved 2026-12-04; chunks C1-C7 delivered
+# 2026-12-04: offline install/upgrade, --with-syntax, --uninstall, dress-rehearsal gates).
+# Tests: tests/test_installer.py.
 #
 # What this is: a source tree (or vendor-embedded release tarball) -> private interpreter prefix
 #   at ~/.local/share/nhsd, built exactly the way debian/rules builds /opt/nhsd: a venv created
@@ -37,6 +38,30 @@ MANIFEST=(
 	typing_extensions-4.16.0-py3-none-any.whl
 )
 
+# The optional textual[syntax]==8.2.8 extra (pyproject.toml:33-34) is exactly these 16 binary
+# tree-sitter wheels per Textual 8.2.8's own metadata (measured from the installed dist-info,
+# 2026-12-04). They are cp3XX/arch-specific and NOT part of the core closure: never add them to
+# MANIFEST, debian/vendor or any pin-drift guard. --with-syntax consumes a user-supplied wheel
+# directory (produced offline elsewhere: pip download "textual[syntax]==8.2.8" -d WHEELDIR).
+SYNTAX_NAMES=(
+	tree_sitter
+	tree_sitter_bash
+	tree_sitter_css
+	tree_sitter_go
+	tree_sitter_html
+	tree_sitter_java
+	tree_sitter_javascript
+	tree_sitter_json
+	tree_sitter_markdown
+	tree_sitter_python
+	tree_sitter_regex
+	tree_sitter_rust
+	tree_sitter_sql
+	tree_sitter_toml
+	tree_sitter_xml
+	tree_sitter_yaml
+)
+
 # Expected dependency pins, asserted in the staged verify (pyproject.toml:17-18).
 EXPECT_TEXTUAL="8.2.8"
 EXPECT_RICH="15.0.0"
@@ -54,6 +79,11 @@ PROBE_DIR=""
 STAGE=""
 SWAPPED="no"
 EXISTING_INSTALL="no"
+MODE="install"
+SYNTAX_DIR=""
+SYNTAX_OK_FILES=()
+SYNTAX_MODULES=()
+CORE_SKIPPED=0
 
 # ------------------------------------------------------------------------ output & exit paths --
 
@@ -83,6 +113,44 @@ build_fail() {
 	exit 1
 }
 
+# Uninstall (C6, delivered 2026-12-04). Owner amendment: keys OFF THE INSTALL-INFO MARKER at
+# the given --prefix, never guesses, never hunts for "the" install elsewhere. Removes only: the
+# marked prefix, a marked .old / stale marked .build, and ~/.local/bin symlinks that resolve into
+# those trees. Unmarked siblings are kept and reported; user state is never touched.
+run_uninstall() {
+	trap - ERR # removals speak for themselves; the installer-shaped build_fail text would lie
+	if [[ ! -d "$PREFIX" || ! -f "$PREFIX/INSTALL-INFO" ]]; then
+		die "no marked nhsd install at $PREFIX (no INSTALL-INFO marker). This uninstall keys off the marker at the given --prefix and never hunts for installs elsewhere. Nothing was changed."
+	fi
+	local removed="" kept="" n slot tgt d un_ver
+	un_ver="$(sed -n 's/^version=//p' "$PREFIX/INSTALL-INFO" | head -1)"
+	# symlinks FIRST: resolving them needs the target trees still alive
+	for n in nhsd nhsd-tmux; do
+		slot="$HOME/.local/bin/$n"
+		if [[ -L "$slot" ]]; then
+			tgt="$(readlink -f -- "$slot" 2>/dev/null || true)"
+			case "$tgt" in
+			"$PREFIX"/*|"$OLDER"/*|"$STAGE"/*) rm -f -- "$slot"; removed+="  - $slot (symlink)\n" ;;
+			*) kept+="  - $slot (symlink points outside this install — left untouched)\n" ;;
+			esac
+		elif [[ -e "$slot" ]]; then
+			kept+="  - $slot (not a symlink — left untouched)\n"
+		fi
+	done
+	for d in "$OLDER" "$STAGE"; do
+		if [[ -e "$d" ]]; then
+			if [[ -f "$d/INSTALL-INFO" ]]; then rm -rf -- "$d"; removed+="  - $d\n";
+			else kept+="  - $d (no INSTALL-INFO marker — not ours to remove)\n"; fi
+		fi
+	done
+	rm -rf -- "$PREFIX"
+	removed+="  - $PREFIX (nhsd ${un_ver:-version unknown})\n"
+	printf 'NHSD uninstalled\n'
+	printf 'Removed:\n%b' "$removed"
+	if [[ -n "$kept" ]]; then printf 'Left in place (not ours, or unmarked):\n%b' "$kept"; fi
+	printf 'Deliberately never touched (yours to manage):\n  - ~/.config/nhsd, ~/.local/state/nhsd, ~/.cache/nhsd — config, session and cache\n  - the source tree and its .venv; anything the system package manager owns (/usr/bin/nhsd, /opt/nhsd)\n'
+}
+
 cleanup() {
 	[[ -n "$PROBE_DIR" && -d "$PROBE_DIR" ]] && rm -rf -- "$PROBE_DIR"
 	true
@@ -105,17 +173,22 @@ files, never writes outside the install prefix and the two ~/.local/bin symlinks
   --source DIR   source tree to install from (default: the directory holding this script).
                  Must contain nhsd/ and the vendored wheels under debian/vendor/.
 
-Recognised but NOT implemented in this version (queued in architecture/installer-plan.md):
-  --with-syntax DIR   offline tree-sitter wheel set for IDE highlighting (chunk C5); until it
-                      lands the IDE opens plain text — the designed degradation.
-  --uninstall         remove this install (chunk C6); until then, delete the prefix and the
-                      ~/.local/bin/nhsd and ~/.local/bin/nhsd-tmux symlinks by hand. Nothing
-                      under ~/.config, ~/.local/state or ~/.cache is removed either way.
+  --with-syntax DIR   also unpack a directory of tree-sitter wheels (the optional
+                      textual[syntax]==8.2.8 extra, 16 binary wheels) into the prefix — offline.
+                      The wheels are interpreter- and arch-specific (here cp313-*/aarch64) and
+                      validated BEFORE any write: a bad set refuses the whole run. Produce one
+                      on any networked box of the same kind: pip download "textual[syntax]==8.2.8"
+                      -d WHEELDIR   (the installer itself never fetches).
+  --uninstall         remove the install at --prefix (default prefix if omitted): ONLY the
+                      marker-verified prefix, its .old rollback slot, a marked stale .build, and
+                      ~/.local/bin symlinks that still point into them. Never touches ~/.config,
+                      ~/.local/state, ~/.cache, the source tree, .venv or system packages.
+                      An unmarked target is refused — this never hunts for installs elsewhere.
 
 Diagnostic/test seams (environment variables):
   NHSD_INSTALLER_MIN_FREE_KB          free-space floor for the disk preflight
-  NHSD_INSTALLER_SIMULATE_FAILURE=S   fail after build stage S (venv|unpack|copy|compile|
-                                      launchers|verify); staging is removed, live prefix kept
+  NHSD_INSTALLER_SIMULATE_FAILURE=S   fail after build stage S (venv|unpack|syntax|copy|
+                                      compile|launchers|verify); staging removed, live kept
 USAGE
 }
 
@@ -138,11 +211,15 @@ while [[ $# -gt 0 ]]; do
 		shift 2
 		;;
 	--with-syntax)
-		# Amendment 1 (owner, 2026-12-04): recognised and refused, never parsed-and-ignored.
-		die "the --with-syntax flag is recognised but not implemented in this version (queued as chunk C5: architecture/installer-plan.md). The core install runs without it — the IDE opens plain text, the designed degradation. Nothing was changed."
+		# C5 (delivered 2026-12-04): value captured; validation runs in preflight, unpack in build.
+		[[ $# -ge 2 ]] || die "the --with-syntax flag needs a wheel directory. Nothing was changed."
+		SYNTAX_DIR="$2"
+		shift 2
 		;;
 	--uninstall)
-		die "the --uninstall flag is recognised but not implemented in this version (queued as chunk C6: architecture/installer-plan.md). Until then remove the prefix and the ~/.local/bin/nhsd symlinks by hand; user config and session state are never affected. Nothing was changed."
+		# C6 (delivered 2026-12-04): marker-keyed removal, dispatched after path resolution.
+		MODE="uninstall"
+		shift
 		;;
 	-h | --help)
 		usage
@@ -163,12 +240,20 @@ if [[ -z "$PYTHON3" ]]; then
 	die "no python3 on PATH. This installer needs the Debian system Python 3. Install it first (Debian: sudo apt install python3). Nothing was changed."
 fi
 
-[[ -n "$SOURCE" ]] || SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 [[ "$PREFIX" == /* ]] || PREFIX="$PWD/$PREFIX"
 PREFIX="$(realpath -m -- "$PREFIX")"
-SOURCE="$(realpath -- "$SOURCE")"
 STAGE="$PREFIX.build"
 OLDER="$PREFIX.old"
+
+if [[ "$MODE" == "uninstall" ]]; then
+	# Uninstall needs no source tree and none of the install preflight (2)-(8): it is marker-keyed
+	# removal only — deliberately ahead of SOURCE resolution, so it works after the checkout is gone.
+	run_uninstall
+	exit 0
+fi
+
+[[ -n "$SOURCE" ]] || SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SOURCE="$(realpath -- "$SOURCE")"
 
 # ------------------------------------------------------------- preflight (D6: read-only gates) --
 
@@ -215,6 +300,74 @@ if [[ -n "$extra" ]]; then
 	die "vendored wheel closure carries unexpected wheels:${extra}. Refusing rather than installing an unverified set. Nothing was changed."
 fi
 
+# (8) architecture, hoisted above (5b) because the syntax tag check needs it: recorded, never a
+#     refusal for the pure-Python core (debian/control is Architecture: all and every MANIFEST
+#     wheel is py3-none-any); load-bearing exactly here.
+ARCH="$(uname -m)"
+
+# (5b) --with-syntax: validate the supplied wheel dir against the exact textual[syntax] set for
+#      THIS interpreter and board, before any write (an extras mistake must never half-install).
+if [[ -n "$SYNTAX_DIR" ]]; then
+	if [[ "$SYNTAX_DIR" != /* ]]; then SYNTAX_DIR="$PWD/$SYNTAX_DIR"; fi
+	SYNTAX_DIR="$(realpath -m -- "$SYNTAX_DIR")"
+	if [[ ! -d "$SYNTAX_DIR" ]]; then
+		die "the --with-syntax directory $SYNTAX_DIR does not exist. Produce one offline-capable box first: pip download \"textual[syntax]==$EXPECT_TEXTUAL\" -d WHEELDIR (the wheels are binary — they must match cp3${PY_BAND_HI}-*/$ARCH here). Nothing was changed."
+	fi
+	declare -A seen_wheels=()
+	syntax_problems=""
+	shopt -s nullglob
+	all_wheels=("$SYNTAX_DIR"/*.whl)
+	shopt -u nullglob
+	if (( ${#all_wheels[@]} == 0 )); then
+		die "the --with-syntax directory $SYNTAX_DIR contains no .whl files. Nothing was changed."
+	fi
+	for f in "${all_wheels[@]}"; do
+		b="${f##*/}"
+		stem="${b%.whl}"
+		IFS='-' read -ra parts <<< "$stem"
+		if (( ${#parts[@]} != 5 )); then syntax_problems+=" $b(not-a-5-field-wheel-tag)"; continue; fi
+		name="${parts[0]}"; pytag="${parts[2]}"; abitag="${parts[3]}"; plattag="${parts[4]}"
+		is_core="no"
+		for w in "${MANIFEST[@]}"; do
+			if [[ "$b" == "$w" ]]; then is_core="yes"; break; fi
+		done
+		if [[ "$is_core" == "yes" ]]; then CORE_SKIPPED=$((CORE_SKIPPED + 1)); continue; fi
+		is_syntax="no"
+		for s in "${SYNTAX_NAMES[@]}"; do
+			if [[ "$name" == "$s" ]]; then is_syntax="yes"; break; fi
+		done
+		if [[ "$is_syntax" != "yes" ]]; then syntax_problems+=" $b(unknown-wheel)"; continue; fi
+		if [[ -n "${seen_wheels[$name]:-}" ]]; then syntax_problems+=" $b(duplicate-of-${seen_wheels[$name]})"; continue; fi
+		seen_wheels[$name]="$b"
+		case "$pytag" in
+		py3) ;;
+		cp3*)
+			if [[ ! "$pytag" =~ ^cp3[0-9]+$ ]] || (( 10#${pytag:3} > PY_BAND_HI )); then
+				syntax_problems+=" $b(interpreter-tag-$pytag-newer-than-cp3$PY_BAND_HI)"; continue
+			fi
+			;;
+		*) syntax_problems+=" $b(interpreter-tag-$pytag)"; continue ;;
+		esac
+		case "$abitag" in
+		none | abi3 | "$pytag") ;;
+		*) syntax_problems+=" $b(abi-tag-$abitag)"; continue ;;
+		esac
+		case "$plattag" in
+		any | "linux_$ARCH" | manylinux_*_"$ARCH" | musllinux_*_"$ARCH") ;;
+		*) syntax_problems+=" $b(platform-$plattag-vs-board-$ARCH)"; continue ;;
+		esac
+	done
+	missing_syntax=""
+	for s in "${SYNTAX_NAMES[@]}"; do
+		if [[ -z "${seen_wheels[$s]:-}" ]]; then missing_syntax+=" $s"; fi
+	done
+	if [[ -n "$missing_syntax" || -n "$syntax_problems" ]]; then
+		die "--with-syntax wheel set rejected:${missing_syntax:+ missing:$missing_syntax;}${syntax_problems:+ unusable:${syntax_problems%;}} It must be exactly the textual[syntax]==$EXPECT_TEXTUAL tree-sitter set built for this interpreter (cp3${PY_BAND_HI}) and board ($ARCH). Nothing was changed."
+	fi
+	for s in "${SYNTAX_NAMES[@]}"; do SYNTAX_OK_FILES+=("${seen_wheels[$s]}"); done
+	SYNTAX_MODULES=("${SYNTAX_NAMES[@]}") # module name == wheel stem (verified against .venv 2026-12-04)
+fi
+
 # (6) target sanity — coexistence is a hard rule, not a prompt.
 if [[ "$PREFIX/" == "$SOURCE/"* ]]; then
 	die "--prefix $PREFIX is inside the source tree $SOURCE; a nested install recreates the sys.path shadowing this design exists to prevent. Nothing was changed."
@@ -255,10 +408,6 @@ if ((avail_kb < need_kb)); then
 	die "insufficient space on the filesystem holding $PREFIX: need ${need_kb} KiB, have ${avail_kb} KiB. Nothing was changed."
 fi
 
-# (8) architecture: recorded, never a refusal for the pure-Python core (debian/control is
-#     Architecture: all and every MANIFEST wheel is py3-none-any). Becomes load-bearing with C5.
-ARCH="$(uname -m)"
-
 log "preflight passed — python3 $("$PYTHON3" -V 2>&1), arch $ARCH, source $SOURCE"
 log "target $PREFIX (staging $STAGE)"
 
@@ -290,6 +439,15 @@ for w in "${MANIFEST[@]}"; do
 		|| build_fail "failed to unpack $w into the staged prefix."
 done
 maybe_fail unpack
+
+if (( ${#SYNTAX_OK_FILES[@]} > 0 )); then
+	log "unpacking the syntax extra (${#SYNTAX_OK_FILES[@]} tree-sitter wheels${CORE_SKIPPED:+, $CORE_SKIPPED core duplicates skipped})"
+	for b in "${SYNTAX_OK_FILES[@]}"; do
+		"$PYTHON3" -m zipfile -e "$SYNTAX_DIR/$b" "$SITE/" \
+			|| build_fail "failed to unpack syntax wheel $b into the staged prefix."
+	done
+fi
+maybe_fail syntax
 
 log "staging the nhsd package"
 tar --exclude=__pycache__ -cf - -C "$SOURCE" nhsd | tar -xf - -C "$SITE/" \
@@ -334,6 +492,7 @@ arch=$ARCH
 python=$("$PYTHON3" -V 2>&1)
 prefix=$PREFIX
 wheels=${MANIFEST[*]}
+syntax_wheels=${#SYNTAX_OK_FILES[@]}
 INFO
 
 write_launcher() {
@@ -381,6 +540,20 @@ case "$resolved" in
 *) build_fail "staged verify: nhsd resolved outside the staging tree ($resolved) — refusing to swap." ;;
 esac
 log "staged verify passed: nhsd $VER (textual $EXPECT_TEXTUAL, rich $EXPECT_RICH) → $resolved"
+if (( ${#SYNTAX_OK_FILES[@]} > 0 )); then
+	syntax_probe="$( { cd / && "$STAGE/bin/python3" -P -E -c 'import importlib, sys
+for m in sys.argv[1:]:
+    importlib.import_module(m)
+print("modules imported:", len(sys.argv) - 1)' "${SYNTAX_MODULES[@]}"; } 2>&1 )" \
+		|| build_fail "syntax verify: the tree-sitter modules failed to import through the staged interpreter:
+$syntax_probe"
+	log "syntax verify passed: ${#SYNTAX_MODULES[@]} tree-sitter modules import (highlighting will load)"
+else
+	if { cd / && "$STAGE/bin/python3" -P -E -c 'import tree_sitter' >/dev/null 2>&1; }; then
+		build_fail "staged prefix unexpectedly provides tree_sitter without --with-syntax — the core closure must stay pure-Python."
+	fi
+	log "syntax degradation verified: no tree_sitter in the prefix — the IDE opens plain text, exactly as designed"
+fi
 maybe_fail verify
 
 # ------------------------------------------------------------------------------ swap (C3, D5) --
@@ -439,8 +612,14 @@ fi
 login_res="$( (timeout 15 bash -lc 'type -a nhsd' </dev/null 2>/dev/null) || true)"
 if [[ -n "$login_res" ]]; then
 	first_res="$(printf '%s' "$login_res" | awk 'NR==1{print $NF}')"
+	# Owner defect (2026-12-04 real run): the installer's OWN ~/.local/bin symlink was reported
+	# as foreign because the literal path never starts with $PREFIX. Resolve with realpath before
+	# comparing — the symlink IS the install; a genuinely foreign nhsd still resolves outside
+	# $PREFIX and keeps the NOT-this-install branch. Both directions are regression-tested.
+	first_real="$(realpath -m -- "$first_res" 2>/dev/null || printf '%s' "$first_res")"
 	path_line="login shell resolves nhsd to: $first_res"
-	case "$first_res" in
+	case "$first_real" in
+	"$PREFIX"/bin/*) path_line+="   — exactly this install (reached through its own ~/.local/bin symlink)." ;;
 	"$PREFIX"/*) path_line+="   — exactly this install." ;;
 	*) path_line+="
    — NOT this install; it shadows $BINHOME/nhsd on PATH. Run \"$PREFIX/bin/nhsd\" directly, or
@@ -458,9 +637,10 @@ if command -v hunspell >/dev/null 2>&1; then
 	dics="$( { ls -1 /usr/share/hunspell/*.dic /usr/share/myspell/*.dic 2>/dev/null || true; } | wc -l | tr -d ' ')"
 	hunspell_state="present at $(command -v hunspell), $dics system dictionary/dictionaries discovered"
 fi
-syntax_state="not installed — the core closure is pure-Python only; --with-syntax is queued (C5). The IDE opens plain text until then, exactly as designed (pyproject's optional syntax extra)."
-if ls -d "$INSTALLED_SITE"/tree_sitter* >/dev/null 2>&1; then
-	syntax_state="installed in this prefix (a later-version path — not producible by this build)"
+if (( ${#SYNTAX_OK_FILES[@]} > 0 )); then
+	syntax_state="INSTALLED — ${#SYNTAX_OK_FILES[@]} tree-sitter wheels unpacked from $SYNTAX_DIR; grammar imports verified through the staged interpreter before the swap. The IDE highlights."
+else
+	syntax_state="not installed — the IDE opens plain text, exactly as designed (verified during staging: no tree_sitter in the prefix). To add offline: install.sh --with-syntax WHEELDIR — a directory of the 16 binary tree-sitter wheels matching this interpreter (cp3${PY_BAND_HI}) and board ($ARCH); the production recipe is architecture/installer-plan.md D3."
 fi
 rollback_line=""
 if [[ "$EXISTING_INSTALL" == "yes" ]]; then
@@ -503,8 +683,9 @@ $link_block
  For later:
    Upgrade:    re-run install.sh (fully offline, same flags). The previous copy is kept.
 $rollback_line
-   Uninstall:  --uninstall is queued (C6). By hand: remove $PREFIX and the two $BINHOME
-               symlinks. Nothing you configured is ever removed by install or upgrade:
+   Uninstall:  install.sh --uninstall --prefix $PREFIX
+               Removes only this prefix, its rollback slot and its own $BINHOME symlinks.
+               Nothing you configured is ever removed by install, upgrade or uninstall:
                ~/.config/nhsd, ~/.local/state/nhsd and ~/.cache/nhsd belong to you.
 ============================================================
 REPORT

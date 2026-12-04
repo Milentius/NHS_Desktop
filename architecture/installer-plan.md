@@ -1,7 +1,10 @@
 # The installer plan (`install.sh`) — PLAN, not a phase record
 
-> **Status: approved-for-C1-C4 (2026-12-04).** Owner-reviewed plan with binding amendments; chunks
-> C1–C4 are delivered by this document's execution, C5–C7 remain **planned, unimplemented**.
+> **Status: delivered C1–C7 (2026-12-04).** Owner-reviewed plan with binding amendments; C1–C4
+> delivered in the first chunk, C5 (`--with-syntax`), C6 (`--uninstall`) and C7 (dress rehearsal)
+> delivered the same day with one named defect fix (report PATH line, below). The text now records
+> what shipped; where it says "planned", that part (bare-board C7 leg, whiptail, tarball policy)
+> genuinely remains open.
 > This is a cross-phase topic file (like `versioning.md` 2026-12-02 and `future-improvements.md`
 > 2026-12-03), **not** a numbered phase: no `00`–`23` record is invented, edited or superseded here.
 > It is self-contained on purpose — a session with no memory of the planning discussion must be
@@ -88,17 +91,24 @@ shadowed by the current directory:
   `debian/rules`, `debian/vendor-requirements.txt` **and `install.sh`'s MANIFEST move in the same
   commit** — asserted by `tests/test_installer.py`.
 
-### D3 — extras: refused in v1, honest degradation recorded
+### D3 — extras: `--with-syntax WHEELDIR` delivered (C5, 2026-12-04)
 
-- `--with-syntax` and `--uninstall` are **recognised and refused** in this version with an explicit
-  "not implemented in this version (queued as C5/C6)" message and non-zero exit — never parsed and
-  ignored. `-h` documents both as coming later.
-- The syntax extra (16 binary `tree-sitter*` wheels — measured in the dev `.venv`; **not** part of
-  the vendored 9-wheel closure, which is pure-Python only) ships its real behaviour later: the
-  IDE's designed degradation applies — "without it the IDE opens plain text and says so"
-  (`pyproject.toml`'s extra comment, `Makefile` venv-ide note). C5's shape (planned, not built):
-  `--with-syntax WHEELDIR` offline-unpacks a user/tarball-supplied arch-matched wheel directory
-  via the same `zipfile` loop; never network; core install unaffected if absent.
+- The syntax extra is 16 binary `tree-sitter*` wheels (textual 8.2.8's own `syntax` metadata,
+  re-measured 2026-12-04; **not** part of the vendored 9-wheel core closure — never add them to
+  MANIFEST, `debian/vendor` or any pin guard). `--with-syntax DIR` consumes a **user-supplied**
+  wheel directory: preflight (5b) validates it against `SYNTAX_NAMES` exactly — every name
+  present, no unknowns, no duplicates, PEP-425 tags usable on *this* interpreter and board
+  (`py3|cp3≤13`, `abi3|none|=pytag`, platform `any|linux/manylinux/musllinux`+`uname -m`) — and
+  **any mismatch refuses the whole run before a single write** (G1-style: "Nothing was changed.").
+  Matching core wheels found in the dir are skipped, not re-unpacked.
+- Unpack is the same `zipfile -e` loop into the staged site; the staged verify then **imports all
+  16 modules** through `python3 -P -E` before the swap, and *without* the flag it proves the
+  degradation: an unexpected `tree_sitter` import in a core-only prefix is itself a build failure.
+  The report says `INSTALLED — 16 tree-sitter wheels…` or the designed-degradation line, truthfully.
+- **Producing the wheel dir (a release-engineering decision NOT made here — no network step is
+  ever executed by install.sh):** on a networked box of the same kind run
+  `pip download "textual[syntax]==8.2.8" -d WHEELDIR` and carry that directory to the board.
+  Whether releases ship arch-matched dirs is the owner's call (known-unknowns 3).
 - hunspell is a **system binary** (`nhsd/services/spellcheck.py` shells out; `debian/control`
   declares it `Recommends` with `hunspell-en-gb | -en-us | -en-au`): the installer **probes and
   reports only** (`command -v hunspell`, dictionary dirs), prints the exact optional apt text for
@@ -131,6 +141,14 @@ shadowed by the current directory:
   prefix's symlink**; a foreign occupant is reported, never clobbered; **no shell rc is ever
   edited** (§1.11's bashrc prohibition stands — §1.11 item 1.4 aside). If a login shell does not
   resolve `nhsd`, the report prints the exact `export PATH=…` line for the user to add themselves.
+> **Defect fixed 2026-12-04 (owner's first real run, verbatim evidence):** the survey printed
+> `login shell resolves nhsd to: /home/milentius/.local/bin/nhsd — NOT this install; it shadows
+> /home/milentius/.local/bin/nhsd on PATH.` — it compared the literal `type -a` path against
+> `$PREFIX/*`, so the installer's **own** symlink counted as foreign. Fixed by `realpath`-resolving
+> the path before the comparison; a genuinely foreign `nhsd` earlier on PATH still reports NOT-this-
+> install. Both directions are regression-tested (`PathSurveyTest`, plus the rehearsal's install
+> step asserting "exactly this install").
+
 - The end-of-install report block prints: installed version + prefix + resolved `nhsd.__file__`
   (measured through the launcher's own `-P -E` flags, from a hostile cwd — the repo root when the
   repo is present), every *other* copy found with its own measured version **run from `/tmp`** so
@@ -139,7 +157,7 @@ shadowed by the current directory:
   probe lines, the verify command (`nhsd --version` from anywhere), the rollback line, and the
   uninstall status.
 
-### D5 — upgrade over an existing install; uninstall deferred (refused, C6)
+### D5 — upgrade over an existing install; `--uninstall` delivered (C6, 2026-12-04)
 
 - Re-running `install.sh` = the whole flow again: build `$PREFIX.build` → **verify staged**
   (`$PREFIX.build/bin/python3 -P -E -m nhsd --version` from `/`, pins asserted, `nhsd.__file__`
@@ -151,10 +169,15 @@ shadowed by the current directory:
   (demonstrated via the script's documented test seam `NHSD_INSTALLER_SIMULATE_FAILURE`).
 - **Never deleted, ever**: `~/.config/nhsd`, `~/.local/state/nhsd` (session state, 0700/0600),
   `~/.cache/nhsd`, the desktop's trash, the repo tree, its `.venv`, and anything dpkg owns.
-- `--uninstall` is refused in v1 (amendment 1). Planned shape for C6 (from the approved plan):
-  remove only `$PREFIX`, `$PREFIX.old` and the `~/.local/bin` symlinks **if they still point at
-  the removed prefix**; print everything deliberately *not* removed; refuse if `$PREFIX` is
-  dpkg-owned; never go near the XDG user dirs.
+- `--uninstall` (delivered, owner amendment honoured): keys **off the `INSTALL-INFO` marker at
+  the given `--prefix`** and never hunts for installs elsewhere — an unmarked or absent target is
+  refused byte-identically to install's unknown-directory rule. It removes only the marked
+  `$PREFIX`, a marked `$PREFIX.old`, a marked stale `$PREFIX.build`, and `~/.local/bin/nhsd{,-tmux}`
+  **only when `readlink -f` resolves them into those trees** (symlinks are handled before the
+  trees are deleted, so resolution still works). Unmarked siblings and foreign links are *kept and
+  reported*; the run prints Removed / Left-in-place / Deliberately-never-touched. It needs no
+  source tree (dispatch precedes `--source` resolution) and never touches `~/.config`, `~/.local/state`,
+  `~/.cache`, the repo, `.venv`, or anything dpkg owns.
 
 ### D6 — preflight: all read-only, ordered, exact refusals, zero writes on any failure
 
@@ -288,9 +311,9 @@ it).
 | C2 | staging builder (venv, MANIFEST guard, zipfile loop, tar copy, compileall, INSTALL-INFO) | **delivered** |
 | C3 | `-P -E` launchers, swap + rollback, `~/.local/bin` policy, coexistence guards | **delivered** |
 | C4 | environment survey + canonical report | **delivered** |
-| C5 | `--with-syntax` offline unpack + hunspell/tmux/whiptail report polish | planned — refuse-stubbed |
-| C6 | `--uninstall` + state-isolation sweep | planned — refuse-stubbed |
-| C7 | end-to-end dress rehearsal incl. bare-board probe | planned |
+| C5 | `--with-syntax` offline unpack + import-verified extras + honest report line | **delivered 2026-12-04** (whiptail stays out of scope) |
+| C6 | `--uninstall`, marker-keyed, with Removed/Kept report | **delivered** |
+| C7 | dress rehearsal: install→launch→upgrade→refusal→uninstall cycle, `nhsd-tmux --version` door check | **delivered** as `DressRehearsalTest` + scripted transcript; the *bare-board* `python3-venv` leg stays a fresh-image experiment (known-unknowns 1, detector: D6/3's probe) |
 
 ## Explicitly refused (recorded so future sessions don't re-litigate quietly)
 
@@ -300,4 +323,7 @@ it).
   (`tests/test_architecture.py`); the report carries what the CLI cannot.
 - Fixing `start_nhsd.sh --testing` (debt 2.2) or building the 0.1.0 `.deb` (debt 2.3).
 - Any apt automation, elevation, rc-file edits, systemd units, auto-update, installer UI
-  (whiptail probing — §1.11's preferred later shape — is a C5 report-line question).
+  (whiptail probing — §1.11's preferred later shape — stayed out; the report is plain text).
+- Upgrading a `--with-syntax` prefix *implicitly*: an upgrade re-run without the flag rebuilds
+  core only, so the extras go with the replaced prefix and the report says so — re-add with
+  `--with-syntax` (recorded behaviour, not a bug).
