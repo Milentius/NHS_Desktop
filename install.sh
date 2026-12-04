@@ -176,9 +176,11 @@ files, never writes outside the install prefix and the two ~/.local/bin symlinks
   --with-syntax DIR   also unpack a directory of tree-sitter wheels (the optional
                       textual[syntax]==8.2.8 extra, 16 binary wheels) into the prefix — offline.
                       The wheels are interpreter- and arch-specific (here cp313-*/aarch64) and
-                      validated BEFORE any write: a bad set refuses the whole run. Produce one
-                      on any networked box of the same kind: pip download "textual[syntax]==8.2.8"
-                      -d WHEELDIR   (the installer itself never fetches).
+                      validated BEFORE any write: a bad set refuses the whole run. Compound PyPI
+                      tags (dot-joined manylinux lists) are understood; core-closure wheels found
+                      in the directory are skipped at any version — the prefix keeps its pins.
+                      Produce one on any networked box of the same kind: pip download
+                      "textual[syntax]==8.2.8" -d WHEELDIR   (the installer never fetches).
   --uninstall         remove the install at --prefix (default prefix if omitted): ONLY the
                       marker-verified prefix, its .old rollback slot, a marked stale .build, and
                       ~/.local/bin symlinks that still point into them. Never touches ~/.config,
@@ -321,6 +323,14 @@ if [[ -n "$SYNTAX_DIR" ]]; then
 	if (( ${#all_wheels[@]} == 0 )); then
 		die "the --with-syntax directory $SYNTAX_DIR contains no .whl files. Nothing was changed."
 	fi
+	# Owner real-run defects (2026-12-04, solaris): (1) PyPI emits DOT-JOINED compound tag fields
+	# (manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64) — a field is usable
+	# when ANY dot-separated component is; rejection only when none is. (2) the documented D3
+	# recipe downloads unpinned transitives, so NEWER core versions arrive under other filenames —
+	# core is recognised by PACKAGE NAME (any version) and skipped: the staged prefix keeps the
+	# vendored pins; a downloaded newer core is never unpacked. Board/interpreter rules unchanged.
+	declare -a core_names=()
+	for w in "${MANIFEST[@]}"; do core_names+=("${w%%-*}"); done
 	for f in "${all_wheels[@]}"; do
 		b="${f##*/}"
 		stem="${b%.whl}"
@@ -328,8 +338,8 @@ if [[ -n "$SYNTAX_DIR" ]]; then
 		if (( ${#parts[@]} != 5 )); then syntax_problems+=" $b(not-a-5-field-wheel-tag)"; continue; fi
 		name="${parts[0]}"; pytag="${parts[2]}"; abitag="${parts[3]}"; plattag="${parts[4]}"
 		is_core="no"
-		for w in "${MANIFEST[@]}"; do
-			if [[ "$b" == "$w" ]]; then is_core="yes"; break; fi
+		for cn in "${core_names[@]}"; do
+			if [[ "$name" == "$cn" ]]; then is_core="yes"; break; fi
 		done
 		if [[ "$is_core" == "yes" ]]; then CORE_SKIPPED=$((CORE_SKIPPED + 1)); continue; fi
 		is_syntax="no"
@@ -339,23 +349,41 @@ if [[ -n "$SYNTAX_DIR" ]]; then
 		if [[ "$is_syntax" != "yes" ]]; then syntax_problems+=" $b(unknown-wheel)"; continue; fi
 		if [[ -n "${seen_wheels[$name]:-}" ]]; then syntax_problems+=" $b(duplicate-of-${seen_wheels[$name]})"; continue; fi
 		seen_wheels[$name]="$b"
-		case "$pytag" in
-		py3) ;;
-		cp3*)
-			if [[ ! "$pytag" =~ ^cp3[0-9]+$ ]] || (( 10#${pytag:3} > PY_BAND_HI )); then
-				syntax_problems+=" $b(interpreter-tag-$pytag-newer-than-cp3$PY_BAND_HI)"; continue
-			fi
-			;;
-		*) syntax_problems+=" $b(interpreter-tag-$pytag)"; continue ;;
-		esac
-		case "$abitag" in
-		none | abi3 | "$pytag") ;;
-		*) syntax_problems+=" $b(abi-tag-$abitag)"; continue ;;
-		esac
-		case "$plattag" in
-		any | "linux_$ARCH" | manylinux_*_"$ARCH" | musllinux_*_"$ARCH") ;;
-		*) syntax_problems+=" $b(platform-$plattag-vs-board-$ARCH)"; continue ;;
-		esac
+		IFS='.' read -ra py_comps <<< "$pytag"
+		ok="no"
+		for c in "${py_comps[@]}"; do
+			case "$c" in
+			py3) ok="yes" ;;
+			cp3*)
+				if [[ "$c" =~ ^cp3[0-9]+$ ]] && (( 10#${c:3} <= PY_BAND_HI )); then ok="yes"; fi
+				;;
+			esac
+			if [[ "$ok" == yes ]]; then break; fi
+		done
+		if [[ "$ok" != yes ]]; then syntax_problems+=" $b(interpreter-tag-$pytag-unusable-on-cp3$PY_BAND_HI)"; continue; fi
+		IFS='.' read -ra abi_comps <<< "$abitag"
+		ok="no"
+		for c in "${abi_comps[@]}"; do
+			case "$c" in
+			none | abi3) ok="yes" ;;
+			cp3*)
+				if [[ "$c" =~ ^cp3[0-9]+$ ]] && (( 10#${c:3} <= PY_BAND_HI )); then ok="yes"; fi
+				;;
+			esac
+			if [[ "$ok" == yes ]]; then break; fi
+		done
+		if [[ "$ok" != yes ]]; then syntax_problems+=" $b(abi-tag-$abitag)"; continue; fi
+		IFS='.' read -ra plat_comps <<< "$plattag"
+		ok="no"
+		for c in "${plat_comps[@]}"; do
+			case "$c" in
+			any | "linux_$ARCH" | manylinux_*_"$ARCH" | manylinux[0-9]*_"$ARCH" | musllinux_*_"$ARCH")
+				ok="yes"
+				;;
+			esac
+			if [[ "$ok" == yes ]]; then break; fi
+		done
+		if [[ "$ok" != yes ]]; then syntax_problems+=" $b(platform-$plattag-vs-board-$ARCH)"; continue; fi
 	done
 	missing_syntax=""
 	for s in "${SYNTAX_NAMES[@]}"; do

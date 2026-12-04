@@ -97,10 +97,31 @@ shadowed by the current directory:
   re-measured 2026-12-04; **not** part of the vendored 9-wheel core closure — never add them to
   MANIFEST, `debian/vendor` or any pin guard). `--with-syntax DIR` consumes a **user-supplied**
   wheel directory: preflight (5b) validates it against `SYNTAX_NAMES` exactly — every name
-  present, no unknowns, no duplicates, PEP-425 tags usable on *this* interpreter and board
-  (`py3|cp3≤13`, `abi3|none|=pytag`, platform `any|linux/manylinux/musllinux`+`uname -m`) — and
-  **any mismatch refuses the whole run before a single write** (G1-style: "Nothing was changed.").
-  Matching core wheels found in the dir are skipped, not re-unpacked.
+  present, no unknowns, no duplicates, and PEP-425 tags usable on *this* interpreter and board.
+  Each tag field (python / ABI / platform) may be a **dot-joined compound** (PyPI ships, e.g.,
+  `manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64`); a field is usable when
+  **ANY** of its components is (`py3` / `cp3NN≤13`; `none` / `abi3` / a usable `cp3NN`;
+  `any` / `linux_$ARCH` / `manylinux*_$ARCH` incl. the old no-underscore `manylinux2014_$ARCH`
+  form / `musllinux*_$ARCH`). **Core wheels are recognised by PACKAGE NAME at any version** (the
+  9 names of MANIFEST) and skipped entirely — the D3 recipe drags in unpinned transitive
+  *newer* versions, and the staged prefix must keep its vendored pins, never the downloaded ones.
+  **Any mismatch refuses the whole run before a single write** (G1-style: "Nothing was changed.").
+
+> **Defect record (owner's first real `--with-syntax` run, 2026-12-04, solaris/aarch64/cp313).**
+> The documented recipe produced **25 wheels**; install.sh refused with
+> `platform-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64-vs-board-aarch64`
+> on every tree-sitter wheel and `unknown-wheel` on `markdown_it_py-4.3.0`, `mdit_py_plugins-0.7.0`,
+> `platformdirs-4.14.9`. Two causes: (1) the validator treated each tag field as a single tag —
+> real PyPI wheels carry dot-joined compound platform fields, and the first component
+> (`manylinux2014_aarch64`) also predates the underscore form the case-pattern assumed;
+> (2) core-skip matched the exact MANIFEST *filename*, so newer transitive versions under
+> different filenames fell through to unknown-wheel. The refusal machinery itself worked:
+> nothing was written, every offender was named. Fixed the same day (any-component acceptance;
+> core-by-package-name skip), regression-tested with the owner's verbatim filenames
+> (`OwnerDeliveredSetTest`: the exact 25-wheel shape installs, cores skipped, pins kept) and
+> proven live against the delivered `~/nhsd-syntax-wheels` under a throwaway HOME (16 unpacked,
+> 9 skipped, real `.so` grammars import-verified through the staged `-P -E` probe, prefix keeps
+> platformdirs 4.12.2 / markdown-it-py 4.2.0 — the downloaded 4.14.9 / 4.3.0 never unpacked).
 - Unpack is the same `zipfile -e` loop into the staged site; the staged verify then **imports all
   16 modules** through `python3 -P -E` before the swap, and *without* the flag it proves the
   degradation: an unexpected `tree_sitter` import in a core-only prefix is itself a build failure.

@@ -499,22 +499,62 @@ class InstallLifecycleTest(unittest.TestCase):
 SYNTAX_GRAMMARS = ("bash", "css", "go", "html", "java", "javascript", "json", "markdown",
                    "python", "regex", "rust", "sql", "toml", "xml", "yaml")
 
+_BOARD = os.uname().machine
+# Tag shapes VERBATIM from the owner's real pip download on solaris (2026-12-04): PyPI emits
+# dot-joined compound platform fields, including the old underscore-less manylinuxN form.
+OWNER_COMPOUND = (f"manylinux2014_{_BOARD}.manylinux_2_17_{_BOARD}."
+                  f"manylinux_2_28_{_BOARD}")
+OWNER_COMPOUND_SHORT = f"manylinux_2_17_{_BOARD}.manylinux2014_{_BOARD}"
+GRAMMAR_VERSIONS = {"bash": "0.25.1", "css": "0.25.0", "go": "0.25.0", "html": "0.23.2",
+                    "java": "0.23.5", "javascript": "0.25.0", "json": "0.24.8",
+                    "markdown": "0.5.4", "python": "0.25.0", "regex": "0.25.0",
+                    "rust": "0.24.2", "sql": "0.3.13", "toml": "0.7.0", "xml": "0.7.0",
+                    "yaml": "0.7.2"}
+GRAMMAR_CP39 = {"html", "java", "json", "rust", "toml", "xml"}
 
-def _build_fake_syntax_wheels(wheel_dir: Path, arch: str, cp: str = "313") -> list:
-    """Write the 16 textual[syntax] wheel NAMES with real PEP-425 tags, thin importable bodies.
 
-    Offline, stdlib zipfile only. The tag shapes mirror what this board's .venv actually carries
-    (measured 2026-12-04: tree_sitter cp313-cp313-manylinux_2_17_aarch64, grammars *-abi3-*) —
-    enough to drive install.sh's validator and the staged import probe without any network.
+def _emit_wheel(wheel_dir: Path, name: str, ver: str, pyabi: str, plat: str) -> Path:
+    fn = wheel_dir / f"{name}-{ver}-{pyabi}-{plat}.whl"
+    with zipfile.ZipFile(fn, "w") as z:
+        z.writestr(f"{name}/__init__.py", "__liteweight__ = True\n")
+        z.writestr(f"{name}-{ver}.dist-info/RECORD", "")
+    return fn
+
+
+def _build_fake_syntax_wheels(wheel_dir: Path) -> dict:
+    """The 16 textual[syntax] wheels under the OWNER'S real filenames (compound manylinux tags,
+    real per-grammar versions, cp313-cp313 core / cp39|cp310-abi3 grammars), thin importable
+    pure-Python bodies — offline, stdlib zipfile only. Enough to drive the validator and the
+    staged import probe; REAL binary grammar imports are proven separately against the owner's
+    delivered directory (see the defect record in installer-plan.md). Returns {name: Path}.
     """
     wheel_dir.mkdir(parents=True, exist_ok=True)
+    made = {"tree_sitter": _emit_wheel(wheel_dir, "tree_sitter", "0.27.0", "cp313-cp313",
+                                       OWNER_COMPOUND)}
+    for g in SYNTAX_GRAMMARS:
+        abi = "cp39" if g in GRAMMAR_CP39 else "cp310"
+        plat = OWNER_COMPOUND_SHORT if g in GRAMMAR_CP39 else OWNER_COMPOUND
+        made[f"tree_sitter_{g}"] = _emit_wheel(wheel_dir, f"tree_sitter_{g}",
+                                               GRAMMAR_VERSIONS[g], f"{abi}-abi3", plat)
+    return made
+
+
+CORE_BASE_VERSIONS = {"textual": "8.2.8", "rich": "15.0.0", "platformdirs": "4.12.2",
+                      "pygments": "2.21.0", "markdown_it_py": "4.2.0",
+                      "mdit_py_plugins": "0.6.1", "linkify_it_py": "2.2.0", "mdurl": "0.1.2",
+                      "typing_extensions": "4.16.0"}
+
+
+def _build_core_wheels(wheel_dir: Path, newer: dict | None = None) -> list:
+    """Core wheels as the D3 recipe emits them: pinned byte-names plus — when asked — NEWER
+    transitive versions under different filenames (defect 2: exact-name skip missed them)."""
+    wheel_dir.mkdir(parents=True, exist_ok=True)
+    newer = newer or {}
     made = []
-    entries = [("tree_sitter", "0.27.0", f"cp{cp}-cp{cp}")]
-    entries += [(f"tree_sitter_{g}", "0.1.0", "cp310-abi3") for g in SYNTAX_GRAMMARS]
-    for name, ver, tag in entries:
-        fn = wheel_dir / f"{name}-{ver}-{tag}-manylinux_2_17_{arch}.whl"
+    for name, ver in CORE_BASE_VERSIONS.items():
+        ver = newer.get(name, ver)
+        fn = wheel_dir / f"{name}-{ver}-py3-none-any.whl"
         with zipfile.ZipFile(fn, "w") as z:
-            z.writestr(f"{name}/__init__.py", "__liteweight__ = True\n")
             z.writestr(f"{name}-{ver}.dist-info/RECORD", "")
         made.append(fn)
     return made
@@ -546,7 +586,11 @@ class SyntaxWheelSetTest(unittest.TestCase):
         self.assertFalse((site / "tree_sitter").exists())
 
     def test_happy_extra_installs_and_imports(self):
-        made = _build_fake_syntax_wheels(self.wheels, self.ARCH)
+        # Retargeted 2026-12-04 to the owner's REAL filenames: compound dot-joined manylinux
+        # tags, verbatim per-grammar versions — what pip download actually delivered on solaris.
+        made = _build_fake_syntax_wheels(self.wheels)
+        self.assertIn(f"manylinux2014_{self.ARCH}.manylinux_2_17_{self.ARCH}",
+                      made["tree_sitter"].name)
         result = self._install(self.wheels)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("syntax verify passed: 16 tree-sitter modules import", result.stdout)
@@ -561,9 +605,8 @@ class SyntaxWheelSetTest(unittest.TestCase):
         self.assertEqual(len(made), 16)
 
     def test_missing_grammar_refused_before_any_write(self):
-        made = _build_fake_syntax_wheels(self.wheels, self.ARCH)
-        gone = [f for f in made if f.name.startswith("tree_sitter_yaml-")][0]
-        gone.unlink()
+        made = _build_fake_syntax_wheels(self.wheels)
+        made["tree_sitter_yaml"].unlink()
         result = self._install(self.wheels)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("wheel set rejected: missing: tree_sitter_yaml", result.stderr)
@@ -572,18 +615,49 @@ class SyntaxWheelSetTest(unittest.TestCase):
         self.assertFalse(Path(str(self.prefix) + ".build").exists())
 
     def test_foreign_arch_refused(self):
-        _build_fake_syntax_wheels(self.wheels, self.ARCH)
+        # Retargeted 2026-12-04: a COMPOUND platform field whose every component is foreign must
+        # still refuse — any-component acceptance must not degrade into any-tag acceptance.
+        made = _build_fake_syntax_wheels(self.wheels)
         other = "x86_64" if self.ARCH != "x86_64" else "aarch64"
-        (self.wheels / f"tree_sitter_yaml-0.1.0-cp310-abi3-manylinux_2_17_{other}.whl").write_bytes(b"")
-        (self.wheels / f"tree_sitter_yaml-0.1.0-cp310-abi3-manylinux_2_17_{self.ARCH}.whl").unlink()
+        (self.wheels / f"tree_sitter_yaml-0.7.2-cp310-abi3-manylinux1_{other}"
+         f".manylinux_2_17_{other}.whl").write_bytes(b"")
+        made["tree_sitter_yaml"].unlink()
         result = self._install(self.wheels)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"platform-manylinux_2_17_{other}-vs-board-{self.ARCH}", result.stderr)
+        self.assertIn(f"-vs-board-{self.ARCH}", result.stderr)
+        self.assertIn(f"manylinux1_{other}", result.stderr)
         self.assertIn("Nothing was changed.", result.stderr)
         self.assertFalse(self.prefix.exists())
 
+    def test_too_new_interpreter_refused(self):
+        made = _build_fake_syntax_wheels(self.wheels)
+        (self.wheels / f"tree_sitter_bash-9.9.9-cp314-cp314-manylinux_2_17_{self.ARCH}.whl"
+         ).write_bytes(b"")
+        made["tree_sitter_bash"].unlink()
+        result = self._install(self.wheels)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("interpreter-tag-cp314", result.stderr)
+        self.assertFalse(self.prefix.exists())
+
+    def test_duplicate_grammar_refused(self):
+        _build_fake_syntax_wheels(self.wheels)
+        _emit_wheel(self.wheels, "tree_sitter_bash", "9.9.9", "cp310-abi3", OWNER_COMPOUND)
+        result = self._install(self.wheels)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("duplicate-of-tree_sitter_bash-0.25.1", result.stderr)
+        self.assertFalse(self.prefix.exists())
+
+    def test_single_component_tags_still_accepted(self):
+        # The pre-defect shape (one tag per field) must keep working after component splitting.
+        made = _build_fake_syntax_wheels(self.wheels)
+        made["tree_sitter_css"].unlink()
+        _emit_wheel(self.wheels, "tree_sitter_css", "0.25.0", "cp310-abi3",
+                    f"manylinux_2_17_{self.ARCH}")
+        result = self._install(self.wheels)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("syntax verify passed: 16", result.stdout)
     def test_unknown_wheel_refused(self):
-        _build_fake_syntax_wheels(self.wheels, self.ARCH)
+        _build_fake_syntax_wheels(self.wheels)
         (self.wheels / f"frobnicate_it-9.9-cp313-cp313-manylinux_2_17_{self.ARCH}.whl").write_bytes(b"")
         result = self._install(self.wheels)
         self.assertNotEqual(result.returncode, 0)
@@ -594,6 +668,48 @@ class SyntaxWheelSetTest(unittest.TestCase):
         result = self._install(self.home / "nowhere")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not exist", result.stderr)
+
+
+class OwnerDeliveredSetTest(unittest.TestCase):
+    """The owner's exact 25-wheel pip-download shape — the run that found both defects (2026-12-04):
+    16 tree-sitter wheels with compound manylinux tags + all 9 core wheels, 3 of them NEWER than
+    the vendored pins (markdown_it_py 4.3.0, mdit_py_plugins 0.7.0, platformdirs 4.14.9). Both
+    defects must be gone: the install succeeds, cores are skipped at any version, and the prefix
+    keeps its vendored pins — the newer cores are never unpacked."""
+
+    def setUp(self):
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        self.home = _fake_home()
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.prefix = self.home / ".local" / "share" / "nhsd"
+        self.wheels = self.home / "nhsd-syntax-wheels"
+
+    def test_owner_scenario_installs_with_syntax_verified(self):
+        ts = _build_fake_syntax_wheels(self.wheels)
+        core = _build_core_wheels(self.wheels, newer={
+            "markdown_it_py": "4.3.0", "mdit_py_plugins": "0.7.0", "platformdirs": "4.14.9"})
+        self.assertEqual(len(ts) + len(core), 25)  # the owner's exact count
+        result = _run(["--with-syntax", str(self.wheels), "--prefix", str(self.prefix)],
+                      self.home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("16 tree-sitter wheels, 9 core duplicates skipped", result.stdout)
+        self.assertIn("syntax verify passed: 16 tree-sitter modules import", result.stdout)
+        self.assertIn("INSTALLED — 16 tree-sitter wheels", result.stdout)
+        self.assertIn("syntax_wheels=16", (self.prefix / "INSTALL-INFO").read_text("utf-8"))
+        site = next((self.prefix / "lib").glob("python*/site-packages"))
+        # vendored pins in; newer downloaded cores NOT unpacked
+        self.assertTrue((site / "platformdirs-4.12.2.dist-info").is_dir())
+        self.assertTrue((site / "markdown_it_py-4.2.0.dist-info").is_dir())
+        self.assertFalse((site / "platformdirs-4.14.9.dist-info").exists())
+        self.assertFalse((site / "markdown_it_py-4.3.0.dist-info").exists())
+        self.assertFalse((site / "mdit_py_plugins-0.7.0.dist-info").exists())
+        # and the syntax body genuinely imports through the launcher flags
+        probe = subprocess.run(
+            [str(self.prefix / "bin" / "python3"), "-P", "-E",
+             "-c", "import tree_sitter, tree_sitter_yaml; print('ok')"],
+            cwd="/", capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
 
 
 class UninstallTest(unittest.TestCase):
