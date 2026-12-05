@@ -7,6 +7,45 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release feature — inline AI edits in the editor: f5, the diff review, the folded Chunk A (2026-12-05)
+
+* **What shipped.** `f5` in the editor window is the inline AI door. It captures the target — the
+  live selection, or (collapsed cursor) the cursor line ± `ai.inline_context_lines`, hard-cut at
+  4000 characters with the range end cut alongside the text — pins the document (hash of
+  buffer identity + whole text + range), asks one `PromptScreen` for the instruction (esc sends
+  **nothing**), and puts the request on a worker: the editor paints, takes keys, and saves while
+  the model thinks. The answer **never** applies itself: fences are stripped when a small model
+  wraps them, and a modal diff review (`difflib`, stdlib) shows exactly what would change —
+  `a` applies, `r` rejects, `esc` cancels, and `q` cannot leave through it. Apply re-checks the
+  revision pin — any drift since capture **refuses** with one notification naming the fix — then
+  replaces the range through the same `TextArea` edit door as typing: one `Edit`, one undo batch
+  (a history `checkpoint()` isolates it), dirty like a keystroke. Chunk A was folded in by the
+  owner's ruling after the chunk's STOP-and-report proved its premises absent: `ai.num_predict`
+  (default 1024, bounds 64–8192) now rides **both** request bodies, `ai.inline_instruction` and
+  `ai.inline_context_lines` joined the Control Panel's AI category (Assistant + a new Inline
+  edits group, all LIVE), and the inline door carries its own **60 s** bound
+  (`INLINE_REQUEST_TIMEOUT_SECONDS`) while chat keeps the §0c-measured 300 s ceiling untouched.
+* **The key ruling, measured.** The brief asked for `f4`; `f4` is the IDE's *Next buffer* (bound,
+  menu-listed, and proven by pressing it), and the brief's fallback class `f6/f7` belongs to the
+  focused `TextArea` (`select_line`/`select_all`) — inert-to-harmful in an editor. `f5` is free at
+  every layer the key travels through (8.2.8's f5 binding is a *commented-out* `select_word`,
+  correcting a stale comment this file's own view carried), and over a **real pty at
+  `TERM=xterm`** the classic byte `ESC[15~` arrives named `f5` and opens the inline prompt in the
+  product — kept in the suite as `tests/test_ai_inline.py::InlinePtyTest`.
+* **Measured on this box (live Ollama, 2026-12-05).** Inline asks: `0.8b` cold 10.4 s / warm
+  4.0–7.2 s; `2b` cold 40.0 s / warm 6.4–6.7 s; all six replies arrived **bare** (no fences) —
+  the extraction seam stands as the shape the brief mandates, not an observation forced this run.
+  A cold 2B sits inside the 60 s bound but close enough to it that the timeout's wording
+  ("it may be loading; try again") is the designed, tested outcome for the evicted-model case.
+* **Files.** `nhsd/services/ai.py` (the inline door + pure capture/extract/pin helpers),
+  `nhsd/settings.py` (three keys, shape rules, one constant source),
+  `nhsd/widgets/ai_review.py` (new shared modal, §2's editor cap), `nhsd/apps/editor/view.py`
+  (the f5 flow, one entry point `action_inline_ai` for the incoming menubar chunk),
+  `nhsd/apps/settings/{categories,view}.py` (rows + LIVE tags). No new dependency, no git state,
+  no session field, no new signal; model output stayed data at every step, and the editor
+  package stayed three files.
+
+
 ## Post-release refinement — the System monitor gets boxed sections, one gutter, two columns (2026-12-04)
 
 * **What.** Pass 2 on the same day, the owner's sketch: the four sections (**System**, **CPU &

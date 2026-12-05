@@ -48,14 +48,36 @@ own floor the toggle declines and says *widen the window*; if the assistant is o
 silent, the panel still opens and says exactly why in one line. Nothing — prompt, answer, URL
 credentials — is ever written to disk or logged.
 
+§11 Phase B2 adds **inline AI edits** on the same rules (design and record:
+`docs/ai-integration.md` §0f). `f5` — free at every layer the key travels through, wire-verified
+over a real pty at `TERM=xterm` before it was bound — captures the target: the live selection,
+or when the cursor is collapsed (`selection.start == selection.end`; the TextArea has no
+`has_selection`), the cursor line ± `ai.inline_context_lines`, hard-cut at
+`services.ai.MAX_INLINE_CONTEXT_CHARS` with the range end cut alongside the text. A
+`PromptScreen` then asks for the instruction (esc cancels cleanly, nothing sent), and the request
+runs on its own exclusive worker (`editor-ai-inline`) through `AiService.inline_edit` — the SAME
+transport doors as chat, one system message (the user's `ai.inline_instruction`) plus the range
+framed as data, `options.num_predict`, the inline 60 s bound — over `asyncio.to_thread`, so the
+editor stays fully usable while the model works. The answer is **never** inserted automatically:
+`extract_replacement` strips a markdown fence if the model wrapped one, and the result opens
+`widgets/ai_review.py` — a focused modal painting the unified diff (`difflib`, stdlib) of the
+range with `a` apply / `r` reject / esc cancel. Apply re-checks the revision pin (hash of the
+whole document + range + buffer identity, taken at capture) against the live buffer and REFUSES
+on any drift; unchanged, it runs through `TextArea.replace` behind a history checkpoint — one
+`Edit`, **one undoable step**, dirty like a keystroke. A parked answer dies at the worker gate if
+the window closes or the buffer moves; failures and timeouts land as notifications, never as
+crashes, and the timeout line names the realistic local cause ("model did not respond in time —
+it may be loading; try again").
+
 Keys (also on the hint line): `ctrl+o` open, `ctrl+s` save, `ctrl+j` save as
 (`ctrl+shift+s` also answers on kitty-protocol terminals; classic control bytes cannot express
 Ctrl+Shift+letter — §0 P6 addendum). `ctrl+s` is the
 editor's while the editor has focus and still the desktop's System-app key everywhere else (§14's
 confirmed bindings are untouched; the palette opens System either way). `f2` toggles **word wrap** —
 `TextArea`'s own `soft_wrap` reactive, unbound at both layers (checked against 8.2.8's
-`TextArea.BINDINGS`, which take f5/f6/f7 but not f2), so it bubbles from the text area like the
-search chords do; the status line carries the `wrap` marker while it is on.
+`TextArea.BINDINGS`, which take f6/f7 but not f2 — its f5 is a commented-out `select_word`), so it
+bubbles from the text area like the search chords do; the status line carries the `wrap` marker
+while it is on.
 
 §11 P18 adds single-buffer search on the same rules. Go to line (`ctrl+home`), find / find-next
 (`ctrl+/`, `ctrl+^`), find-previous (`ctrl+]`) and replace (`ctrl+end`) — every one a classic
@@ -78,6 +100,7 @@ import asyncio
 import contextlib
 import logging
 import time
+from dataclasses import dataclass, replace as dataclass_replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Union
 
@@ -90,7 +113,15 @@ from textual.worker import NoActiveWorker, get_current_worker
 
 from nhsd.apps.editor.text_area import EditorTextArea, find_backward, find_forward, plan_replacements
 from nhsd.services import spellcheck
-from nhsd.services.ai import AiErrorKind, AiService, AiState
+from nhsd.services.ai import (
+    AiErrorKind,
+    AiService,
+    AiState,
+    InlineTarget,
+    extract_replacement,
+    plan_inline_target,
+    revision_pin,
+)
 from nhsd.services.files import DocumentSave, FileService
 from nhsd.services.notify import Severity
 from nhsd.settings import AiSettings, EditorSettings
@@ -98,6 +129,7 @@ from nhsd.util import osc52
 from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit, strip_control
 from nhsd.widgets.ai_chat import AI_PANEL_MIN_COLS, AI_PANEL_MIN_ROWS, AiChatPanel
+from nhsd.widgets.ai_review import APPLY, AiReviewScreen, REJECT
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -231,10 +263,28 @@ HINT = (
     + _(
         "ctrl+o open · ctrl+s save · ctrl+j save as · ctrl+c copy · ctrl+x cut · "
         "ctrl+/ find · ctrl+] prev · ctrl+6 next · ctrl+end replace · ctrl+home goto · "
-        "f2 wrap · f8 spell · f9 ai"
+        "f2 wrap · f5 ai edit · f8 spell · f9 ai"
     )
     + "[/dim]"
 )
+
+
+@dataclass(frozen=True)
+class _InlineEntry:
+    """One parked inline-AI request: what was asked, where, and the coherence stamp.
+
+    Pure record, no behaviour — `replacement` is empty until an answer lands and extraction
+    fills it. The `pin` is `services.ai.revision_pin` over (buffer identity, whole-document
+    text, range) at capture time; `apply` recomputes it against the live document and refuses on
+    ANY difference (§11 B2: re-invoke, never re-anchor). Frozen because a proposal whose
+    coordinates could drift after review would make the review a lie.
+    """
+
+    token: int
+    target: InlineTarget
+    pin: str
+    instruction: str
+    replacement: str = ""
 
 
 class EditorView(Vertical):
@@ -304,16 +354,17 @@ class EditorView(Vertical):
         Binding("ctrl+circumflex_accent", "find_previous", _("Find previous")),
         Binding("ctrl+end", "replace_prompt", _("Replace")),
         Binding("ctrl+home", "goto_prompt", _("Go to line")),
-        # Word wrap. `f2` is free at both layers: `TextArea` binds f5/f6/f7 but not f2 (checked
-        # against 8.2.8's `TextArea.BINDINGS`), and no desktop chord owns it — so it bubbles from
+        # Word wrap. `f2` is free at both layers: `TextArea` binds f6/f7 but not f2 (checked
+        # against 8.2.8's `TextArea.BINDINGS` — its f5 is a *commented-out* select_word, so even
+        # that one is free), and no desktop chord owns it — so it bubbles from
         # the focused text area up to this view exactly like the search chords.
         Binding("f2", "toggle_wrap", _("Word wrap")),
         # §11 Phase A: spellcheck suggestions for the word at the cursor. f8 is free the same way
-        # f2 is (TextArea binds f5/f6/f7, not f8 — verified against 8.2.8's BINDINGS; no desktop
+        # f2 is (TextArea binds f6/f7, not f8 — verified against 8.2.8's BINDINGS; no desktop
         # chord owns it; the IDE's f8 is bound inside the IDE view, a different window), so it
         # bubbles from the focused text area to this view like the wrap toggle and the search chords.
         Binding("f8", "spell_suggest", _("Spelling")),
-        # §11 Phase B1: the AI chat panel, app-local exactly like f2/f8. `TextArea` binds f5/f6/f7
+        # §11 Phase B1: the AI chat panel, app-local exactly like f2/f8. `TextArea` binds f6/f7
         # and the focused `Input` in the panel consumes only printables (function keys bubble —
         # the same measured 8.2.8 behaviour f2/f8 ride), no desktop chord owns f9 (workspace
         # bindings are ctrl/alt/tab families), and the IDE's f9 *Check* lives inside the IDE view:
@@ -321,6 +372,16 @@ class EditorView(Vertical):
         # the panel is a region of this window (§2: the editor stays at three files, the widget
         # itself lives in widgets/ai_chat.py as the shared piece the future IDE pane re-uses).
         Binding("f9", "toggle_ai", _("AI panel")),
+        # §11 Phase B2: the inline AI edit, app-local like the three above. The key inventory
+        # (development-notes 2026-12-05) is the whole proof: f5 is bound nowhere in `nhsd` (no
+        # desktop/WM/shell F-key bindings; the editor's f2/f8/f9 and the IDE's f2/f3/f4/f8/f9/
+        # f10 skip it), `TextArea` 8.2.8 does not bind it (the f5 `select_word` entry is commented
+        # out in the venv source — pressing it in this window is inert, measured headless), and
+        # the byte the wire actually carries — `ESC[15~`, xterm's `kf5` — arrives named `f5`
+        # through the real LinuxDriver over a real pty at TERM=xterm (pty-probed before this
+        # binding was written; the owner's ruling moved the invoke off f4, which the IDE already
+        # owns as *Next buffer*). So f5 bubbles from the focused text area like f2/f8/f9 do.
+        Binding("f5", "inline_ai", _("AI edit")),
         # Escape parks the one-off status note (busy/errors); keys stay with the TextArea otherwise.
         Binding("escape", "clear_note", _("Clear")),
     ]
@@ -395,6 +456,16 @@ class EditorView(Vertical):
         # persisted, and nothing here writes prompt or answer bytes anywhere (§9).
         self._ai_panel: Optional[AiChatPanel] = None
         self._ai_busy = False
+        # §11 Phase B2 inline-edit state (docs/ai-integration.md §0f). The *candidate* is what an
+        # f5 press captured before the instruction was given; the *entry* is the parked request
+        # (token, range, pin, instruction, and — once the answer lands — the extracted proposal).
+        # The token invalidates parked work the moment the buffer moves; the pin is re-checked at
+        # apply. None of it is persisted (§5: derived, single-use), and nothing reaches the buffer
+        # without the review overlay's `a`.
+        self._inline_candidate: Optional[tuple] = None
+        self._inline: Optional[_InlineEntry] = None
+        self._inline_busy = False
+        self._inline_token = 0
 
     def _worker(self):
         """The running worker, or None — the same seam the P4/P5 list views use to spot a cancel.
@@ -490,6 +561,13 @@ class EditorView(Vertical):
         # the DOM goes with the window, and the request thread ends inside its own socket bound.
         self._ai_panel = None
         self._ai_busy = False
+        # §11 Phase B2: same posture for the inline door — the parked request's answer belongs to
+        # nobody now (the token bump makes even a worker that races the cancel gate discardable),
+        # and `INLINE_REQUEST_TIMEOUT_SECONDS` bounds the thread that is already draining.
+        self._inline_candidate = None
+        self._inline = None
+        self._inline_busy = False
+        self._inline_token += 1
 
     def on_resize(self, event) -> None:
         """§11 Phase B1: a window shrunk past the panel's floor loses the **panel**, never the
@@ -595,6 +673,10 @@ class EditorView(Vertical):
 
     def open_path(self, target: Union[Path, str]) -> None:
         """Queue the read on a worker; only one open runs at a time (§8: latest wins)."""
+        # §11 Phase B2: the buffer is about to move under any parked inline request — the answer
+        # belongs to the text that is being left, not the one arriving. Invalidate first, always:
+        # token bump (worker gate), candidate, entry, and the busy latch (the new buffer may ask).
+        self._invalidate_inline()
         work = self._open_worker(Path(str(target)))
         if self.is_mounted:
             self.run_worker(work, exclusive=True, group="editor-io")
@@ -1550,7 +1632,10 @@ class EditorView(Vertical):
         panel, self._ai_panel = self._ai_panel, None
         self._ai_busy = False
         for worker in self.workers:
-            if worker.group and worker.group.startswith("editor-ai"):
+            # Exact groups, not a prefix: §11 Phase B2's inline door shares the `editor-ai`
+            # *word* but not the panel's life — closing the chat region must not silently kill
+            # a parked inline request (the panel is a convenience; the request belongs to f5).
+            if worker.group in ("editor-ai", "editor-ai-status"):
                 worker.cancel()  # the answer is discarded; the thread drains on its own bound
         if panel is not None:
             panel.remove()
@@ -1677,6 +1762,255 @@ class EditorView(Vertical):
         for worker in self.workers:
             if worker.group == "editor-ai":
                 worker.cancel()
+
+    # -- §11 Phase B2: inline AI edits (docs/ai-integration.md §0f) --------------------------
+    #
+    # `f5` captures, `PromptScreen` asks, the worker requests, the overlay confirms, and only
+    # `a` — one key, one user, one moment — touches the buffer. Three rules shape the block:
+    #   * **data, not instructions, at every step.** The captured range enters the request inside
+    #     a fixed framing (§9's boundary lives in `services/ai.py`); the model's answer enters
+    #     the *display* as a `Text` line and the *buffer* only as verbatim replacement data
+    #     through the same edit door P18's replace and B1's insert already use (`Changed` → dirty
+    #     → repaint, one undoable `Edit`). Nothing the endpoint says is ever executed, applied,
+    #     or trusted past the review.
+    #   * **never a silent edit.** No path from `f5` to the buffer skips the overlay; every apply
+    #     re-checks the revision pin against the live document and REFUSES on any drift, naming
+    #     the reason in one notification and offering re-invoke — v1 has no re-anchor magic.
+    #   * **one door to the network.** `AiService.inline_edit` posts through the same
+    #     `_request`/`_call` transport as chat; the inline 60 s bound is that door's own
+    #     constant, and the answer is discarded at the worker gate the moment the window dies
+    #     or the buffer moves (`on_unmount` cancels the worker; `open_path` bumps the token).
+
+    def _inline_ai_settings(self) -> AiSettings:
+        """The live AI section read per f5 (the same object the Control Panel mutates: LIVE)."""
+        config = getattr(self._desktop, "config", None)
+        section = getattr(config, "ai", None)
+        return section if section is not None else AiSettings()
+
+    def _inline_buffer_key(self) -> str:
+        """Buffer identity for the revision pin: the path while it holds, `untitled` until then.
+
+        The pin hashes this *plus* the whole document text and the range, so a rename or a
+        buffer switch moves the key even when the bytes match — and an untouched untitled
+        buffer still re-reads clean because its text and coordinates are in the same hash.
+        """
+        return str(self.path) if self.path is not None else "untitled"
+
+    def _invalidate_inline(self) -> None:
+        """Drop any parked/captured inline work: the token bump is the gate every worker hits."""
+        self._inline_token += 1
+        self._inline_candidate = None
+        self._inline = None
+        self._inline_busy = False
+
+    def action_inline_ai(self) -> None:
+        """f5 — capture the target range, pin the document, then ask for the instruction.
+
+        The capture rule is the brief's, and it is a pure function for it
+        (`services.ai.plan_inline_target`, table-tested): a real selection is the target
+        untouched; a collapsed cursor (`selection.start == selection.end` — the TextArea has no
+        `has_selection`, the comparison IS the test) takes the cursor line ±
+        `ai.inline_context_lines`. Either way the text is cut to `MAX_INLINE_CONTEXT_CHARS` and
+        the range end is cut WITH it, so what is sent and what may be written back are the same
+        bytes. Esc at the prompt cancels cleanly: the candidate is dropped, nothing is sent.
+        """
+        if self._loading or self._replacing or self._torn_down:
+            return  # mid chunked-load or mid replace: buffer coordinates are not stable (§P6)
+        if isinstance(self.app.screen, (PromptScreen, ChoiceScreen, AiReviewScreen)):
+            return  # a modal owns the keyboard; nothing new is captured beneath it (§6)
+        if self._inline_busy:
+            return  # one inline request per window; a second f5 while one runs asks nothing
+        area = self.area
+        if area is None:
+            return
+        selection = area.selection
+        settings = self._inline_ai_settings()
+        target = plan_inline_target(
+            area.document.lines,
+            (selection.start[0], selection.start[1]),
+            (selection.end[0], selection.end[1]),
+            area.cursor_location,
+            settings.inline_context_lines,
+        )
+        if target is None:
+            self._note = _("AI edit: nothing to target")
+            self._report(
+                _("f5 needs a selection, or a cursor on a line with text — "
+                    "an empty range has nothing to propose against"),
+                severity="warning", title=_("AI edit"),
+            )
+            self._paint_status()
+            return
+        # Fresh capture supersedes any older candidate (a cancelled prompt leaves nothing).
+        self._invalidate_inline()
+        self._inline_candidate = (target, revision_pin(
+            self._inline_buffer_key(), area.text, target.start, target.end
+        ))
+        first, last = target.start[0] + 1, target.end[0] + 1
+        span = f"{first}" if first == last else f"{first}–{last}"
+        self.app.push_screen(
+            PromptScreen(
+                _("AI edit"),
+                _("Lines {span} ({chars} characters) — what should change?").format(
+                    span=span, chars=len(target.text)
+                ),
+                hint=_("enter asks · esc cancels"),
+            ),
+            self._prompt_inline_ai,
+        )
+
+    def _prompt_inline_ai(self, text: str) -> None:
+        """The prompt's answer: blank (esc, or a typed nothing) sends NOTHING; else one worker."""
+        candidate, self._inline_candidate = self._inline_candidate, None
+        if candidate is None:
+            return  # pragma: no cover - the prompt always answers with its candidate alive
+        target, pin = candidate
+        if not text.strip():
+            # Cancelled cleanly: the capture and the pin die here, no request is built, and the
+            # status line says less than nothing happened — an esc needs no report (§6's quiet
+            # cancel, the `_prompt_open` precedent on this very view).
+            return
+        # Adopt: bump the token so any older parked worker discards its answer at its gate.
+        self._invalidate_inline()
+        entry = _InlineEntry(
+            token=self._inline_token, target=target, pin=pin, instruction=text.strip()
+        )
+        self._inline = entry
+        self._inline_busy = True
+        self._paint_status()
+        self.run_worker(
+            self._inline_ai_worker(entry), exclusive=True, group="editor-ai-inline"
+        )
+
+    async def _inline_ai_worker(self, entry: _InlineEntry) -> None:
+        service = self._ai_service()
+        reply = None
+        try:
+            # The inline door of the SAME transport (`AiService.inline_edit`): system prompt +
+            # framed data, `options.num_predict`, the 60 s bound — nothing forks the HTTP path.
+            reply = await asyncio.to_thread(
+                service.inline_edit, entry.instruction, entry.target.text
+            )
+        except asyncio.CancelledError:
+            raise  # window closed or superseded: the answer belongs to nobody
+        except Exception as error:  # noqa: BLE001 - the AI must never crash an editor (§6)
+            LOG.debug("ai inline degraded: %s", type(error).__name__)
+        if self._torn_down or self._inline_token != entry.token:
+            return  # the buffer or the window moved on (§0 P4: is_mounted is not the guard)
+        self._inline_busy = False
+        if reply is None:
+            self._inline = None
+            self._note = _("AI edit request failed")
+            self._paint_status()
+            return
+        if reply.error is not None:
+            self._inline = None
+            self._note = _("AI edit failed")
+            self._report(
+                self._inline_failure_note(service, reply.error),
+                severity="warning", title=_("AI edit"),
+            )
+            self._paint_status()
+            return
+        replacement = extract_replacement(reply.text)
+        if not replacement:
+            self._inline = None
+            self._note = _("AI edit: empty proposal")
+            self._report(
+                _("the model returned no replacement — nothing was applied"),
+                severity="warning", title=_("AI edit"),
+            )
+            self._paint_status()
+            return
+        # Extraction feeds the review overlay ONLY — from here to the buffer there is exactly
+        # one key (`a`), one re-check (the pin), and one edit (`TextArea.replace`).
+        self._inline = dataclass_replace(entry, replacement=replacement)
+        self._paint_status()
+        self.app.push_screen(
+            AiReviewScreen(
+                self.buffer_name(),
+                entry.target.start,
+                entry.target.end,
+                entry.target.text,
+                replacement,
+                entry.instruction,
+            ),
+            self._review_inline_ai,
+        )
+
+    def _inline_failure_note(self, service: AiService, error) -> str:
+        """One inline failure line. The timeout sentence is the ruling's — it names the
+        realistic local cause (a cold model load) and the fix (try again, now warm); every
+        other kind reuses the panel's typed table so one kind says one thing desktop-wide."""
+        if error.kind is AiErrorKind.TIMEOUT:
+            return _("model did not respond in time — it may be loading; try again")
+        return self._ai_error_note(service, error)[1]
+
+    def _review_inline_ai(self, decision: Optional[str]) -> None:
+        """The overlay's answer. Anything but `a` leaves the buffer untouched — provably."""
+        entry, self._inline = self._inline, None
+        self._inline_busy = False
+        if decision != APPLY and decision != REJECT:
+            # esc = cancel; identical to reject at the buffer (both no-ops). One status word,
+            # no notification — an esc needs no report, the quiet-cancel precedent of
+            # `_prompt_open` on this same view (§6).
+            self._note = _("AI edit cancelled")
+            self._paint_status()
+            return
+        if decision == REJECT:
+            self._note = _("AI edit rejected — nothing changed")
+            self._paint_status()
+            return
+        if entry is None or not entry.replacement:
+            # `apply` without a live proposal cannot be answered from nowhere: say so, change
+            # nothing. (Unreachable through the UI — the overlay only exists while the entry
+            # does — but never an assert on the path that writes to a user's buffer.)
+            self._report(
+                _("the AI edit proposal is no longer live — nothing was applied"),
+                severity="warning", title=_("AI edit"),
+            )
+            return
+        if self._torn_down or self._inline_token != entry.token:
+            self._report(
+                _("the buffer changed while the review was open — nothing was applied"),
+                severity="warning", title=_("AI edit"),
+            )
+            return
+        area = self.area
+        if area is None:
+            return  # pragma: no cover - the window outlived its own area
+        # The pin, asked now: hash of the WHOLE live document + range + buffer identity against
+        # what f5 captured. ANY change since capture — a keystroke anywhere, a save, a rename —
+        # refuses the edit outright. v1 offers re-invoke, not re-anchoring: a proposal that
+        # drifted is a question re-asked, and a silent offset search is exactly the magic §9
+        # says the desktop does not get to do with model output.
+        live_pin = revision_pin(
+            self._inline_buffer_key(), area.text, entry.target.start, entry.target.end
+        )
+        if live_pin != entry.pin:
+            self._note = _("document changed — AI edit refused")
+            self._report(
+                _("the document changed since the proposal — nothing was applied; "
+                    "press f5 to ask again"),
+                severity="warning", title=_("AI edit"),
+            )
+            self._paint_status()
+            return
+        # Apply: the same edit door every real edit on this view uses. `history.checkpoint()`
+        # first (8.2.8's public `EditHistory.checkpoint`): the replacement must be its OWN
+        # undo batch whatever the user typed moments before — `record` then isolates it (an
+        # edit above one character starts a batch and closes it; the checkpoint covers the
+        # one-character proposal edge). One `replace()` = one `Edit` = one `history.record`
+        # (verified at the venv source) = one ctrl+z reverses the whole apply, exactly.
+        area.history.checkpoint()
+        area.replace(
+            entry.replacement, entry.target.start, entry.target.end,
+            maintain_selection_offset=False,
+        )
+        first, last = entry.target.start[0] + 1, entry.target.end[0] + 1
+        span = f"{first}" if first == last else f"{first}–{last}"
+        self._note = _("applied AI edit (lines {span})").format(span=span)
+        self._paint_status()
 
     # -- clipboard (§11 P9) ---------------------------------------------------------------
 

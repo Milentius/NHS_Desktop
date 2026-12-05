@@ -183,8 +183,11 @@ class FakeTransportTest(unittest.TestCase):
         self.assertFalse(reply.truncated)
 
     def test_chat_body_is_the_pinned_minimal_shape(self):
-        # One POST, one user message, whole answer, plain output — the body is a contract the
-        # tests hold fixed, so no later edit can quietly grow it into a context payload.
+        # One POST, one user message, whole answer, plain output, explicit generation bound —
+        # the body is a contract the tests hold fixed, so no later edit can quietly grow it
+        # into a context payload. §11 Phase B2's owner ruling added the one `options` line
+        # (the folded Chunk A: `ai.num_predict` now reaches the wire for BOTH doors — the
+        # inline body's own pin lives in `tests/test_ai_inline.py`); nothing else moved.
         spy = _Spy(respond=lambda request: reply_body("ok"))
         self._service(opener=spy).chat("why?")
         request = spy.calls[-1][0]
@@ -196,6 +199,7 @@ class FakeTransportTest(unittest.TestCase):
                 "messages": [{"role": "user", "content": "why?"}],
                 "stream": False,
                 "think": False,
+                "options": {"num_predict": 1024},
             },
         )
 

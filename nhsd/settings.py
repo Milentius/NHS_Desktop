@@ -321,6 +321,41 @@ class IdeSettings:
     syntax_highlighting: bool = True
 
 
+#: §11 Phase B2 (folded Chunk A) bounds, declared before the section because the dataclass
+#: defaults ARE these values — the single-source rule `AI_DEFAULT_BASE_URL` states for the URL.
+#:
+#: `ai.num_predict`: 64..8192. The floor is a real floor — a smaller number truncates even a
+#: one-line answer before it lands, so a request below it is a mistake, not a preference. The
+#: ceiling is 8× the default: past it, a small local model spends minutes generating noise the
+#: review overlay would then show whole (§8: cap the work; MAX_RESPONSE_CHARS still bounds the
+#: read). Default 1024 is the Ollama engine default these requests have implicitly carried all
+#: along, made explicit so the inline path can bound a replacement-code answer.
+AI_NUM_PREDICT_DEFAULT = 1024
+AI_NUM_PREDICT_MIN = 64
+AI_NUM_PREDICT_MAX = 8192
+
+#: `ai.inline_context_lines`: 0..200 lines either side of a collapsed cursor. 0 means "the cursor
+#: line alone" — a legitimate ask; 200 already exceeds what the 4000-character capture cap
+#: (`services/ai.py`) lets through in any ordinary file, so the top is the point where the
+#: setting stops meaning anything the cap would honour — a bigger number is a typo, and §6 says
+#: clamp with a warning, never trust. Default 10 as the B2 brief states.
+AI_CONTEXT_LINES_DEFAULT = 10
+AI_CONTEXT_LINES_MIN = 0
+AI_CONTEXT_LINES_MAX = 200
+
+#: `ai.inline_instruction`: the inline-edit system prompt, shipped as the working sentence the
+#: B2 brief measured against 0.8b/2b models: small models return prose and fences unless told
+#: not to, and the extraction seam (§0f) assumes exactly that shape. The cap (4000) is wide for
+#: a system prompt and narrow against an unbounded blob (§8); the value must be printable text —
+#: control characters are refused at validation because this string travels into a request body
+#: and a settings `Input` row, neither of which can render them honestly.
+AI_INLINE_INSTRUCTION_DEFAULT = (
+    "You are a code editor. Return only the replacement code for the supplied text. "
+    "No explanations, no markdown fences."
+)
+AI_INLINE_INSTRUCTION_MAX_CHARS = 4000
+
+
 @dataclass
 class AiSettings:
     """One local model endpoint (§11 Phase B1: docs/ai-integration.md §0c).
@@ -330,6 +365,12 @@ class AiSettings:
     anything, and the section deliberately stops short of the deferred phases: no providers
     list, no per-task model choice, no streaming knob — those join here additively when they
     have consumers, exactly as the spelling pair once did.
+
+    Phase B2 (folded Chunk A, docs/ai-integration.md §0f) added the three knobs the inline-edit
+    path and the explicit generation bound need: `num_predict` (read by both request bodies),
+    `inline_instruction` and `inline_context_lines` (read by the editor's f5 path per request,
+    through the live section — the panel's LIVE tag). All three have consumers the day they
+    land; none is a reserve.
 
     * **`enabled` defaults False on purpose.** A first-time clone, or a desktop booted just to
       fix something, must not knock on `127.0.0.1:11434` because a feature exists. With it off,
@@ -358,6 +399,21 @@ class AiSettings:
     base_url: str = "http://127.0.0.1:11434"
     model: str = ""
     api_key: Optional[str] = None
+    # §11 Phase B2 (folded Chunk A, docs/ai-integration.md §0f): how many tokens an answer may
+    # run. Consumers are both `services/ai.py` doors — the `chat()` body and the `inline_edit()`
+    # body each send `options.num_predict` from this key. 1024 is the Ollama default the B1
+    # requests have been implicitly getting all along: an explicit number changes nothing for
+    # well-behaved answers and bounds chatty ones (§8: cap the work; `truncated` stays honest).
+    num_predict: int = AI_NUM_PREDICT_DEFAULT
+    # Inline-edit system prompt (§9's narrow exception: this text is *user-authored on purpose*,
+    # the one instruction channel the feature owns; the model's answer stays data). Read by
+    # `apps/editor/view.py`'s f5 path per request through the live section — the panel row's
+    # LIVE tag is that read, not a signal.
+    inline_instruction: str = AI_INLINE_INSTRUCTION_DEFAULT
+    # Collapsed-cursor context radius: lines taken above and below the cursor when f5 is pressed
+    # with no selection. Consumer: the same f5 capture; the 4000-char hard cap lives beside it in
+    # `services/ai.py` (`MAX_INLINE_CONTEXT_CHARS`), because the cap is a request bound.
+    inline_context_lines: int = AI_CONTEXT_LINES_DEFAULT
 
 
 #: The one scheme `ai.base_url` accepts, and the reset target when its shape fails. The literal
@@ -643,6 +699,48 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     _ai_base_url(config, warnings)
     _ai_model(config, warnings)
     _ai_api_key(config, warnings)
+    # §11 Phase B2 (folded Chunk A): the generation bound and the inline-edit pair. The two
+    # numbers go through `_bounded` (the same clamp-and-warn door every ceiling on this desktop
+    # uses — a boolean or a string where a count belongs is refused upstream by `_coerce`, so
+    # what reaches here is an int-shaped value that may simply be out of range). The instruction
+    # is the schema's one free-text prompt field: printable, bounded, non-empty — the defaults
+    # are the working values, so an invalid edit degrades TO them rather than to nothing.
+    _bounded(config.ai, "num_predict", AI_NUM_PREDICT_MIN, AI_NUM_PREDICT_MAX,
+             AI_NUM_PREDICT_DEFAULT, warnings)
+    _bounded(config.ai, "inline_context_lines", AI_CONTEXT_LINES_MIN, AI_CONTEXT_LINES_MAX,
+             AI_CONTEXT_LINES_DEFAULT, warnings)
+    _ai_inline_instruction(config, warnings)
+
+
+def _ai_inline_instruction(config: "Config", warnings: list[str]) -> None:
+    """`ai.inline_instruction`: printable bounded text, never empty — else the default.
+
+    The value is a system prompt: it only has to survive being JSON-encoded into a request and
+    read back. Controls would corrupt neither the wire (JSON escapes them) nor a row the user can
+    edit honestly, so they are refused outright with the shipped sentence — §6's degrade-never-
+    brick, the `_ai_model` shape-not-meaning split applied to prose. An empty instruction would
+    make small models chat instead of edit, which is the one failure this field exists to
+    prevent; resetting to the default is the useful degrade.
+    """
+    value = config.ai.inline_instruction
+    if not isinstance(value, str):  # pragma: no cover - _coerce refused non-strings first
+        config.ai.inline_instruction = AI_INLINE_INSTRUCTION_DEFAULT
+        return
+    text = value.strip()
+    if not text:
+        warnings.append(
+            "ai.inline_instruction must not be empty; reset to the shipped instruction"
+        )
+        config.ai.inline_instruction = AI_INLINE_INSTRUCTION_DEFAULT
+        return
+    if len(text) > AI_INLINE_INSTRUCTION_MAX_CHARS or any(ord(char) < 32 for char in text):
+        warnings.append(
+            "ai.inline_instruction must be printable text of at most "
+            f"{AI_INLINE_INSTRUCTION_MAX_CHARS} characters; reset to the shipped instruction"
+        )
+        config.ai.inline_instruction = AI_INLINE_INSTRUCTION_DEFAULT
+        return
+    config.ai.inline_instruction = text
 
 
 def _ai_base_url(config: "Config", warnings: list[str]) -> None:

@@ -483,6 +483,12 @@ _APPLIES: dict[tuple[str, str], str] = {
     ("ai", "enabled"): LIVE,
     ("ai", "base_url"): LIVE,
     ("ai", "model"): LIVE,
+    # §11 Phase B2: the generation bound is read per request by both `services/ai.py` doors,
+    # and the inline pair is read per f5 by the editor view — all three against the live
+    # section object, so the next request or ask carries the edit without a restart (LIVE).
+    ("ai", "num_predict"): LIVE,
+    ("ai", "inline_instruction"): LIVE,
+    ("ai", "inline_context_lines"): LIVE,
 }
 
 

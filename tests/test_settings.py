@@ -397,6 +397,73 @@ class AiSectionTest(unittest.TestCase):
         self.assertIsNone(config.ai.api_key)
         self.assertTrue(any(w.startswith("ai.api_key") for w in warnings))
 
+    # -- §11 Phase B2 (folded Chunk A): the three new keys, consumers first ------------------
+
+    def test_b2_defaults_num_predict_1024_context_10_and_the_shipped_instruction(self):
+        config = default_config()
+        self.assertEqual(config.ai.num_predict, 1024)
+        self.assertEqual(config.ai.inline_context_lines, 10)
+        self.assertEqual(
+            config.ai.inline_instruction,
+            "You are a code editor. Return only the replacement code for the supplied text. "
+            "No explanations, no markdown fences.",
+        )
+        # The floor `services/ai.py` sends for a bare section IS the schema default (one
+        # sentence, one source — the drift this pins is the same class as `shell.layout`'s).
+        from nhsd.services.ai import INLINE_INSTRUCTION_FLOOR
+        self.assertEqual(INLINE_INSTRUCTION_FLOOR, config.ai.inline_instruction)
+
+    def test_num_predict_bounds_reset_out_of_range_values(self):
+        # 64..8192 (AI_NUM_PREDICT_MIN/MAX in the schema): below the floor a generation cannot
+        # even finish a short answer; above the ceiling it is not a bound. Either way: warn,
+        # reset to the default — the `_bounded` convention every ceiling on this desktop uses.
+        for bad in (0, 63, 8193, -5, True):
+            config, warnings = validate({"ai": {"num_predict": bad}})
+            self.assertEqual(config.ai.num_predict, 1024, repr(bad))
+            self.assertTrue(any(w.startswith("ai.num_predict") for w in warnings), repr(bad))
+        for good in (64, 1024, 8192):
+            config, warnings = validate({"ai": {"num_predict": good}})
+            self.assertEqual(config.ai.num_predict, good)
+            self.assertEqual([w for w in warnings if w.startswith("ai.num_predict")], [])
+        config, warnings = validate({"ai": {"num_predict": "a lot"}})
+        self.assertEqual(config.ai.num_predict, 1024, "a string is refused by _coerce first")
+        self.assertTrue(any("ai.num_predict" in w for w in warnings))
+        # Round trip: a non-default number persists and reloads whole (§6 overrides only).
+        saved = overrides_of(validate({"ai": {"num_predict": 512}})[0])
+        self.assertEqual(saved, {"ai": {"num_predict": 512}})
+
+    def test_inline_context_lines_bounds_reset_out_of_range_values(self):
+        # 0 is legitimate (the cursor line alone); negatives and 200+ cannot be honoured next
+        # to the 4000-character capture cap anyway (§6: clamp with a warning, never trust).
+        for bad in (-1, 201, 10_000, True):
+            config, warnings = validate({"ai": {"inline_context_lines": bad}})
+            self.assertEqual(config.ai.inline_context_lines, 10, repr(bad))
+            self.assertTrue(
+                any(w.startswith("ai.inline_context_lines") for w in warnings), repr(bad)
+            )
+        for good in (0, 10, 200):
+            config, warnings = validate({"ai": {"inline_context_lines": good}})
+            self.assertEqual(config.ai.inline_context_lines, good)
+            self.assertEqual(warnings, [], repr(good))
+
+    def test_inline_instruction_shape_keeps_useful_text_resets_noise(self):
+        # A system prompt is prose: unicode stays, controls and emptiness do not. Reset target
+        # is the SHIPPED instruction (the working sentence), never "" — an empty prompt is the
+        # failure mode the field exists to prevent (§6: degrade to what works).
+        good = "Ersetze nur den markierten Code."
+        config, warnings = validate({"ai": {"inline_instruction": good}})
+        self.assertEqual(config.ai.inline_instruction, good)
+        self.assertEqual(warnings, [])
+        for bad in ("", "   ", "has\x1bcontrol", "x" * 4001):
+            config, warnings = validate({"ai": {"inline_instruction": bad}})
+            self.assertNotEqual(config.ai.inline_instruction, "", bad[:16])
+            self.assertTrue(
+                config.ai.inline_instruction.startswith("You are a code editor."), bad[:16]
+            )
+            self.assertTrue(
+                any(w.startswith("ai.inline_instruction") for w in warnings), bad[:16]
+            )
+
     def test_ai_override_round_trip(self):
         config, _ = validate(
             {"ai": {"enabled": True, "base_url": "http://host.lan:11434", "model": "q:1"}}

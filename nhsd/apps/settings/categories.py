@@ -248,14 +248,24 @@ CATEGORIES: tuple[Category, ...] = (
             # nullable field and deliberately NOT a row here: a knob nobody reads yet is exactly
             # what §10 refuses, and `tests/test_settings_app.py` pins both halves of that — the
             # exemption is named in the coverage test, so it can neither drift nor multiply.
-            Group(_("Assistant"), ("ai.enabled",)),
+            Group(_("Assistant"), ("ai.enabled", "ai.num_predict")),
             Group(_("Endpoint"), ("ai.base_url", "ai.model")),
+            # §11 Phase B2 (folded Chunk A): the generation bound joins *Assistant* (it is how
+            # the assistant answers — read by both request bodies in `services/ai.py`), and the
+            # inline pair forms one new group because its consumer is one feature: the editor's
+            # f5 path (`apps/editor/view.py`). All five rows are LIVE for B1's own reason — the
+            # service and the view read the live section object per request/per ask, so the next
+            # one carries the edit; no restart, no second source of truth (§6).
+            Group(_("Inline edits"), ("ai.inline_instruction", "ai.inline_context_lines")),
         ),
         placeholder=(
             # Info lines stay honest about what B1 does NOT wire (the reserve's old rule, now
             # applied beside real rows instead of instead of them).
             _("Local models only: no remote providers, no streaming, no conversation history yet."),
             _("The chat panel is the editor window's f9; the IDE panel is a later phase."),
+            # §11 Phase B2: the inline door's promise, stated where its knobs live (§9: every
+            # apply is user-confirmed in the diff review before it can touch a buffer).
+            _("Inline edits run in the editor on f5 — every apply is confirmed in a diff review."),
         ),
     ),
 )

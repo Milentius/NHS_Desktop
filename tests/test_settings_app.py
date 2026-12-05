@@ -139,11 +139,16 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         wire (streaming, history, remote providers, the IDE panel). The old assertion — “holds no
         settings after the spelling move” — was written for a category nobody consumed yet; this
         is what it becomes, and every half of it reads real code: `services/ai.py` and the
-        editor's f9 panel are the consumers, `RESERVED_PANEL_FIELDS` owns the key."""
+        editor's f9 panel are the consumers, `RESERVED_PANEL_FIELDS` owns the key.
+        §11 Phase B2 (folded Chunk A) joins its three real rows to the same table — the test
+        was EXTENDED, not deleted, exactly the supersession rule above: `ai.num_predict` (both
+        request bodies), `ai.inline_instruction` + `ai.inline_context_lines` (the editor's f5
+        path), all LIVE, all with consumers in `services/ai.py` / `apps/editor/view.py`."""
         ai = next(c for c in CATEGORIES if c.id == "ai")
         self.assertEqual(
             tuple(ref for g in ai.groups for ref in g.refs),
-            ("ai.enabled", "ai.base_url", "ai.model"),
+            ("ai.enabled", "ai.num_predict", "ai.base_url", "ai.model",
+             "ai.inline_instruction", "ai.inline_context_lines"),
             "the AI tab carries exactly the rows its consumer honours",
         )
         self.assertEqual(ai.renders, ())
@@ -687,7 +692,12 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self._config_file().exists(), "opening persists nothing")
         self.assertEqual(view.changes, [])
         keys = [e.row.key for e in entries if e.row]
-        self.assertEqual(keys, ["enabled", "base_url", "model"], "group order, schema rows, nothing else")
+        self.assertEqual(
+            keys, ["enabled", "num_predict", "base_url", "model",
+                   "inline_instruction", "inline_context_lines"],
+            "group order, schema rows, nothing else (§11 B2 joined three rows; the list grew "
+            "by extension, exactly as B1's supersession of the placeholder test did)",
+        )
         # The bool row flips in place through the same keyboard route as every other toggle —
         # and its default is OFF, so the first enter turns the assistant ON (§11 B1 default).
         await self._enter_row(view, "ai", "enabled")
@@ -1612,15 +1622,17 @@ class SectionHeadingUnitTest(unittest.TestCase):
         self.assertEqual(kinds[0], "grid-head")
         self.assertEqual(kinds[1], "header")
 
-    def test_the_ai_pane_heads_its_two_groups(self) -> None:
+    def test_the_ai_pane_heads_its_three_groups(self) -> None:
         """§11 B1 superseded this: the AI pane has groups now, and the *machinery* claim the old
         test guarded — headings appear exactly when a category has more than one group, and a
         placeholder-only pane carries none — is what this asserts on the real table. The General
         category (two groups) shows the same heading shape; the appearance blurb line (rendered
-        `info`) proves the no-headings path still exists for panes that earn it."""
+        `info`) proves the no-headings path still exists for panes that earn it. §11 B2's Inline
+        edits group took the heading count to three — the machinery claim is unchanged."""
         view = self.view("ai")
         kinds = [e.kind for e in view.pane_entries()]
-        self.assertEqual(kinds.count("header"), 2, "Assistant and Endpoint head the pane")
+        self.assertEqual(kinds.count("header"), 3,
+                         "Assistant, Endpoint and Inline edits head the pane")
         self.assertEqual(kinds[0], "grid-head", "rows make it a table — the header row belongs")
         general = self.view("general")
         general_category = next(c for c in CATEGORIES if c.id == "general")
@@ -1722,8 +1734,9 @@ class PaneResilienceTest(unittest.IsolatedAsyncioTestCase):
                     rows = [e.row for e in view.pane_entries() if e.row]
                     self.assertEqual(
                         [f"{r.section}.{r.key}" for r in rows],
-                        ["ai.enabled", "ai.base_url", "ai.model"],
-                        "the narrow pane still paints exactly the three provider rows",
+                        ["ai.enabled", "ai.num_predict", "ai.base_url", "ai.model",
+                         "ai.inline_instruction", "ai.inline_context_lines"],
+                        "the narrow pane still paints exactly the six real rows (§11 B2)",
                     )
             # Editing still works at this size — the prompt is a modal, never width-bound.
             row = view._rows_by_key()["notify.history_limit"]

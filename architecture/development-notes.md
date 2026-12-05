@@ -2179,3 +2179,124 @@ cached, and the IP probe is route-lookup-only by construction); truecolour/`rgb`
 shipped themes all answer); history rings for RAM/disk/net (the service keeps no such ring —
 "no history graphs" holds); edits to the installer lane's files, `workspace.py`, the panel, or
 any other app.
+
+## Post-release feature — inline AI edits in the editor (f5), with the folded Chunk A — 2026-12-05
+
+**What.** §11 Phase B2 delivered as ruled: `f5` in the editor captures (selection, or the cursor
+line ± `ai.inline_context_lines`, hard-cut at 4000 characters with the coordinates cut along
+with the text), a `PromptScreen` asks for the instruction (esc sends nothing), `AiService
+.inline_edit` posts through the same `_request`/`_call` transport as chat — system sentence +
+framed data + `options.num_predict` — on an exclusive worker under its own 60 s bound while the
+editor stays usable, and `widgets/ai_review.py` (new shared modal, §2's three-file cap again)
+confirms the change through a stdlib-`difflib` unified diff before ONE `TextArea.replace` —
+behind a history checkpoint — touches a buffer. `a` applies (one `ctrl+z` reverses it, dirty
+like typing); `r`/`esc` are no-ops; the revision pin (whole document + range + buffer identity)
+is re-checked at apply and ANY drift refuses with one notification naming the fix; `q` cannot
+exit the desktop through the review (`quit_veto`, §11 P7's door, the first dialog to use it);
+closing the window or switching buffers drops the answer at the worker gate. The chunk opened
+as a STOP-and-report — the brief's `f4` is the IDE's *Next buffer* and its `f6/f7` fallback is
+the focused `TextArea`'s own selection pair; the owner ruled `f5` (free at every layer,
+`ESC[15~` wire-verified over a real pty at `TERM=xterm`), folded "Chunk A" into this chunk as
+its own scope (`ai.num_predict` 1024/64–8192, `ai.inline_instruction`, `ai.inline_context_lines`
+0–200, rows in the existing AI category, `options.num_predict` on BOTH bodies, the §0c 300 s
+chat ceiling untouched), and declined a numbered record: §§0c–0f of `docs/ai-integration.md`
+are the AI lane's record.
+
+**Evidence, the shape the phase records demand.** The one-undo claim was verified at the venv
+source before being trusted (`TextArea.replace` → one `Edit` → `history.record`; the batch rules
+in `_history.py` isolate multi-character edits, and the explicit `checkpoint()` covers the
+single-character edge) and then pinned three ways in the test. The key inventory ran static
+(all `nhsd` F-key tables), behavioural (headless presses against the real desktop: inert where
+free, selection-claim where bound), and *on the wire* (raw `ESC[15~` into a live `python -m
+nhsd` on a real pty opens the prompt; kept as `InlinePtyTest`). Live Ollama, this box, same day:
+inline asks ran 10.4 s cold / 4.0–7.2 s warm on `0.8b`, 40.0 s cold / 6.4–6.7 s warm on `2b`
+(§0c's cold-load numbers held, and the 60 s inline ceiling is deliberately tight against them —
+the timeout line names "may be loading" because on an SBC that is what it is). All six live
+answers arrived bare; fence extraction is the brief's assumption, not this run's observation.
+
+**Deviations, named.** (1) f4→f5 — owner ruling on measured evidence (the stop-and-report cycle
+is the record). (2) the shared chat timeout stays 300 s; the inline bound is a separate constant
+(ruling; §0c's rationale re-affirmed). (3) the menubar AI item belongs to the concurrent chunk B
+builder — this chunk exposes exactly one entry point for it, `EditorView.action_inline_ai`.
+(4) `extract_replacement` returning nothing (a fence-only answer) refuses with a notification
+rather than offering an empty proposal — "never a silent edit" applied one step earlier.
+(5) `_close_ai_panel` stopped cancelling by group *prefix*, which would have silently killed an
+in-flight inline request when the chat panel closed — a bug class this chunk created and closed
+the same day. (6) four stale "TextArea binds f5/f6/f7" claims in `view.py` (three binding
+comments, the module header) corrected to the measured 8.2.8 shape (f6/f7 bound, f5 commented
+out).
+
+**Targeted runs (2026-12-05, `testing`, this tree, final code).** One process over the six
+files this chunk touches or could regress — `tests.test_ai_inline`, `tests.test_ai`,
+`tests.test_settings`, `tests.test_settings_app`, `tests.test_architecture`, `tests.test_i18n`:
+**Ran 325, OK, zero failures** (`test_ai_inline` 47 new, `test_settings` 50 → **54**, the three
+AI-pane assertions in `test_settings_app` extended in place, `test_ai`'s pinned body extended;
+live-Ollama classes ran warm on this box). A second process over the editor/IDE/lifecycle
+neighbours — `tests.test_editor`, `tests.test_ide`, `tests.test_apps`, `tests.test_session`,
+`tests.test_cli`, `tests.test_version`, `tests.test_spellcheck` (plus `test_ai`/`test_settings`/
+`test_architecture`/`test_i18n` again): **Ran 516, OK (skipped=1)**. The full suite is gated on
+the owner's idle-box confirmation as the chunk requires; the expected reconciled total is
+**2167 + 51 = 2218** (the live-AI skip is environment-dependent by design, §§0c/0e).
+
+## Post-release finding — the test_wm window-mount race under suite load — recorded UNFIXED — 2026-12-05
+
+**What happened.** The B2 chunk's gated full-suite run (`discover -s tests -t .`, one process,
+box otherwise idle bar the live Ollama the owner had asked to keep listening) ended
+`Ran 2218 tests in 3831.372s — FAILED (errors=1, skipped=1)`. The single error, verbatim:
+
+```
+ERROR: test_closing_a_window_drops_the_selection_it_held (tests.test_wm.MouseHygieneTest.test_closing_a_window_drops_the_selection_it_held)
+The reported crash shape: a selection whose widgets have effectively vanished.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.13/asyncio/base_events.py", line 725, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/home/milentius/projects/nhs_desktop/tests/test_wm.py", line 1064, in test_closing_a_window_drops_the_selection_it_held
+    record = await open_window(app, pilot, "a")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/milentius/projects/nhs_desktop/tests/test_wm.py", line 46, in open_window
+    record = await app.screen.window_manager.open(PlaceholderBody(title), title=title, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/milentius/projects/nhs_desktop/nhsd/wm/manager.py", line 635, in open
+    await self._layer.mount(window)
+          ~~~~~~~~~~~~~~~~~^^^^^^^^
+  File "/home/milentius/projects/nhs_desktop/.venv/lib/python3.13/site-packages/textual/widget.py", line 1454, in mount
+    raise MountError(f"Can't mount widget(s) before {self!r} is mounted")
+textual.widget.MountError: Can't mount widget(s) before WindowLayer(id='window-layer') is mounted
+```
+
+**Run conditions.** ~64 min single process, `IsolatedAsyncioTestCase`'s asyncio debug mode on
+(the §0 P6 addendum's ~8× task-tracing overhead), live-AI classes running against real model
+loads inside the same process, the suite's own 100k-index/5 MB/pty gates around it.
+
+**Solo-green evidence.** Immediately after the suite, on the same tree and an idle box:
+`tests.test_wm` alone — **Ran 94, OK** — the failing test included. The test builds
+`test_wm`'s own minimal `make_app()` WM harness; it imports nothing from the B2 diff, and
+the B2 diff touches no file under `nhsd/wm/`.
+
+**Suspected mechanism.** 8.2.8's `WindowLayer` not yet mounted when the harness's
+`open_window` helper awaits `window_manager.open` — `Widget.mount` refuses a pre-mount parent
+(`widget.py:1454`). The helper's preceding `pilot.pause()` normally settles the screen; under
+debug-mode scheduling pressure the screen's own mount path can trail the first awaited open.
+A harness-timing race, not a product defect signal: the production open path always runs
+against a mounted screen (windows are created after `WorkspaceScreen` mounts, §4).
+
+**Candidate fix (NOT applied here — this record is the deliverable).** A proper settle in
+`tests/test_wm.py`'s `open_window` helper (tests line 46): await the layer's mounted state —
+e.g. `wait_until(lambda: layer.is_mounted, pilot)` or an extra `await pilot.pause()` — before
+the first `window_manager.open`. Test-harness lane, future chunk; nothing in `nhsd/wm/` needs
+to move for this shape, and no assertion may be weakened doing it.
+
+**Disposition.** Marked **UNFIXED, future chunk, test-harness lane** per the owner's ruling of
+2026-12-05 (dispositions 2 AND 3). The gated idle-box re-run that would either refute or
+confirm the load characterization: run the same evening with Ollama owner-stopped, single
+process — **`Ran 2218 tests in 3797.551s`, `OK (skipped=4)`, the race did not recur** — which
+supports (without merely failing to refute) the load-flake reading: the solo idle pass
+(`Ran 94, OK`) and the idle full pass both clean; only the debug-mode/loaded pass fired.
+The recorded candidate fix (a settle in the harness's `open_window`) still stands as the
+harness lane's to take, and the finding stays OPEN until it is applied — a race that needs
+a loaded box to fire is a race that can fire in a user's face.

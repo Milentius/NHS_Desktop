@@ -108,6 +108,7 @@ separate; the workspace screen is the broker between them.
 | Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+^` / `ctrl+]` · `ctrl+end` (classic control bytes; literal search, no regex) |
 | Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → Editor; dictionaries from the machine); `f8` on an underlined word asks suggestions |
 | Editor: AI chat panel | — | `f9` toggles the prompt/answer region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); local Ollama only, off until Control Panel → AI enables it; too-small windows decline with a note |
+| Editor: AI inline edit | select text (or park the cursor) and press `f5` | one prompt asks what to change (`esc` cancels, nothing is sent); the answer comes back on a worker while the editor stays usable, and a **diff review** opens: `a` applies (one `ctrl+z` reverses it), `r`/`esc` change nothing. The apply is refused if the document moved since the proposal; markdown fences are stripped from small-model answers. Shares Control Panel → AI (`f5` is editor-local: the IDE binds no f5) |
 | Switch workspace | click a `[n]` chip in the taskbar's bottom-right cluster | `ctrl+pageup` / `ctrl+pagedown` (the classic-wire pair); `alt+1..9` on kitty-protocol clients |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
 | Terminal: run a line (line face) | — | type, `enter`; `ctrl+d`/`exit` ends the shell and the window |

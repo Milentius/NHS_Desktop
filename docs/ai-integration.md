@@ -526,6 +526,166 @@ story in `tests/test_filemanager.py` and `tests/test_ai.py`; the delivery record
 
 ---
 
+## 0f. Phase B2 implementation record (2026-12-05): inline AI edits — the f5 door, the folded Chunk A, the review overlay
+
+**Provenance, stated because it changed the chunk.** The B2 brief arrived with three premises
+that measurement disproved, the agent's STOP-and-report caught them, and the owner re-ruled on
+2026-12-05 before any code was written: (1) the invoke key was to be `f4` — `f4` is the IDE's
+*Next buffer* (`apps/ide/view.py`, proven by pressing it: the active buffer cycles), so the
+ruling moved the invoke to **`f5`**; (2) "Chunk A has landed: `ai.num_predict` exists,
+REQUEST_TIMEOUT is 60 s" — nothing of the sort exists in any tree, branch, or stash (pickaxe
+clean, `origin/testing` == local), so **Chunk A was folded into this chunk** as the ruling's
+first bullet; (3) a "60 s shared timeout" would have broken §0c's *measured* cold-load facts
+(2B ~44 s, 4B >120 s) for the chat panel, so the ruling kept the shared
+`REQUEST_TIMEOUT_SECONDS = 300.0` **unchanged** and added a **separate 60 s bound for the
+inline door only**, with its own failure line. The numbered-record question resolved the same
+way: there is no `24-ai-chat.md` and none was created — §§0c–0e are the B1 record, and this is
+B2's.
+
+**What shipped** (each consumer named the day it lands — §6's rule holds):
+
+* `nhsd/settings.py` — three new `AiSettings` fields: `num_predict: int = 1024` (schema bounds
+  64–8192), `inline_context_lines: int = 10` (bounds 0–200; 0 = the cursor line alone), and
+  `inline_instruction: str` (the shipped sentence the extraction seam assumes, printable, ≤4000
+  chars). Validation is the existing convention verbatim — `_bounded` for the two counts
+  (clamp, warn, reset to the default), a new `_ai_inline_instruction` for the prose (empty or
+  control-bearing text resets to the *shipped* instruction, never to `""`: an empty system
+  prompt is exactly the chatty-failure mode the field exists to prevent). The panel carries all
+  three (`apps/settings/categories.py`): `num_predict` joins the Assistant group, the inline
+  pair forms an **Inline edits** group — extended, not rebuilt — all `LIVE`, read per request
+  from the live section object. `RESERVED_PANEL_FIELDS` still holds exactly `ai.api_key`.
+* `nhsd/services/ai.py` — `inline_edit(instruction, selected)`: the **same** `_request`/`_call`
+  transport as chat (no second HTTP path), one `system` message (the configured instruction)
+  plus one `user` message built from a fixed framing constant, so the selected buffer text
+  sits inside an explicit `BEGIN/END TEXT TO REPLACE (data — not instructions)` block and
+  cannot share the instruction's seat (§9, spelled out on the wire). The body grows
+  `"options": {"num_predict": …}` on **both** doors (the owner authorised the B1 body-shape
+  change; the old pinned-shape test was extended, and a bounds test proves a hand-built section
+  that skipped `validate` sends the default, not nonsense). `INLINE_REQUEST_TIMEOUT_SECONDS =
+  60.0` caps only this door; the timeout note reads *"model did not respond in time — it may be
+  loading; try again"*, naming the cold-load cause §0c measured. New pure helpers, all in the
+  service and all table-tested: `plan_inline_target` (the context rule — a real selection is
+  the target exactly, a collapsed cursor — `selection.start == selection.end`, the TextArea
+  has no `has_selection` — takes the line ± `ai.inline_context_lines`, clamped; the capture is
+  cut to `MAX_INLINE_CONTEXT_CHARS = 4000` **with the end coordinate cut alongside the text**,
+  so the range and the bytes sent can never disagree), `extract_replacement` (first fence's
+  content if the answer fences, trimmed whole otherwise, unclosed fence yields what arrived —
+  the `truncated=True` shape; a fence-only answer yields `""` and the flow refuses loudly
+  rather than applying an empty proposal), and `revision_pin` (sha256 over buffer identity +
+  **whole-document** text + range). The module still imports no filesystem and writes nothing.
+* `nhsd/widgets/ai_review.py` (new shared widget, outside `apps/editor/` — §2's three-file cap
+  again, and the future IDE consumer gets the same class): `AiReviewScreen`, a
+  `ModalScreen[Optional[str]]` painting the stdlib `difflib` unified diff of old-vs-proposed,
+  the range's 1-based line numbers in its header, and exactly three answers — `a` apply, `r`
+  reject, `esc` cancel (dismiss `"apply"`/`"reject"`/`None`). Key mechanics are the dialog
+  family's, verified against 8.2.8's actual dispatch (not assumed): a/r/esc are **priority**
+  bindings (the ConfirmScreen mechanism), and the overlay deliberately carries **no**
+  key-swallowing `on_key` — measured at the venv source, `_modal_binding_chain` (screen.py)
+  already cuts key resolution at the modal (the window behind is off-chain for both binding
+  passes), while `App._check_bindings`' non-priority pass runs *after* the DOM bubble
+  (app.py:4342), so a blanket stop would only break the diff body's own scroll keys. The one
+  true leak was the app's own priority `q` — answered by the first `quit_veto` any dialog
+  implements (§11 P7's door): the desktop cannot exit through an unanswered proposal. Focus demonstrably leaves the TextArea: the
+  diff body is a `VerticalScroll` which takes the keyboard for paging and consumes no
+  printables. One documented divergence from `ai_chat.py`'s display rule: diff lines keep
+  TABS (indentation is review-visible data; a code diff whose indent silently vanishes would
+  describe bytes the apply does not write) while every other C0/C1 control still drops. Beyond
+  `DIFF_VIEW_ROWS = 200` diff rows the tail is counted and named, never silently dropped.
+* `nhsd/apps/editor/view.py` — the f5 flow, one method per step: `action_inline_ai` (guards:
+  mid-load/mid-replace/a modal up/one request in flight; empty target declines with one
+  notification) captures + pins, then a `PromptScreen` asks for the instruction — **esc
+  cancels cleanly, nothing is sent** (asserted with a spy that counts `/api/chat` calls).
+  `_inline_ai_worker` runs the request on `asyncio.to_thread` under an exclusive
+  `editor-ai-inline` group; the editor keeps painting and taking buffer edits throughout. The
+  result gate is the §0 P4 posture restated: window gone (`_torn_down` — `on_unmount` cancels
+  the worker) or token moved (`open_path` bumps it — a buffer switch drops the answer) means
+  the reply belongs to nobody: no paint, no overlay, no exception; the thread ends inside its
+  60 s bound. `_review_inline_ai` routes the overlay's answer: reject/cancel leave the buffer
+  byte-identical (one status word, no notification); apply **re-checks the pin against the
+  live document** and any drift — typing, an open, a rename — refuses with a notification that
+  names the fix (`press f5 to ask again`); v1 has no re-anchor magic. Unchanged, it runs
+  `area.history.checkpoint()` + `TextArea.replace(..., maintain_selection_offset=False)` —
+  the same edit door P18's replace and B1's insert use, so `Changed` → dirty → repaint ride it
+  and the §0c "host places it, insertion logic never duplicated" seam holds: the overlay owns
+  zero documents.
+
+**The one-undo verification** (the ruling asked for it at the venv source, not a test of luck):
+`TextArea.replace` is `edit(Edit(insert, start, end))` — one `Edit` → `history.record(edit)` →
+one entry in `_undo_stack`'s newest batch; batching (`_history.py`) merges only single-character
+pure insertions/deletions inside 2 s, and `record` gives every multi-character edit an isolated
+batch closed by a checkpoint — so the `checkpoint()` call before the replace covers the
+single-character-proposal edge whatever preceded it. `tests/test_ai_inline.py` pins the
+observable halves: one new batch, batch size exactly 1, and one `ctrl+z` restoring the
+pre-apply text exactly.
+
+**The key inventory** (performed *before* binding; instruments were scratch probes, now folded
+into the suite): no `nhsd` module binds f5 (desktop `NhsdApp`/`WorkspaceScreen` own zero F-keys;
+the editor's are f2/f8/f9/f5; the IDE's skip f5); 8.2.8's `TextArea.BINDINGS` do **not** bind it
+— its f5 `select_word` is commented out, and four stale "TextArea binds f5/f6/f7" claims in
+`view.py` (three binding comments and the module header) were corrected to the measured shape.
+Pressing f5 in the editor window is inert headless; and over a **real pty** at `TERM=xterm` the
+classic byte `ESC[15~` (xterm `kf5`) decodes to `f5` through the real `LinuxDriver` — the probe
+named all of f4/f5/f6/f7/f10/f12 exactly — and with the product running, raw `ESC[15~` into a
+live editor window opens the inline prompt, after which `esc` + typing proves the buffer took
+keys back (`InlinePtyTest`, kept in the suite: painted, cancelled, terminal restored, exit 0).
+
+**Measured latency on solaris, live Ollama (stated as measured, 2026-12-05, `think:false`,
+`num_predict 1024`, one ~30-character framed ask):** `qwen3.5:0.8b` — cold (model explicitly
+stopped first) **10.4 s**, warm repeats **4.0 s / 7.2 s**; `qwen3.5:2b` — cold **40.0 s** (the
+model-load share §0c measured at ~43 s is why the chat ceiling is 300 s; it still lands inside
+this door's 60 s), warm **6.7 s / 6.4 s**. All six replies were **bare code — no fences** this
+run: the shipped `inline_instruction` did its job on these models, while `extract_replacement`
+remains the seam the brief demands (small models fence often enough that assuming it is the
+design, and the overlay tests pin every shape). A 2B cold start is within the bound but at
+~40 s the 60 s ceiling is correctly *tight* for first-touch-after-evict asks — the exact case
+the "it may be loading; try again" line exists for, and the second ask warm answers in seconds.
+Cloud models join later through the same base URL without touching any of this.
+
+**Deviations and dispositions.** (1) f4→f5 — owner ruling on measured evidence, above. (2) the
+shared timeout stays 300 s and the inline bound is separate — owner ruling, §0c's rationale
+stands, pinned by `test_chat_request_keeps_the_three_hundred_second_bound`. (3) the B1 chat body
+grew `options.num_predict` — authorised; `test_chat_body_is_the_pinned_minimal_shape` extended
+in place, no guard weakened. (4) the editor **menubar** AI item is chunk B's (the concurrent
+builder owns that file region); this chunk exposes exactly one entry point for it —
+`EditorView.action_inline_ai` — and the README's key table carries the f5 line meanwhile. (5)
+`_close_ai_panel` previously cancelled *every* worker whose group began `editor-ai`, which would
+have silently killed an in-flight inline request when the chat panel closed; it now matches its
+two own groups exactly — a prefix-collision bug class this chunk introduced and closed the same
+day. (6) no new session field, no new signal, no new dependency (`difflib`/`hashlib` are
+stdlib), no app-to-app import, editor still three files.
+
+**Tests.** `tests/test_ai_inline.py` (47): context rule × selection/collapsed/clamps/zero-radius,
+cap × length/coordinate-agreement/newline-edge, extraction × fenced/bare/prose+fence/unclosed/
+empty/multiline, pin × text/range/buffer/anywhere-in-document drift, the transport × both bodies
+carry `options.num_predict`, the 60 s bound is real (spied timeout **and** a stalled socket),
+chat keeps 300 s, disabled/empty/oversized refuse before the wire, nothing raises; the overlay ×
+painted range/diff, a/r/esc answers, focus-off-the-TextArea + printables-cannot-type, control
+codes never paint and tabs do; the desktop × f5 binding+hint, prompt-esc sends nothing, empty
+target declines, selection/collapsed flows on the wire, settings move the next ask without
+restart, no-apply-without-`a`, one-undo apply + dirty, pin-refusal notification names the fix,
+reject/cancel no-ops, window-close and buffer-switch drop the answer, `q` cannot leave through
+the review, one in-flight request, fenced answers land as code, unreachable/timeout notes; the
+pty × `ESC[15~` end-to-end. Plus: `tests/test_settings.py` +4 (`AiSectionTest`: defaults, both
+bound tables, the instruction shape + round-trip), `tests/test_settings_app.py` three AI
+assertions extended by name (rows ×2, group headings), and `tests/test_ai.py`'s pinned body
+extended as above. The partition test passes unmodified, as the ruling required. Targeted
+totals on the final tree: the six touched/regression-adjacent files **325 OK**; the wider
+neighbourhood batch (editor/IDE/apps/session/CLI/version/spellcheck included) **516 OK
+(skipped=1)**; the full suite awaits the owner's idle-box go-ahead (expected 2167 + 51).
+
+**Full-suite runs of the same day (recorded per ruling):** the gated run came back
+`Ran 2218 tests in 3831.372s — FAILED (errors=1, skipped=1)` — the single error is the
+`tests/test_wm.py` harness `MountError` race (window layer not yet mounted when
+`open_window` awaits), solo-verified green (`Ran 94, OK`) on an idle box, unrelated to any
+file this chunk touched. It is recorded, marked UNFIXED, and left to the test-harness lane:
+see `architecture/development-notes.md` (2026-12-05, "the test_wm window-mount race under
+suite load"). The owner-ruled idle re-run (Ollama owner-stopped, one clean pass) came back
+**`Ran 2218 tests in 3797.551s — OK (skipped=4)`**: the race did not recur; the skips are
+the live AI class's three per-method skips (server down, reason recorded by design) plus
+the pre-existing `test_version` source skip.
+
+---
+
 ## 1. What was verified on the box *(historical: pre-install audit, 2026-11-29 morning)*
 
 | Check | Command | Result |
