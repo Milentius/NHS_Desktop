@@ -19,6 +19,13 @@ The acceptance list, by class:
   enough for the whole three-row Button box (the structural cause of the blank buttons).
 * `RegionPtyTest` — f5 AND f9 raw bytes (`ESC[15~`, `ESC[20~`) drive the real region over a
   real pty at TERM=xterm — the §0 P6/P18 class of proof, kept in the suite.
+* Chunk F (focus survival + polish): `RegionKeyboardSurvivalTest` — the owner's f9-close repro
+  (f9, f9, then f9/printables) for every close door (toggle, esc, mode-switch, floor-shrink),
+  plus the structural pin that the restore is ONE shared path; `RegionDecisionCursorTest` —
+  Apply lands the caret at the end of the edit, Reject/close return it to the capture point;
+  `RegionThemeVariantsTest` — Apply wears Insert's `primary`, and no region CSS hardcodes a
+  colour. `RegionPtyTest.test_the_f9_f9_f9_repro_survives_the_real_wire` carries the repro
+  itself over the wire.
 
 B2's pure math (capture/cap/extraction/pin) and transport shapes stay theirs in
 `tests/test_ai_inline.py`; this file is the SURFACE. The endpoint is the injected-opener fake
@@ -27,9 +34,11 @@ B2's pure math (capture/cap/extraction/pin) and transport shapes stay theirs in
 
 from __future__ import annotations
 
+import inspect
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -692,12 +701,340 @@ class RegionLabelsTest(RegionCaseBase):
                          "the row must show the Button box whole (borders + centred label)")
 
 
+# -- the keyboard-survival guard (the owner's f9 repro) ----------------------------------------------
+
+
+class RegionKeyboardSurvivalTest(RegionCaseBase):
+    """THE missing test class (chunk F, owner-measured): after every region open/close/
+    mode-switch path a subsequent f5/f9 must STILL reach the editor, and printables must land
+    in the buffer. Pre-fix, closing CHAT ended with `app.focused is None` — Textual's
+    `_reset_focus` rescue found no focusable sibling and dropped the keyboard; with no focused
+    widget the view leaves the binding chain entirely, so the window answered NOTHING. Closing
+    INLINE parked the focus on the hidden diff scroll: keys bubbled, typing died. Both are
+    dead now by one shared restore (`EditorView._hand_back_keyboard`), and
+    `test_the_restore_is_one_shared_path_not_two_copies` keeps it that way.
+    """
+
+    async def _assert_closed_and_alive(self, view: EditorView, key: str, mode: str) -> None:
+        """The owner's repro, factored: after this close, the text input holds the keyboard,
+        the same key REOPENS, closes again, and printables reach the buffer."""
+        await self.pilot.pause()
+        self.assertTrue(await wait_until(lambda: view._region.mode is None, self.pilot, timeout=5),
+                        f"{key}: region never closed")
+        self.assertIs(self.app.focused, view.area,
+                      f"{key}: close parked the keyboard on {self.app.focused!r}, not the text")
+        # the same key again — it must reach the view and reopen (the exact repro leg)
+        await self.pilot.press(key)
+        self.assertTrue(await wait_until(lambda: view._region.mode == mode, self.pilot, timeout=5),
+                        f"{key}: the toggle after a close reached nowhere")
+        await self.pilot.press(key)  # close again for the typing leg
+        await self.pilot.pause()
+        self.assertTrue(await wait_until(lambda: view._region.mode is None, self.pilot, timeout=5))
+        text_before = view.area.text
+        await self.pilot.press("q")
+        await self.pilot.press("z")
+        await self.pilot.pause()
+        self.assertNotEqual(view.area.text, text_before,
+                            f"{key}: printables after close typed into nothing")
+        self.assertIn("qz", view.area.text, view.area.text)
+
+    async def test_the_owners_f9_repro_f9_f9_then_f9_and_a_letter(self) -> None:
+        """The verbatim defect: open chat, close chat, press f9 again — pre-fix a DEAD window.
+        Now: reopened, closed, and a printable types (headless witness of the live report)."""
+        view = await self._open_editor()
+        await self.pilot.press("f9")
+        self.assertEqual(view._region.mode, MODE_CHAT)
+        await self.pilot.press("f9")
+        await self._assert_closed_and_alive(view, "f9", MODE_CHAT)
+
+    async def test_f5_close_reopens_and_types_the_same_way(self) -> None:
+        """The inline half of the repro — pre-fix the KEY survived but typing died on the
+        hidden diff scroll; one rule now covers both modes."""
+        view = await self._open_editor()
+        await self.pilot.press("f5")
+        self.assertEqual(view._region.mode, MODE_INLINE)
+        await self.pilot.press("f5")
+        await self._assert_closed_and_alive(view, "f5", MODE_INLINE)
+
+    async def test_esc_close_from_either_mode_hands_the_keyboard_back(self) -> None:
+        view = await self._open_editor()
+        for key, mode in (("f5", MODE_INLINE), ("f9", MODE_CHAT)):
+            await self.pilot.press(key)
+            self.assertEqual(view._region.mode, mode, key)
+            await self.pilot.press("escape")  # the region holds the keyboard; its esc wins
+            await self._assert_closed_and_alive(view, key, mode)
+
+    async def test_the_floor_shrink_close_runs_the_same_restore(self) -> None:
+        """A resize below the floor closes the dock through the shared door — the keyboard
+        must be in the text afterwards, not lost with the hidden prompt."""
+        view = await self._open_editor()
+        record = self.workspace.window_manager.record_for_app("editor")
+        await self.pilot.press("f9")
+        self.assertEqual(view._region.mode, MODE_CHAT)
+        self._size_window(record, AI_REGION_MIN_COLS - 4, 20)
+        await self.pilot.pause()
+        self.assertTrue(await wait_until(lambda: view._region.mode is None, self.pilot, timeout=5))
+        self.assertIs(self.app.focused, view.area, "the shrink-close dropped the keyboard")
+        self._size_window(record, 96, 22)
+        await self.pilot.pause()
+        await self.pilot.press("f9")
+        self.assertEqual(view._region.mode, MODE_CHAT, "f9 after the shrink-close still lands")
+
+    async def test_a_mode_switch_shares_the_restore_and_the_fields_still_take_keys(self) -> None:
+        """Switch = the old body HIDES: the shared restore runs first (no parked hidden focus),
+        then B1's open rule lands the keyboard on the NEW mode's field, and the toggle-close
+        after the switch is the same live door as every other."""
+        view = await self._open_editor()
+        await self.pilot.press("f5")
+        await self.pilot.press("f9")  # switch inline -> chat
+        self.assertEqual(view._region.mode, MODE_CHAT)
+        prompt = view._ai_panel.query_one("#ai-prompt", Input)
+        self.assertTrue(await wait_until(lambda: self.app.focused is prompt,
+                                         self.pilot, timeout=5),
+                        "after a switch the field must take keys with no click (open rule)")
+        await self.pilot.press("f9")  # close from the switched-to mode
+        await self._assert_closed_and_alive(view, "f9", MODE_CHAT)
+        await self.pilot.press("f9")
+        await self.pilot.press("f5")  # switch the other way
+        ask = view._region.query_one("#region-ask", Input)
+        self.assertTrue(await wait_until(lambda: self.app.focused is ask,
+                                         self.pilot, timeout=5),
+                        "chat -> inline switch lands on the ask field")
+        await self.pilot.press("f5")
+        await self._assert_closed_and_alive(view, "f5", MODE_INLINE)
+
+    async def test_the_hidden_panel_never_holds_the_keyboard_at_mount(self) -> None:
+        """Phase F's evidence half: since E the panel mounts with the window, dock hidden —
+        B1's unconditional mount focus parked the keyboard in a `display:none` subtree. The
+        window's keyboard is the text input, before any f-key has ever been pressed."""
+        view = await self._open_editor()
+        await self.pilot.pause()
+        self.assertIs(self.app.focused, view.area,
+                      f"the hidden panel stole the keyboard at mount: {self.app.focused!r}")
+
+    async def test_the_restore_is_one_shared_path_not_two_copies(self) -> None:
+        """Structural pin of task 2: `EditorView` contains EXACTLY ONE `set_focus(` — the body
+        of `_hand_back_keyboard` — and every path that ends or switches the dock calls it. A
+        second copy or a hand-rolled restore in any one path fails here, not on a user's box."""
+        src = inspect.getsource(editor_view_module)
+        self.assertEqual(src.count(".screen.set_focus("), 1,
+                         "the view must hold ONE synchronous focus call (the shared restore)")
+        self.assertEqual(src.count("def _hand_back_keyboard"), 1)
+        for door in ("_close_region", "_open_region",
+                     "_apply_inline_proposal", "_reject_inline_proposal"):
+            body = inspect.getsource(getattr(EditorView, door))
+            self.assertIn("_hand_back_keyboard()", body, f"{door} bypassed the shared restore")
+
+
+# -- the decision cursor rule (owner ruling: continuous flow) -----------------------------------------
+
+
+class RegionDecisionCursorTest(RegionCaseBase):
+    """Task F.3, pinned three ways: Apply ends with the caret at the END of the applied edit;
+    Reject and a plain close end with it exactly where the CAPTURE took it. The capture point
+    is `_InlineEntry.cursor`, taken at send time in the same breath as the revision pin."""
+
+    async def test_apply_lands_the_cursor_at_the_end_of_the_applied_edit(self) -> None:
+        self._enable_ai()
+        self.workspace.context.config.ai.inline_context_lines = 0
+        with self._serve(self._router()):
+            view = await self._open_editor()
+            view.area.move_cursor((1, 1))
+            await self.pilot.press("f5")
+            await self._send(view._region, "caps")
+            await self._proposed(view)
+            await self.pilot.press("a")
+            self.assertTrue(await wait_until(
+                lambda: view.area.text == "alpha\nBRAVO\ncharlie\n", self.pilot, timeout=6),
+                view.area.text)
+        self.assertTrue(await wait_until(lambda: self.app.focused is view.area,
+                                         self.pilot, timeout=6),
+                        "apply must hand the keyboard to the text input")
+        self.assertEqual(tuple(view.area.cursor_location), (1, 5),
+                         "the caret belongs at the end of what was applied")
+        await self.pilot.press("!")
+        await self.pilot.pause()
+        self.assertIn("BRAVO!", view.area.text, "continuous flow: the next keystroke extends the edit")
+
+    async def test_apply_of_a_multiline_proposal_lands_past_the_last_applied_line(self) -> None:
+        self._enable_ai()
+        self.workspace.context.config.ai.inline_context_lines = 0
+        with self._serve(self._router(reply="```python\nx1\nx2\n```")):
+            view = await self._open_editor()
+            view.area.move_cursor((1, 1))
+            await self.pilot.press("f5")
+            await self._send(view._region, "two lines")
+            await self._proposed(view)
+            await self.pilot.press("a")
+            self.assertTrue(await wait_until(
+                lambda: view.area.text == "alpha\nx1\nx2\ncharlie\n", self.pilot, timeout=6),
+                view.area.text)
+        self.assertEqual(tuple(view.area.cursor_location), (2, 2),
+                         "end of the replacement's LAST line, in character coordinates")
+
+    async def test_reject_restores_the_cursor_exactly_to_the_capture_point(self) -> None:
+        self._enable_ai()
+        self.workspace.context.config.ai.inline_context_lines = 0
+        with self._serve(self._router()):
+            view = await self._open_editor()
+            view.area.move_cursor((1, 1))  # the capture point
+            await self.pilot.press("f5")
+            await self._send(view._region, "nope later")
+            region = await self._proposed(view)
+            # the review sits open; the user clicks elsewhere in the buffer, then rejects
+            view.area.move_cursor((0, 3))
+            await self.pilot.press("r")
+            self.assertTrue(await wait_until(lambda: not region.proposal_pending,
+                                             self.pilot, timeout=6))
+        self.assertEqual(tuple(view.area.cursor_location), (1, 1),
+                         "a reject wrote nothing — the caret goes back where capture took it")
+        self.assertIs(self.app.focused, view.area, "reject hands the keyboard back too")
+
+    async def test_close_after_a_capture_restores_the_capture_cursor(self) -> None:
+        self._enable_ai()
+        self.workspace.context.config.ai.inline_context_lines = 0
+        with self._serve(self._router()):
+            view = await self._open_editor()
+            view.area.move_cursor((2, 2))  # the capture point
+            await self.pilot.press("f5")
+            await self._send(view._region, "parked")
+            await self._proposed(view)
+            view.area.move_cursor((0, 0))  # the user moved it themselves
+            await self.pilot.press("f5")   # plain close, no decision
+            self.assertTrue(await wait_until(lambda: view._region.mode is None,
+                                             self.pilot, timeout=5))
+        self.assertEqual(tuple(view.area.cursor_location), (2, 2),
+                         "a plain close decides nothing — the caret returns to the capture point")
+
+    async def test_open_and_close_never_touch_a_never_captured_cursor(self) -> None:
+        """No send, no capture, nothing to restore: the region must not MOVE the caret at all
+        (task 2's 'cursor unchanged from before the region opened', both modes)."""
+        for key, mode in (("f9", MODE_CHAT), ("f5", MODE_INLINE)):
+            view = await self._open_editor()
+            record = self.workspace.window_manager.record_for_app("editor")
+            self._size_window(record, 96, 22)
+            await self.pilot.pause()
+            view.area.move_cursor((2, 3))
+            await self.pilot.press(key)
+            self.assertEqual(view._region.mode, mode, key)
+            await self.pilot.press(key)
+            await self.pilot.pause()
+            self.assertEqual(tuple(view.area.cursor_location), (2, 3),
+                             f"{key} moved the caret it never captured")
+            self.assertIs(self.app.focused, view.area, key)
+
+
+# -- the theme-variant audit (the owner's screenshots) -------------------------------------------------
+
+
+class RegionThemeVariantsTest(RegionCaseBase):
+    """Task F.4: Apply wears the SAME primary variant Insert wears (owner: grey/green broke the
+    theme); every region control is a theme VARIANT, never a painted colour."""
+
+    async def test_apply_wears_the_same_variant_as_insert(self) -> None:
+        view = await self._open_editor()
+        await self.pilot.press("f5")
+        await self.pilot.press("f9")  # both bodies are composed either way; assert both
+        region = view._region
+        apply_button = region.query_one("#region-apply", Button)
+        insert = region.query_one("#ai-insert", Button)
+        self.assertEqual(apply_button.variant, "primary")
+        self.assertEqual(apply_button.variant, insert.variant,
+                         "Apply and Insert are the same decision class: one variant")
+        self.assertEqual(region.query_one("#region-reject", Button).variant, "default")
+        self.assertEqual(region.query_one("#ai-clear", Button).variant, "default")
+
+    async def test_the_region_and_panel_css_use_only_theme_tokens(self) -> None:
+        """No hex literals, no rgb() anywhere in the two widgets' CSS — colours come from the
+        theme system (`$surface` & friends), which is what makes the dark/light story honest."""
+        for css_name, css in (("AiRegion", AiRegion.DEFAULT_CSS),
+                              ("AiChatPanel", AiChatPanel.DEFAULT_CSS)):
+            self.assertIsNone(_HARDCODED_COLOUR.search(css),
+                              f"{css_name} paints a hardcoded colour: {css!r}")
+
+
+_HARDCODED_COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b|\brgba?\(")
+
+
 def _stall():
     from tests.test_ai import _StallServer
     return _StallServer()
 
 
 # -- the keys on the wire (real pty, TERM=xterm) ----------------------------------------------------
+
+
+class _PtyNhsd:
+    """The shipped product over a real pty at TERM=xterm (chunk F factoring of the proven
+    RegionPtyTest machinery — the original test method is untouched; this is the same
+    `os.openpty` + `LinuxDriver` route, reusable by the f9-survival leg below)."""
+
+    def __init__(self, root: Path, cols: int = 100, rows: int = 30) -> None:
+        import fcntl
+        import struct
+        import subprocess
+        import termios
+
+        env = desktop_env(root)
+        env.pop("COLUMNS", None)
+        env.pop("LINES", None)
+        self.out = bytearray()
+        master, slave = os.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        self.child = subprocess.Popen(
+            [str(Path(__file__).resolve().parent.parent / ".venv" / "bin" / "python"),
+             "-m", "nhsd"],
+            stdin=slave, stdout=slave, stderr=slave, env=env,
+            cwd=str(Path(__file__).resolve().parent.parent), start_new_session=True,
+        )
+        os.close(slave)
+        fcntl.fcntl(master, fcntl.F_SETFL, fcntl.fcntl(master, fcntl.F_GETFL) | os.O_NONBLOCK)
+        self.master = master
+
+    def pump(self, seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                data = os.read(self.master, 65536)
+            except BlockingIOError:
+                time.sleep(0.02)
+                continue
+            except OSError:
+                return
+            if not data:
+                return
+            self.out.extend(data)
+
+    def write(self, data: bytes) -> None:
+        os.write(self.master, data)
+
+    def wait_for(self, needle: bytes, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.pump(0.1)
+            if needle in self.out:
+                return True
+        return False
+
+    def wait_for_text(self, needle: bytes, timeout: float) -> bool:
+        """Diff-aware: strip escape sequences, search the printables actually painted — the
+        §0 P4 byte-stream lesson (painted words arrive split across cell-runs)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.pump(0.1)
+            text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", bytes(self.out))
+            if needle in text:
+                return True
+        return False
+
+    def close(self) -> int:
+        try:
+            self.child.terminate()
+            self.child.wait(timeout=5)
+        except Exception:  # noqa: BLE001 - teardown of a terminated child
+            self.child.kill()
+        os.close(self.master)
+        return self.child.poll() if self.child.poll() is not None else -1
 
 
 class RegionPtyTest(unittest.TestCase):
@@ -821,6 +1158,55 @@ class RegionPtyTest(unittest.TestCase):
             except Exception:
                 child.kill()
             os.close(master)
+
+    def test_the_f9_f9_f9_repro_survives_the_real_wire(self) -> None:
+        """The owner's exact defect ON THE WIRE (chunk F): f9 opens chat, f9 closes it — the
+        session must STILL answer the next f9 (repaints the chat body) and the printables
+        after that close must reach the DOCUMENT. Pre-fix this leg painted nothing: the close
+        dropped Textual's focus to None and the view left every binding chain."""
+        root = Path(tempfile.mkdtemp(prefix="nhsd-pty-f9-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        sample = root / "wire.txt"
+        sample.write_text(SAMPLE, encoding="utf-8")
+        session = _PtyNhsd(root)
+        try:
+            self.assertTrue(session.wait_for(b"\x1b[?1049h", 30.0), "desktop never painted")
+            session.pump(1.5)
+            session.write(b"\x10")                        # ctrl+p palette
+            self.assertTrue(session.wait_for(b"Search", 15.0), "palette never painted")
+            session.write(b"editor\r")
+            session.pump(2.0)
+            session.write(b"\x0f")                        # ctrl+o open
+            self.assertTrue(session.wait_for(b"Open file", 15.0), "open prompt never painted")
+            session.write(str(sample).encode() + b"\r")
+            self.assertTrue(session.wait_for(b"alpha", 20.0), "the file never painted")
+            session.write(b"\x1b[1;6H")                   # tile (the E floor)
+            session.pump(1.0)
+            # open chat on the wire, then close it — the owner's two presses.
+            session.write(b"\x1b[20~")
+            self.assertTrue(session.wait_for_text(b"Insert", 15.0),
+                            "raw ESC[20~ did not open the chat region")
+            session.write(b"\x1b[20~")
+            session.pump(1.2)
+            # --- the repro leg: focus must have survived the close ---
+            session.out.clear()
+            session.write(b"\x1b[20~")
+            self.assertTrue(session.wait_for_text(b"Insert", 15.0),
+                            "the f9 after the f9-close reached NOTHING on the wire (the defect)")
+            session.write(b"\x1b[20~")                    # close again
+            session.pump(1.0)
+            session.out.clear()
+            session.write(b"QZ")                          # printables after the close
+            self.assertTrue(session.wait_for_text(b"QZalpha", 15.0),
+                            "typing after the f9-close did not reach the document")
+            self.assertNotIn(b"Traceback", bytes(session.out), "no crash crossed the wire")
+            session.write(b"\x11")                        # ctrl+q
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline and session.child.poll() is None:
+                session.pump(0.2)
+            self.assertEqual(session.child.poll(), 0, "the session exited clean")
+        finally:
+            session.close()
 
 
 if __name__ == "__main__":

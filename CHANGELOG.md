@@ -7,6 +7,45 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release defect fix — the AI region's close-focus loss: one shared hand-back, the decision caret, the variant audit (2026-12-06)
+
+* **The defect, measured.** Owner report: `f9` chat → `f9` close → the window answers NOTHING —
+  the border paints active but f-keys, typing and the editor all ignore the keyboard; closing
+  `f5` inline did not show it. Reproduced headless and traced into the 8.2.8 sources: both doors
+  run the same `_close_region()`; the asymmetry is Textual's hide-then-blur rescue —
+  `Widget._on_hide` → `blur()` → `Screen._reset_focus` — which after a CHAT close ends in
+  `set_focus(None)` (no focusable siblings in the panel) and after an INLINE close parks the
+  keyboard on the hidden diff `VerticalScroll` (sibling `display` is checked, ancestors' never
+  is). `focused is None` drops `EditorView` out of every binding chain (the chain is
+  `(Screen, App)`), so no key reaches the window at all; the active border is WM bookkeeping,
+  not focus. The inline leg was half-dead too: keys bubbled through the parked scroll,
+  printables vanished. Same probe also caught `AiChatPanel.on_mount` focusing the prompt while
+  the dock is hidden — B1 below-dock residue since E made the panel a permanent child.
+* **One shared restore, run first.** `EditorView._hand_back_keyboard()` — the view's single
+  synchronous `screen.set_focus` — puts the keyboard on the text input BEFORE any path hides or
+  switches region bodies: toggle-close (both modes), `esc`, the floor-shrink door, a mode switch
+  (which then keeps B1's open rule: the new mode's field takes the keyboard), Apply, and Reject.
+  Every later `_reset_focus` is a no-op. `tests/test_ai_region.py::RegionKeyboardSurvivalTest`
+  pins the owner's exact repro (f9, f9, then f9/printables — and the f5, esc, shrink and switch
+  variants) and structurally counts the restore so a second copy fails the test, not the user.
+  `test_the_f9_f9_f9_repro_survives_the_real_wire` carries the repro over a real pty at
+  TERM=xterm (measured failing before the fix, green after).
+* **The decision caret (owner ruling — continuous flow).** `_InlineEntry` now carries the
+  send-time capture point. A successful Apply lands the caret at the END of the applied edit
+  (`_edit_end_location`, character coordinates, one- and multi-line) with the keyboard back in
+  the text; Reject and a plain close restore the capture point exactly — guarded so an
+  untouched caret performs no edit at all (the one-undo invariant crosses byte-identical); an
+  open/close with no send never moves the caret. `RegionDecisionCursorTest` pins all three.
+* **Theme audit.** `#region-apply` is now the `primary` variant — what chat's `Insert` wears
+  (one variant per decision class; `Reject`/`Clear` stay `default`); no region CSS carries a
+  hex or `rgb()` colour (pinned). The panel's mount focus fires only when actually on screen.
+* **Suite.** `tests/test_ai_region.py` 26 → 41 (new classes named above + the pty leg). All
+  §11 A/B1/B2/E inline invariants — pin, one-undo, timeouts, `num_predict`, exact-group cancel,
+  floors, labels — untouched; `services/ai.py` again zero changes; no new settings keys, no new
+  dependencies; no existing focus test weakened. Record: docs/ai-integration.md §0h,
+  `architecture/development-notes.md` (2026-12-06).
+
+
 ## Post-release feature — the right-docked AI region: one column, two modes, the blank-control fix (2026-12-05)
 
 * **What shipped.** `widgets/ai_region.py` — the editor's AI presentation is now ONE region

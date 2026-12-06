@@ -2302,7 +2302,6 @@ harness lane's to take, and the finding stays OPEN until it is applied — a rac
 a loaded box to fire is a race that can fire in a user's face.
 
 ## Post-release feature — the right-docked AI region (f5/f9), the blank-control fix — 2026-12-05
-
 **What.** §11 Phase E re-presents the editor's AI surfaces exactly once: `widgets/ai_region.py`
 docks ONE 40-column region to the RIGHT of the text (`#editor-main` = `Horizontal(area,
 region)`; status and hint keep their rows) and hosts both modes — `f9` chat (the unchanged
@@ -2358,3 +2357,104 @@ from `test_ai_inline` (47 → 25) and the region suite adds 26 → expected **Ra
 = 2222**. The owner-gated full pass, same day, Ollama left listening per ruling: **`Ran 2222
 tests in 3915.021s — OK (skipped=1)`** — the skip is the pre-existing `test_version`
 source-tree entry alone; the three live AI tests ran, the reconciliation closes exactly.
+
+## Post-release defect fix — the AI region close lost the keyboard (f9 repro); one shared hand-back, the decision caret, the variant audit — 2026-12-06
+
+**The report.** Owner-measured on the live app: `f9` opens chat, `f9` closes it, and the editor
+window is dead — the border still paints focused, but f9 does nothing again, typing does nothing,
+and the desktop does not react. Closing INLINE with `f5` did NOT show it; the two close paths were
+asymmetric. Also owner-measured: after ANY close, focus landed on the window rather than the text
+input (a click was needed to type) — tolerated in E, upgraded here. And the inline `Apply` button
+wore `success` (grey/green in the owner's screenshots) while chat's `Insert` wears `primary`.
+
+**Diagnosis first, on this tree (headless + 8.2.8 sources, before any code changed).**
+`tmp_repro/repro_chunkf.py` reproduced it: f9, f9 → `app.focused is None`; a third f9 leaves
+`region.mode None` (KEY DIED); printables never reach the buffer. The f5 close is half-dead, not
+clean: focus parks on `VerticalScroll#region-diff` — a widget INSIDE the hidden dock — toggle keys
+still bubble through it, typing vanishes. `tmp_repro/repro_chunkf_stack.py` (monkey-probe on
+`Screen.set_focus`) named the mechanism: both doors run the SAME `_close_region()`; the asymmetry
+lives in Textual. Hiding a subtree that holds the focused widget fires `Widget._on_hide` →
+`blur()` → `Screen._reset_focus` (widget.py:4844 → 4609 → screen.py:1020+). The focused widget is
+no longer in `focus_chain` (hidden widgets never are), so `_reset_focus` picks by accident: chat's
+prompt has no focusable sibling (Static note/response, non-focusable `Horizontal`) →
+`set_focus(None)` (screen.py:1057); inline's ask field HAS one — the diff scroll — and
+`visible_siblings` checks the SIBLING's `display`, never the ancestors' → focus parks on a hidden
+widget (screen.py:1054). With `focused is None` the screen's binding chain is `(Screen, App)` only
+(`Screen._binding_chain` builds from `focused.ancestors_with_self`), so `EditorView`'s f5/f9 leave
+every chain and `App` forwards keys to `self.focused or self.screen` — nothing reaches the view;
+the active border is `Window.set_active` WM bookkeeping, not Textual focus. Same probe also caught
+`AiChatPanel.on_mount` focusing `#ai-prompt` while the whole dock is `display: none` — E made the
+panel a permanent child, and the mount focus is B1 below-dock residue: a parked focus on a hidden
+widget, exactly the state `_reset_focus` mishandles.
+
+**The fix: one shared restore, run BEFORE the surgery.** `EditorView._hand_back_keyboard()` holds
+the view's ONLY synchronous `.screen.set_focus(` (the count is structurally pinned by test): it
+lands the keyboard on the text input, and every `_on_hide`/`_reset_focus` afterwards is a no-op
+because `focused` is outside the hidden subtree. Callers: `_close_region` (toggle key, `esc`,
+floor-shrink — all ONE door already), `_open_region` (a switch HIDES the old body; the shared
+restore neutralises it and B1's open rule still lands the keyboard on the NEW mode's field),
+`_apply_inline_proposal`, `_reject_inline_proposal`. `AiChatPanel.on_mount` focuses only when
+`_on_screen()` (no ancestor hides the panel). Deviation, flagged: the brief could read "a mode
+switch ENDS on the text input"; ending there would force a click before typing an instruction —
+the exact posture this chunk retires — so the switch SHARES the restore and the open rule follows.
+
+**The decision caret (owner ruling: continuous flow), pinned three ways.** `_InlineEntry` gained
+`cursor`, captured at send time beside the revision pin. A successful Apply: caret at the END of
+the applied edit (`_edit_end_location`: row + newline count, last line's length, character
+coordinates), then the keyboard hand-back — the caret move is guarded because 8.2.8's
+`TextArea.replace(maintain_selection_offset=False)` MEASURED to already land there (single- and
+multi-line), so the code states the promise without adding a history checkpoint to the common
+path. Reject and a plain close restore the capture point exactly (guarded the same way: no edit
+at all when the user never moved the caret). No capture, no touch.
+
+**Variant audit.** `#region-apply` `success` → `primary` — one variant per decision class (Apply
+and Insert put model text into the buffer; Reject and `Clear` stay `default`). Pinned: no hex or
+`rgb(` literal in either region widget's CSS (theme tokens only — `$surface`); the diff's
+`green`/`red`/`cyan` are Rich palette style NAMES on text, §0g's renderer, deliberately not
+widgets and untouched.
+
+**Tests (`tests/test_ai_region.py` 26 → 41; the missing class, named).**
+`RegionKeyboardSurvivalTest` — the owner's repro headless (`test_the_owners_f9_repro_f9_f9_then_f9_and_a_letter`,
+`test_f5_close_reopens_and_types_the_same_way`), esc/floor-shrink/mode-switch doors, the hidden-
+panel-never-held-at-mount pin, and `test_the_restore_is_one_shared_path_not_two_copies` (source
+count + every door calls the helper — a second copy fails here). `RegionDecisionCursorTest` —
+apply lands caret-at-end (single + multi-line), reject and capture-then-close land caret-at-capture,
+never-captured open/close moves nothing. `RegionThemeVariantsTest` — Apply wears Insert's variant;
+CSS carries no hardcoded colour. `RegionPtyTest.test_the_f9_f9_f9_repro_survives_the_real_wire` —
+`ESC[20~` × 3 repaints the chat body over the wire and post-close printables paint in the document
+(`QZalpha`), clean exit 0; measured FAILING with the restore neutered (Ran 1, FAILED failures=1,
+23.1 s — the reopen leg) and green with it (9.9 s). The 12 headless survival/cursor cases replayed
+against the neutered restore (ONLY `_hand_back_keyboard` disabled — every cursor rule stayed live):
+**8 fail verbatim**, all of them the keyboard assertions (both repro legs, esc, floor-shrink, the
+switch, apply/reject focus, the never-captured close-focus). The four that stayed green are green
+BY DESIGN on both sides: the structural count pin (the source still holds exactly one call), the
+mount-gate case (a different mechanism), and the two pure caret cases (`close_after_a_capture`,
+`apply_of_a_multiline_proposal`), whose restore logic was not what the replay turned off.
+
+**8.2.8 facts this bought, recorded because they are cheap to lose again.** `display = False` never
+touches `screen.focused` — the cleanup is an EVENT (`Widget._on_hide` → `blur()`), so it runs AFTER
+the handler that hid the widget returns: a close that focuses anything must focus it BEFORE the
+hide, and a focus called from the same handler still wins the race because it already happened.
+`Screen._reset_focus`'s fallback is `visible_siblings` — sibling `display` only, never ancestors —
+which is how a hidden container's child can become the screen's focus. `focus_chain` excludes
+hidden widgets entirely, which is why the fallback takes the ValueError branch at all. With no
+focused widget the binding chain is `(Screen, App)`: an app-local window's OWN bindings go dark —
+this is the general form, and any future widget that toggles a dock with keys inside it owes the
+same hand-back.
+
+**Evidence (targeted, this tree).** One process per run. With the product fix in and the E tests
+still byte-identical: `tests.test_ai_region` **Ran 26 OK** standalone, incl. the old pty leg —
+the E baseline crossed unchanged — then **Ran 41 OK** with the chunk F classes added (338.9 s,
+both pty legs); before the new tests landed, `tests.test_ai + tests.test_ai_inline` **Ran 73 OK**
+and `tests.test_editor + tests.test_architecture` **Ran 128 OK** (post-change witnesses). Reconciliation for the gated full run: baseline **2222** + 15 new region tests =
+**expected 2237**, skips unchanged (1, `test_version`). Full-suite run pending the owner's go
+(Ollama state to be reported with it).
+
+**Deviations.** (1) Mode-switch end-focus: the switch SHARES the restore, then B1's open rule lands
+the keyboard on the new mode's field (rationale in the diagnosis paragraph — the literal "ends on
+the text input" reading reinstates the click-to-type posture). (2) Reject also hands the keyboard
+back (region stays open on its one-line status — what ends is the DECISION). (3) `AiChatPanel`'s
+mount focus survives gated to an on-screen panel, so a non-dock host (the IDE pane seat) keeps B1's
+behaviour. No inline invariant moved (pin, one-undo, timeouts, `num_predict`, exact-group cancel);
+`services/ai.py` zero changes; no new settings keys, no new dependencies; no focus test weakened —
+§0e's click-back witnesses and `ActiveWindowFocusTest` run untouched.

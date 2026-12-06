@@ -788,6 +788,79 @@ button row, and the pty leg for both keys. B1's suite (test_ai) and the settings
 were ported to the region contract (mode gates, dock layout, floor wording) — extended by
 name, none deleted, none weakened.
 
+## 0h. Phase F implementation record (2026-12-06): the close-focus defect, the shared hand-back, the decision caret, the variant audit
+
+**The report and the measured mechanism.** Owner-measured on the live app: f9 opens chat, f9
+closes it — and the window is DEAD: the border still paints active, but f9 does nothing, typing
+does nothing. Closing INLINE with f5 did not show it. Reproduced headless (real desktop,
+`tmp_repro/repro_chunkf.py`) and traced with a `Screen.set_focus` stack probe
+(`repro_chunkf_stack.py`): both close doors run the same `_close_region()`; the asymmetry is in
+Textual 8.2.8 itself. Hiding a subtree that HOLDS the focused widget fires `Widget._on_hide` →
+`blur()` → `Screen._reset_focus` (widget.py:4844/4609), whose rescue — the focused widget is no
+longer in `focus_chain` (hidden widgets never are) — picks an accident of the DOM: the chat
+prompt's only siblings are `Static`s and a non-focusable `Horizontal`, so `_reset_focus` ends in
+`set_focus(None)` (screen.py:1057); with `focused is None` the screen's binding chain is
+`(Screen, App)` ONLY — the view's f5/f9 leave every chain and `App` forwards keys to
+`self.focused or self.screen`, so NOTHING reaches the window. The border keeps painting active
+because that is `Window.set_active` WM bookkeeping, not Textual focus. Closing inline instead
+parked the keyboard on the hidden `VerticalScroll#region-diff` (`visible_siblings` checks the
+sibling's own `display`, never its ancestors'), where toggle keys still bubbled but printables
+died — half-dead, not measured by the owner because the f5 leg still answered the key. The same
+probe also caught `AiChatPanel.on_mount` focusing the prompt while the dock is hidden (E made the
+panel a permanent child; the mount focus is B1 below-dock residue).
+
+**The fix is one shared restore, run BEFORE the surgery.** `EditorView._hand_back_keyboard()`
+holds the view's only synchronous `screen.set_focus(` — the keyboard goes to the text input
+first, so every `_on_hide`/`_reset_focus` afterwards is a no-op (`focused` is outside the hidden
+subtree) — and every path that hides a region body calls it: `_close_region` (toggle key, esc,
+floor-shrink), `_open_region` (a switch hides the OLD body; B1's open rule keeps landing the
+keyboard on the NEW mode's field afterwards), `_apply_inline_proposal`, `_reject_inline_proposal`.
+A structural pin (`test_the_restore_is_one_shared_path_not_two_copies`) counts the `.screen.set_focus(`
+occurrences in the view's source so a second hand-rolled restore fails a test, not a user's
+keyboard. The mount focus now applies only when the panel is actually on screen
+(`AiChatPanel._on_screen`).
+
+**The decision caret (owner ruling: continuous flow), pinned three ways.**
+`_InlineEntry` carries `cursor`, captured at SEND time in the same breath as the revision pin.
+After a successful Apply the caret is at the END of the applied edit — `_edit_end_location`
+computes it (row + newline count, last line's length; character coordinates, multibyte-safe like
+the insert seam) and the view moves there unless `replace` already landed it (measured: 8.2.8
+does, single- and multi-line) — and the keyboard is in the text with it. Reject and a plain close
+restore the capture point exactly; the restore is guarded to move nothing when the user never
+moved the caret (so no history checkpoint on the common path, and the one-undo invariant is
+byte-identical). No capture, no touch: an open/close pair moves nothing (`test_open_and_close_
+never_touch_a_never_captured_cursor`).
+
+**The variant audit.** `#region-apply` moves from `success` to `primary` — the variant chat's
+`Insert` wears: Apply and Insert are the same decision class (put the model's text into the
+buffer), `Reject`/`Clear` stay `default`. No region control carries a bespoke colour (pinned: no
+hex/`rgb(` in either widget's CSS; the diff's `green`/`red`/`cyan` are Textual/Rich palette
+style NAMES on the diff text, §0g's renderer, unchanged).
+
+**Tests (the missing class, named).** `tests/test_ai_region.py` 26 → **41**:
+`RegionKeyboardSurvivalTest` — the owner's f9 repro (f9, f9, f9-again and printables), the f5
+half, esc from both modes, the floor-shrink door, the switch direction, the hidden-panel-never-
+focused-at-mount pin, and the one-shared-path structural pin; `RegionDecisionCursorTest` —
+caret-at-end after apply (single- and multi-line), caret-at-capture after reject and after a
+plain close, untouched on a never-captured open/close; `RegionThemeVariantsTest` — Apply==Insert
+variant, no hardcoded colours. `RegionPtyTest.test_the_f9_f9_f9_repro_survives_the_real_wire`
+carries the repro itself over the wire (`ESC[20~` × 3 repaints the chat body; `QZ` after the
+close paints in the document; clean exit) — measured FAILING pre-fix (23.1 s run, the reopen
+leg), green post-fix. The headless replay of the defect (restore neutered) fails 8 of the 12
+survival/cursor cases verbatim. All B1/B2/E invariants (pin, one-undo, timeouts, `num_predict`,
+exact-group cancel) crossed untouched; `services/ai.py` still has zero changes.
+
+**Deviations.** (1) The brief's task-2 wording could read "a MODE SWITCH ends with focus on the
+text input"; the shipped reading is *the switch shares the restore* (so the hide cannot park the
+keyboard) and B1's open rule then lands the keyboard on the NEW mode's field — ending on the text
+input would force a click before typing an instruction, which is the very "click needed" posture
+this chunk exists to retire. (2) Reject also hands the keyboard to the text (with the region
+staying open on its status line): after a decision the region holds nothing the keyboard is for,
+and the caret rule's twin half — an unfocused-but-visible field — keeps its tab/click posture by
+design (§0g's `show_proposal` comment). (3) `AiChatPanel.on_mount` keeps its focus call but
+gated to an on-screen panel — a non-dock host (the future IDE pane) that mounts the panel
+visibly still gets B1's rule.
+
 ---
 
 ## 1. What was verified on the box *(historical: pre-install audit, 2026-11-29 morning)*

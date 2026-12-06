@@ -120,6 +120,7 @@ from typing import TYPE_CHECKING, Optional, Union
 from rich.markup import escape
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.dom import NoScreen
 from textual.selection import Selection
 from textual.widgets import Static
 from textual.worker import NoActiveWorker, get_current_worker
@@ -317,7 +318,23 @@ class _InlineEntry:
     target: InlineTarget
     pin: str
     instruction: str
+    #: The caret at CAPTURE time (Phase F): reject and a plain close restore it; a successful
+    #: apply supersedes it with the end of the applied edit. Frozen, like every coordinate here.
+    cursor: tuple[int, int]
     replacement: str = ""
+
+
+def _edit_end_location(start: tuple[int, int], replacement: str) -> tuple[int, int]:
+    """The coordinate just AFTER an applied edit: the end of `replacement`'s last line.
+
+    One line: same row, `start` column + length. Many: `start` row + newline count, column
+    = the last line's length. Character coordinates, matching `Document`/`cursor_location`
+    everywhere else in this view (multibyte-safe the same way B1's insert seam is).
+    """
+    lines = replacement.split("\n")
+    if len(lines) == 1:
+        return (start[0], start[1] + len(lines[0]))
+    return (start[0] + len(lines) - 1, len(lines[-1]))
 
 
 class EditorView(Vertical):
@@ -1692,6 +1709,47 @@ class EditorView(Vertical):
             if worker.group == group:
                 worker.cancel()
 
+    def _hand_back_keyboard(self) -> None:
+        """§11 Phase F: the ONE focus restore every region teardown runs FIRST — synchronously,
+        the keyboard back on the editor's text input (owner's rule: after any close the caret
+        is where typing continues, no click needed).
+
+        Why it must precede the surgery (measured on 8.2.8, development-notes 2026-12-06):
+        hiding a subtree that HOLDS the focused widget fires `Widget._on_hide` → `blur()` →
+        `Screen._reset_focus`, and that rescue picks an accident of the DOM. Closing CHAT
+        ended in `set_focus(None)` — with no focused widget the screen's binding chain is
+        `(Screen, App)` only, so THIS VIEW's f5/f9 bindings leave every chain: no key reaches
+        the window at all (the owner's f9 repro), while the WM keeps painting the border
+        active because that is `Window.set_active` bookkeeping, not Textual focus. Closing
+        INLINE parked the keyboard on the hidden diff `VerticalScroll` — `visible_siblings`
+        checks the sibling's own `display`, never its ancestors' — keys still bubbled through
+        it, printables went nowhere. Either way the repair is the same and singular: move the
+        keyboard out BEFORE the hide, and every `_reset_focus` afterwards is a no-op because
+        `focused` is no longer the widget being hidden. `scroll_visible=False`: the view never
+        scrolls on the user's behalf here — the cursor's own visibility is `TextArea`'s call.
+        """
+        if self._torn_down:
+            return
+        area = self.area
+        if area is None or not area.is_mounted:
+            return
+        with contextlib.suppress(NoScreen):
+            area.screen.set_focus(area, scroll_visible=False)
+
+    def _restore_inline_cursor(self, entry: _InlineEntry) -> None:
+        """Phase F's cursor rule: a decision that wrote nothing puts the caret back EXACTLY
+        where the capture took it. The dock never moves the cursor itself, so for the normal
+        flow this is honest idempotence — guarded so the common path performs no edit at all
+        (every `move_cursor` checkpoints history; this one only runs when the user themselves
+        moved the caret while a review sat open). A stale row lands clamped by `Document`
+        — if the buffer changed under the abandoned proposal, the capture point is still the
+        closest honest answer, never an exception."""
+        area = self.area
+        if area is None or self._torn_down:
+            return
+        if tuple(area.cursor_location) != entry.cursor:
+            area.move_cursor(entry.cursor)
+
     def _open_region(self, mode: str) -> None:
         region = self._region
         if region is None:
@@ -1716,6 +1774,12 @@ class EditorView(Vertical):
                     self._ai_panel.set_busy(False)
             else:
                 self._drop_inline()
+        # Phase F: a switch HIDES the old body — hand the keyboard out of it first, so the
+        # hide's `_reset_focus` is a no-op. `show_mode`'s own deferred focus below is still
+        # the door that lands the keyboard on the NEW mode's field (B1's open-focus rule,
+        # kept whole; the shared restore is what a switch shares with a close, not what a
+        # switch ends on).
+        self._hand_back_keyboard()
         region.display = True
         region.show_mode(mode)
         if mode == MODE_CHAT:
@@ -1726,7 +1790,14 @@ class EditorView(Vertical):
     def _close_region(self) -> None:
         """Same key, esc, or a resize below the floor: the dock shuts and every door stops.
         Chat keeps B1's fresh-reopen semantics (closing clears the panel surface); inline
-        drops its entry and proposal — an answer whose review nobody saw dies at its gate."""
+        drops its entry and proposal — an answer whose review nobody saw dies at its gate.
+        Phase F: every one of these doors ends with the keyboard on the text input (the one
+        shared restore) and, when an inline capture existed, the caret back at the capture
+        point — a close decides nothing, so it moves nothing the user left."""
+        self._hand_back_keyboard()
+        entry = self._inline
+        if entry is not None:
+            self._restore_inline_cursor(entry)
         self._cancel_group("editor-ai")
         self._cancel_group("editor-ai-status")
         self._cancel_group("editor-ai-inline")
@@ -1999,6 +2070,10 @@ class EditorView(Vertical):
                 self._inline_buffer_key(), area.text, target.start, target.end
             ),
             instruction=event.instruction,
+            # Phase F: the capture point for the reject/close cursor rule — taken HERE, at
+            # send time, in the same breath as the pin, so "where it was at capture" has
+            # exactly one definition in this file.
+            cursor=tuple(area.cursor_location),
         )
         self._inline = entry
         self._inline_busy = True
@@ -2136,6 +2211,15 @@ class EditorView(Vertical):
             entry.replacement, entry.target.start, entry.target.end,
             maintain_selection_offset=False,
         )
+        # Phase F (owner ruling — continuous flow): the caret ENDS at the end of what was
+        # applied and the keyboard comes back to the text input, so typing continues the
+        # edit rather than starting a hunt for the cursor. `TextArea.replace` measured to
+        # land exactly here already (single- and multi-line, 8.2.8); the guarded move keeps
+        # the promise the VIEW's, and the hand-back shares the one restore every path uses.
+        end = _edit_end_location(entry.target.start, entry.replacement)
+        if area.cursor_location != end:
+            area.move_cursor(end)
+        self._hand_back_keyboard()
         first, last = entry.target.start[0] + 1, entry.target.end[0] + 1
         span = f"{first}" if first == last else f"{first}–{last}"
         if region is not None:
@@ -2147,6 +2231,12 @@ class EditorView(Vertical):
     def _reject_inline_proposal(self) -> None:
         entry, self._inline = self._inline, None
         self._inline_busy = False
+        # Phase F: a reject wrote nothing — the caret goes back exactly where the capture
+        # took it, and the keyboard hand-back is the same single path a close uses (the
+        # region stays open with its one-line status; what ends is the DECISION, and the
+        # editor is left holding the keys either way).
+        if entry is not None:
+            self._restore_inline_cursor(entry)
         region = self._region
         if region is not None:
             region.set_busy(False)
@@ -2154,6 +2244,7 @@ class EditorView(Vertical):
             region.set_status(_("rejected — nothing changed"))
         self._note = _("AI edit rejected — nothing changed")
         self._paint_status()
+        self._hand_back_keyboard()
 
 
     # -- clipboard (§11 P9) ---------------------------------------------------------------

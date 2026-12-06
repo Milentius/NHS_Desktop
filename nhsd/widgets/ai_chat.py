@@ -147,9 +147,22 @@ class AiChatPanel(Vertical):
         )
 
     def on_mount(self) -> None:
+        # Phase F: since E the panel is a PERMANENT region child — it mounts while the dock
+        # is `display: none`, and B1's unconditional focus parked the keyboard inside a
+        # hidden subtree at window compose (measured 2026-12-06: `set_focus(#ai-prompt)`
+        # lands before the window's own activation, and a hidden focused widget is exactly
+        # what `Screen._reset_focus` mishandles on close). The B1 rule stays true to its
+        # intent — an OPENED panel holds the keyboard in its prompt — now by the region's
+        # `show_mode`/`_focus_active` alone; the mount focus survives only for a host that
+        # mounts the panel visibly (the same door, honest where it applies).
         prompt = self.query_one_optional("#ai-prompt", Input)
-        if prompt is not None:
-            prompt.focus()
+        if prompt is None or not self._on_screen():
+            return
+        prompt.focus()
+
+    def _on_screen(self) -> bool:
+        """True when no ancestor hides this panel — the dock's display gate, read upward."""
+        return all(getattr(node, "display", True) for node in self.ancestors_with_self)
 
     # -- the answers the view feeds back --------------------------------------------------
 

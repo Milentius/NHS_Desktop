@@ -107,8 +107,8 @@ separate; the workspace screen is the broker between them.
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
 | Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+^` / `ctrl+]` · `ctrl+end` (classic control bytes; literal search, no regex) |
 | Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → Editor; dictionaries from the machine); `f8` on an underlined word asks suggestions |
-| Editor: AI region | — | `f9` toggles the chat mode of the **right-docked** region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); local Ollama only, off until Control Panel → AI enables it; windows below the dock floor decline with a note and the layout never moves |
-| Editor: AI inline edit | select text (or park the cursor), press `f5` | the same right-docked region switches to **inline** mode: the instruction field sends on `enter` (`esc` closes; typing while it thinks asks nothing); the answer returns in-region as a unified diff — real `Apply`/`Reject` buttons plus `a`/`r` keys — while the editor keeps every row. One `ctrl+z` reverses an apply; a document change since sending refuses the apply outright; markdown fences are stripped from small-model answers. Both keys are editor-local (the IDE binds neither f5 nor this f9 shape) |
+| Editor: AI region | — | `f9` toggles the chat mode of the **right-docked** region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); local Ollama only, off until Control Panel → AI enables it; windows below the dock floor decline with a note and the layout never moves; every close lands the keyboard back on the text — no click needed to type |
+| Editor: AI inline edit | select text (or park the cursor), press `f5` | the same right-docked region switches to **inline** mode: the instruction field sends on `enter` (`esc` closes; typing while it thinks asks nothing); the answer returns in-region as a unified diff — real `Apply`/`Reject` buttons (Apply wears the same primary variant as chat's `Insert`) plus `a`/`r` keys — while the editor keeps every row. One `ctrl+z` reverses an apply; a document change since sending refuses the apply outright; markdown fences are stripped from small-model answers; after `Apply` the caret sits at the END of the applied edit with the keyboard in the text, and `Reject`/a plain close return it exactly where the send captured it. Both keys are editor-local (the IDE binds neither f5 nor this f9 shape) |
 | Switch workspace | click a `[n]` chip in the taskbar's bottom-right cluster | `ctrl+pageup` / `ctrl+pagedown` (the classic-wire pair); `alt+1..9` on kitty-protocol clients |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
 | Terminal: run a line (line face) | — | type, `enter`; `ctrl+d`/`exit` ends the shell and the window |
@@ -399,7 +399,16 @@ undo, dirty like a keystroke. The dock takes COLUMNS and never rows: the editor 
 exact height, below the floors opening refuses with one notification and nothing moves, and
 no control can ever paint unlabeled — the button row reserves the full three-row Button box,
 the defect that closed B1's panel band and motivated this chunk (§0g's investigation record;
-`tests/test_ai_region.py` sweeps every supported width).
+`tests/test_ai_region.py` sweeps every supported width). Chunk F closed the dock's focus story:
+both close paths run ONE shared hand-back (`EditorView._hand_back_keyboard`) BEFORE the dock is
+hidden — pre-fix a chat close could drop Textual's focus entirely and the window answered no key
+at all, while an inline close parked it on the hidden diff scroll — and every decision carries an
+explicit caret rule: Apply lands the keyboard in the text with the caret at the end of the applied
+edit (continuous flow), Reject and a plain close restore it exactly to the send-time capture
+point. Apply is a `primary` button like `Insert` (owner: one variant per decision class), and
+`tests/test_ai_region.py::RegionKeyboardSurvivalTest` pins that after EVERY open/close/switch
+path — headless and over a real pty — the next f5/f9 still reaches the editor and printables
+still land in the buffer.
 
 **Settings — the Control Panel** (`ctrl+g`, registry id `settings`) is the config schema wearing a
 UI (§6: "the settings app is the primary editor"). Post-P23 it is a panel, not a list: a category

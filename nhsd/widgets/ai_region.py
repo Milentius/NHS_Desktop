@@ -158,7 +158,11 @@ class AiRegion(Vertical):
             Static("", id="region-status"),
             VerticalScroll(Static("", id="region-diff-lines"), id="region-diff"),
             Horizontal(
-                Button(_("Apply"), id="region-apply", variant="success", disabled=True),
+                # Phase F (owner ruling): Apply is the region's PRIMARY decision — the same
+                # `primary` variant chat's `Insert` wears, so the two "put the model's text
+                # into the buffer" doors read alike. Reject stays `default`, exactly as the
+                # panel's `Clear` does: a variant per DECISION class, never a bespoke colour.
+                Button(_("Apply"), id="region-apply", variant="primary", disabled=True),
                 Button(_("Reject"), id="region-reject", variant="default", disabled=True),
                 id="region-buttons",
             ),
