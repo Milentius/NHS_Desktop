@@ -50,7 +50,18 @@ SPEC = AppSpec(
     # above the WM's 32×8 minimum; the WM clamp still owns small terminals, and this changes
     # no geometry constant (§7's one place). The audited table in tests/test_registry.py moves
     # with it — the pair is pinned there exactly as B1's 64×16 was.
-    default_size=(76, 18),
+    # MENU BAR CHUNK: 76×19. The menu strip costs the body exactly ONE row (the editor's own
+    # +1 chrome-equivalent, `MENUBAR_ROWS` — the WM's global `CHROME_ROWS` stays 3 and
+    # `MINIMUM_SIZE` stays 32×8, as geometry.py's comment demands). Left at 18 the default
+    # window would sit EXACTLY on the region's new 15-row floor (12+2+1): a default whose
+    # first f5/f9 has zero margin is the posture E rejected. At 19 the content is 74×16 —
+    # floor 15 plus the same one-row margin E's 76 kept over 72 — and the text area keeps
+    # the 13 rows it had pre-strip: 19 − 3 (WM chrome) − 3 (bar+status+hint) = 13, exactly
+    # what 18 − 3 − 2 was. Measured by `tests/test_menubar.py` (bar 1 row, text 13 at the
+    # new default, region opens at default, refuses below the new floor); the 80×24 desktop
+    # case is pinned in `tests/test_registry.py` (area 80×21: the cascaded window at y=2
+    # still lands fully on screen, 2 + 19 = 21, and the tiled cell keeps content ≥ 36×16).
+    default_size=(76, 19),
 )
 
 __all__ = ["SPEC", "TITLE", "EditorView", "create"]

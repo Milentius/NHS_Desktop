@@ -82,9 +82,34 @@ rule the E investigation earned: every visible control of the region keeps a rea
 at every width it can appear at — the button row owns the FULL three-row Button box, and a
 control that cannot show its name is hidden, never clipped (`tests/test_ai_region.py`).
 
+The MENU BAR CHUNK (2026-12-06) adds the window's one-row strip — `widgets/menubar.py`, the
+shared-widget seat `ai_region.py` established — with `File / Edit / View / AI` as
+mouse-clickable chips and `f12` as the keyboard door (chosen by a live key inventory, not
+memory: f12 is bound nowhere in nhsd, consumed by no framework widget nor `TextArea`, and a
+bare classic-wire sequence — `ESC[24~`, the same table family as the proven f5/f9 — while
+`ctrl+p` turned out to be Textual's injected command-palette key and every other classic
+control byte is claimed; development-notes 2026-12-06). Every menu entry calls an EXISTING
+action door — the same `method` the shipped chord runs (this view's `action_*`, or the
+focused text area's for copy/paste/undo/redo) — and every chord the sheet prints is read
+back out of the live `BINDINGS` tables (`menu_tables()`), never retyped. Keyboard: f12
+opens/closes, `↑`/`↓` walk entries, `←`/`→` walk menus, `enter` runs, `esc` closes; the
+sheets are overlays (`MenuOverlay`, the IDE Shortcuts panel's dismissal pattern adapted —
+an outside press lands on the sheet and means only "close", never a click through to the
+text or a dock button beneath), and EVERY close path runs chunk F's ONE shared hand-back
+before the overlay goes dark: the keyboard returns to the text input, no key is swallowed,
+no focus is parked in a hidden widget — structurally reinforced because the focusable piece
+is the always-visible strip itself, so the overlay never holds the keyboard to lose. The
+strip costs the body one row: the region-open floor grows 14 → 15 rows and the editor's
+`default_size` 76×18 → 76×19 so the text keeps its 13 rows and the default keeps a margin
+over the floor; the WM's global `CHROME_ROWS`/`MINIMUM_SIZE` are untouched (§2's cap still
+holds: three files, the widget lives in `widgets/`). Below the measured titles' width the
+strip collapses to a single `Menu` chip — whole labels or absent, never a truncated word —
+and it is never hideable: the menu is always one click or `f12` away.
+
 Keys (also on the hint line): `ctrl+o` open, `ctrl+s` save, `ctrl+j` save as
 (`ctrl+shift+s` also answers on kitty-protocol terminals; classic control bytes cannot express
-Ctrl+Shift+letter — §0 P6 addendum). `ctrl+s` is the
+Ctrl+Shift+letter — §0 P6 addendum). `f12` opens the menu bar (the strip lists the rest by the
+chords they run). `ctrl+s` is the
 editor's while the editor has focus and still the desktop's System-app key everywhere else (§14's
 confirmed bindings are untouched; the palette opens System either way). `f2` toggles **word wrap** —
 `TextArea`'s own `soft_wrap` reactive, unbound at both layers (checked against 8.2.8's
@@ -151,6 +176,14 @@ from nhsd.widgets.ai_region import (
     AiRegion,
 )
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
+from nhsd.widgets.menubar import (
+    MENUBAR_ROWS,
+    MenuBar,
+    MenuOverlay,
+    MenuRow,
+    MenuSheet,
+    chord_display,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from nhsd.wm.window import Window
@@ -242,9 +275,15 @@ CLEAN_MARK = "[green]○ " + _("saved") + "[/green]"
 _WM_MIN_COLS = 32
 
 #: Minimum VIEW content columns/rows for the region to open (the test pins the arithmetic
-#: against both sources it is made of, so a drift in either is caught).
+#: against both sources it is made of, so a drift in either is caught). The MENUBAR_CHUNK
+#: adds the menu strip's row to the HEIGHT budget: the row costs the body what the status
+#: and hint rows cost it — one row off the band the dock shares with the text — and the
+#: floor grows with it (14 → 15). The WM's global `CHROME_ROWS` is NOT touched: geometry.py
+#: forbids redesigning the geometry system around a new number; this is the editor's own
+#: accounting of its own body rows, and `MENUBAR_ROWS` is imported from the widget that
+#: paints the row, so the promise and the paint cannot drift apart.
 AI_REGION_MIN_COLS = REGION_COLS + _WM_MIN_COLS
-AI_REGION_MIN_ROWS = REGION_INLINE_MIN_ROWS + 2
+AI_REGION_MIN_ROWS = REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS
 
 def parse_position(text: str) -> Optional[tuple[int, Optional[int]]]:
     """Parse a user-typed `line` or `line:col` into 1-based (line, column|None), else None.
@@ -296,11 +335,88 @@ HINT = (
     "[dim]"
     + _(
         "ctrl+o open · ctrl+s save · ctrl+j save as · ctrl+c copy · ctrl+x cut · "
-        "ctrl+/ find · ctrl+] prev · ctrl+6 next · ctrl+end replace · ctrl+home goto · "
+        "ctrl+/ find · ctrl+] next · ctrl+6/^ prev · ctrl+end replace · ctrl+home goto · "
         "f2 wrap · f5 ai edit · f8 spell · f9 ai chat"
     )
     + "[/dim]"
 )
+
+# -- MENU BAR CHUNK: the menu table, and chords DERIVED from the binding tables -----------------
+#
+# Every item names ONE existing action door — the same `action_*` method the shipped chord
+# already runs (`view.py`'s own BINDINGS, or the focused `TextArea`'s for the edit keys the
+# text widget owns). The menu adds no behaviour: it is another way to press a key that
+# already works, the IDE Shortcuts panel's rule restated (§1: report up, decide here).
+# Anything the editor has no door for is OUT OF SCOPE and stays out: a New-buffer command
+# (the editor is one-file-by-design; `action_new` exists in the IDE app, not here),
+# maximise (implemented, deliberately unbound — `test_architecture` pins that ruling),
+# font/zoom, tabs, theme — each would be a new feature, not a menu.
+#
+# The chord column is never typed here: `menu_tables()` reads each entry's key back out of
+# the real `BINDINGS` list it belongs to (`_first_chord`), through `widgets.menubar.chord_display`'s
+# renames, so a rebound key renames the sheet line and a deleted binding leaves an empty
+# chord — the sheet cannot advertise a chord the app does not answer (`tests/test_menubar.py`).
+MENU_MENUS: tuple[tuple[str, tuple[tuple[str, str, str], ...]], ...] = (
+    (_("File"), (
+        ("open_prompt", _("Open…"), "view"),
+        ("save", _("Save"), "view"),
+        ("save_as", _("Save As…"), "view"),
+        ("close_window_request", _("Close window"), "view"),
+    )),
+    (_("Edit"), (
+        ("cut_guarded", _("Cut"), "view"),
+        ("copy", _("Copy"), "area"),
+        ("paste", _("Paste"), "area"),
+        ("undo", _("Undo"), "area"),
+        ("redo", _("Redo"), "area"),
+        ("find_prompt", _("Find…"), "view"),
+        ("find_next", _("Find next"), "view"),
+        ("find_previous", _("Find previous"), "view"),
+        ("replace_prompt", _("Replace…"), "view"),
+        ("goto_prompt", _("Go to line…"), "view"),
+    )),
+    (_("View"), (
+        ("toggle_wrap", _("Word wrap"), "view"),
+        ("spell_suggest", _("Spelling"), "view"),
+    )),
+    (_("AI"), (
+        ("inline_ai", _("Inline edit"), "view"),
+        ("toggle_ai", _("AI chat"), "view"),
+    )),
+)
+
+
+def _first_chord(bindings, action: str) -> str:
+    """The binding a menu entry mirrors, as display text — "" when nothing binds it.
+
+    Two selectors, both principled: a `shift` sibling loses while a plain match exists
+    (classic control bytes cannot carry Ctrl+Shift+letter — §0 P6; the menu only ever
+    shows what plain SSH can send), and the first table match wins otherwise, the same
+    deterministic rule keyhelp's derivation uses for repeated keys.
+    """
+    matches = [b.key for b in bindings if getattr(b, "action", "") == action]
+    if not matches:
+        return ""
+    plain = [k for k in matches if "shift+" not in k] or matches
+    return chord_display(plain[0])
+
+
+def menu_tables() -> tuple:
+    """`MENU_MENUS` with the derived chord inserted: items as `(action, label, chord, target)`.
+
+    Read once per compose from the live class tables — the widgets receive data, they never
+    reach into the app (§1: presentation upward only), and the derivation lives with the
+    bindings it derives from.
+    """
+    return tuple(
+        (title, tuple(
+            (action, label,
+             _first_chord(EditorView.BINDINGS if target == "view"
+                          else EditorTextArea.BINDINGS, action),
+             target)
+            for action, label, target in items))
+        for title, items in MENU_MENUS
+    )
 
 
 @dataclass(frozen=True)
@@ -349,7 +465,15 @@ class EditorView(Vertical):
     }
     /* §11 Phase E: text and AI region share the COLUMNS of one band; the status and hint
        rows keep their vertical place whatever the region does. Area width 1fr means the
-       editor simply gets narrower — it never loses a row to the dock. */
+       editor simply gets narrower — it never loses a row to the dock.
+       MENU BAR CHUNK: the body's DOM DEPTH deliberately stays what E/F measured — area →
+       #editor-main → EditorView. The E settle chain (`area.call_later → view.call_later`)
+       only ever outlasts the bubbled `Changed` messages while that hop count holds; wrapping
+       these rows in a new container added a third bubbling hop, a late `Changed` landed
+       after `_load_settled`, and a freshly opened buffer lied "modified" (reproduced: the
+       region's own clean-settle pin failed with the wrapper). The strip is a SIBLING row
+       and the dismissal overlay is an absolute sibling the view positions at runtime, so
+       the settle machine keeps the exact pump shape its fix was written for. */
     EditorView > #editor-main {
         width: 1fr;
         height: 1fr;
@@ -439,6 +563,15 @@ class EditorView(Vertical):
         # binding was written; the owner's ruling moved the invoke off f4, which the IDE already
         # owns as *Next buffer*). So f5 bubbles from the focused text area like f2/f8/f9 do.
         Binding("f5", "inline_ai", _("AI edit")),
+        # MENU BAR CHUNK: `f12` is the menu-bar door. It is chosen by the live key surface
+        # (development-notes 2026-12-06, Phase 0): bound nowhere in `nhsd` (AST over every
+        # BINDINGS list), consumed by no framework widget and not by `TextArea` (which takes
+        # only f6/f7), and a bare single-tilde CSI sequence `ESC[24~` (verified in 8.2.8's
+        # `_ansi_sequences.py`, the same class as f5's `ESC[15~` and f9's `ESC[20~`) so it
+        # survives a plain xterm wire. Not f1/f11: f11 is emulator-risk, and f1 collides with
+        # help; f12 is the highest classic-safe function key that no shipped chord or the
+        # command palette owns (`ctrl+p` is Textual's injected palette key — ruled out here).
+        Binding("f12", "toggle_menu_bar", _("Menu bar")),
         # Escape parks the one-off status note (busy/errors); keys stay with the TextArea otherwise.
         Binding("escape", "clear_note", _("Clear")),
     ]
@@ -527,6 +660,11 @@ class EditorView(Vertical):
         self._inline: Optional[_InlineEntry] = None
         self._inline_busy = False
         self._inline_token = 0
+        # MENU BAR CHUNK: the strip, its overlay and its sheet compose WITH the window
+        # (always present, collapsing — not hideable), and the refs are cached the way
+        # `_region` is: the doors below and the tests read them, and a never-composed
+        # harness keeps None with every door declining quietly, as before.
+        self._menubar: Optional[MenuBar] = None
 
     def _worker(self):
         """The running worker, or None — the same seam the P4/P5 list views use to spot a cancel.
@@ -602,9 +740,21 @@ class EditorView(Vertical):
         self._ai_panel = panel
         self._region = region
         region.display = False
+        # MENU BAR CHUNK: the strip is the body's FIRST row (it costs one row — the row the
+        # region floor's `+ MENUBAR_ROWS` now accounts for), the overlay hangs over the rows
+        # below it. Both compose mounted and hidden by state (`MenuOverlay` CSS `display: none`,
+        # the bar's open index None), so opening is a display flip on the overlay — never a
+        # push_screen, never a second modal family (§1: the region taught this).
+        tables = menu_tables()
+        sheet = MenuSheet(tables)
+        overlay = MenuOverlay(sheet)
+        menu_bar = MenuBar(tables, overlay, door_hint=_first_chord(EditorView.BINDINGS, "toggle_menu_bar"))
+        self._menubar = menu_bar
+        yield menu_bar
         yield Horizontal(area, region, id="editor-main")
         yield Static(self._status_text(), id="editor-status")
         yield Static(HINT, id="editor-hint")
+        yield overlay  # absolute, offset below the bar — never a flow row (the strip's row is the bar's own)
 
     def on_mount(self) -> None:
         self._paint_status()
@@ -646,6 +796,12 @@ class EditorView(Vertical):
         text. The dock declines exactly as B1's panel declined (one status word, nothing
         clipped): the floors exist so a control is never cut away from its own label — the
         blank-control defect this chunk was cut for."""
+        # MENU BAR CHUNK: a resize puts any open sheet away (restore first, the one close
+        # door). The IDE's grid panel survives its resize because it re-centres itself; this
+        # one is anchored under a measured chip, and a moved window leaves the anchor stale —
+        # closing is the honest answer, the sheet is one key or one click away.
+        if self._menubar is not None and self._menubar.is_open:
+            self._close_menu(restore=True)
         if self._region is not None and self._region.mode is not None:
             width, height = event.size
             if width < AI_REGION_MIN_COLS or height < AI_REGION_MIN_ROWS:
@@ -1818,6 +1974,7 @@ class EditorView(Vertical):
             return  # mid chunked-load: buffer and layout are not settled (§11 P6)
         if isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
             return  # a modal owns the keyboard; nothing rearranges beneath it (§6)
+        self._close_menu(restore=True)  # MENU BAR CHUNK: no sheet floats over a dock move
         region = self._region
         if region is not None and region.mode == MODE_CHAT:
             self._close_region()
@@ -1832,6 +1989,7 @@ class EditorView(Vertical):
             return  # mid chunked-load or mid replace: coordinates are not stable (§P6)
         if isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
             return  # a modal owns the keyboard; nothing new is captured beneath it (§6)
+        self._close_menu(restore=True)  # MENU BAR CHUNK: no sheet floats over a dock move
         region = self._region
         if region is not None and region.mode == MODE_INLINE:
             self._close_region()
@@ -1842,6 +2000,67 @@ class EditorView(Vertical):
         # esc while the REGION (or a child) holds the keyboard — its priority binding asks,
         # the view decides, because only the view can stop the workers the region never owned.
         self._close_region()
+
+    # -- MENU BAR CHUNK: the door, one close, one activation, existing action paths only ----------
+
+    def action_toggle_menu_bar(self) -> None:
+        """`f12` — the menu door: open the first sheet, or (same key, same posture as the
+        region's f5/f9) put the one that is up away."""
+        bar = self._menubar
+        if bar is None or self._loading or self._replacing or self._torn_down:
+            return  # mid chunked-load or mid replace: layout and coordinates are not settled
+        if isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
+            return  # a modal owns the keyboard; no sheet raises beneath it (§6)
+        if bar.is_open:
+            self._close_menu(restore=True)
+            return
+        bar.toggle(None)
+
+    def _close_menu(self, restore: bool) -> None:
+        """The ONE close behind every door: the key, `esc`, an outside click, a row press,
+        a focus loss and a resize. `restore=True` is the chunk F posture — the ONE shared
+        keyboard hand-back runs BEFORE the overlay goes dark, so the caret is where typing
+        continues after any menu close. The blur path is the exception the rule was always
+        waiting for: the keyboard already went somewhere on its own (a click into another
+        window), and a menu must not drag it back.
+        """
+        bar = self._menubar
+        if bar is None or not bar.is_open:
+            return
+        if restore:
+            self._hand_back_keyboard()  # the view's only synchronous set_focus (count pinned)
+        bar.close()
+
+    def on_menu_bar_close_requested(self, event: MenuBar.CloseRequested) -> None:
+        self._close_menu(restore=event.reason != "blur")
+
+    def on_menu_overlay_dismissed(self, event: MenuOverlay.Dismissed) -> None:
+        # The press landed on the sheet, not on anything under it: nothing was typed,
+        # pressed or moved beneath — the click means exactly one thing, menu away.
+        self._close_menu(restore=True)
+
+    def on_menu_bar_activated(self, event: MenuBar.Activated) -> None:
+        self._run_menu_item(event.item)
+
+    def on_menu_row_pressed(self, event: MenuRow.Pressed) -> None:
+        self._run_menu_item(event.item)
+
+    def _run_menu_item(self, item: tuple) -> None:
+        """Run a menu entry through the SAME door its chord runs — no second implementation.
+
+        Close first, act second (the IDE's rule, carried across whole): several of these
+        doors move focus or push a modal (Open's prompt, the region), and the sheet must
+        already be out of the way when they do.
+        """
+        action, _label, _chord, target = item
+        self._close_menu(restore=True)
+        if target == "area":
+            area = self.area
+            run = getattr(area, f"action_{action}", None) if area is not None else None
+        else:
+            run = getattr(self, f"action_{action}", None)
+        if run is not None:
+            run()
 
     def _probe_ai(self) -> None:
         """Ask the endpoint for its status (off the loop) to set the panel's one-line why."""
@@ -2412,6 +2631,12 @@ class EditorView(Vertical):
             self.post_message(window.CloseRequested(window))
 
     def action_clear_note(self) -> None:
+        # MENU BAR CHUNK: an `esc` that arrives BEFORE the bar's focus lands (open is a
+        # deferred focus, the P4 rule the region also follows) still means one thing:
+        # menu away first. With no menu up it stays exactly the shipped note-clear.
+        if self._menubar is not None and self._menubar.is_open:
+            self._close_menu(restore=True)
+            return
         if self._note is not None:
             self._note = None
             self._paint_status()

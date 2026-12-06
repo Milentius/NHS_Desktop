@@ -861,6 +861,33 @@ design (§0g's `show_proposal` comment). (3) `AiChatPanel.on_mount` keeps its fo
 gated to an on-screen panel — a non-dock host (the future IDE pane) that mounts the panel
 visibly still gets B1's rule.
 
+## 0i. Menu bar record (2026-12-06): the AI doors gain a mouse-and-menu surface, zero behaviour change
+
+The editor **menu bar** chunk (full record: `architecture/development-notes.md` 2026-12-06,
+`CHANGELOG.md`) adds a second, non-AI surface: a one-row `File / Edit / View / AI` strip with
+`f12` as its door. It touches **no** AI behaviour and **no** invariant of this lane — the
+`AI` menu's two entries, *Inline edit* and *AI chat*, call the very same exported view actions
+the chunk record left for it (§0f deviation 3: "the menubar AI item belongs to the menubar
+builder — this chunk exposes exactly one entry point for it, `EditorView.action_inline_ai`"; §0g
+deviation 4: "the menubar chunk still owns its door — `action_inline_ai`/`action_toggle_ai` are
+both exported view actions"). This chunk is that builder, and it consumed those two doors with
+zero changes to `services/ai.py`, the region, the worker groups, the pin, or the floors' AI
+half.
+
+Two user-visible facts changed, both honest:
+
+* The inline/chat region is now reachable by mouse and menu (`AI ▸ Inline edit` = `f5`,
+  `AI ▸ AI chat` = `f9`), same toggles, same close-and-hand-back discipline (chunk F's one
+  shared restore runs before the sheet goes dark; opening a menu closes an open sheet first,
+  so no overlay ever floats over a dock move).
+* The sheet's key column is *derived* from the live `EditorView.BINDINGS` table, so the AI
+  entries advertise exactly the `f5`/`f9` the app actually binds — the §0f/§0g doors now have
+  a menu face that cannot drift from the chord.
+
+No new settings keys, no service or transport change, no new file under `apps/editor/` (the
+widget lives in `nhsd/widgets/menubar.py` on the `ai_region.py` seat), and the region's own
+focus/cursor rules are re-pinned unchanged by `tests/test_ai_region.py`.
+
 ---
 
 ## 1. What was verified on the box *(historical: pre-install audit, 2026-11-29 morning)*

@@ -163,10 +163,13 @@ class RegistryShapeTest(unittest.TestCase):
         mounts down to 46×13); and §11 Phase B1 added the two daily-driver windows: `terminal`
         `(72, 20)` — wide enough for `ls -l`/`git status` output not to wrap and tall enough to
         keep a prompt above the scrollback — and §11 Phase B1 sized `editor` for its AI panel,
-        which §11 Phase E re-audited for the right-dock: `(76, 18)` is the region's floor
-        (`AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS` = 72×14, derived from `REGION_COLS` 40 +
-        §14's 32-wide window minimum, and the inline body's whole-button-box 12 + status/hint)
-        plus a margin, so the docked region — inline `f5` and chat `f9` in one column — opens on
+        which §11 Phase E re-audited for the right-dock: the floor is
+        `AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS` = 72×15 (`REGION_COLS` 40 + §14's 32-wide
+        window minimum, and the inline body's whole-button-box 12 + status/hint + the MENU BAR
+        CHUNK's one strip row), and the default adds a margin over it — 76×18 pre-strip,
+        **76×19** now (the strip is one more body row; `tests/test_menubar.py` measures that
+        the text area still gets its 13 rows and the dock opens on a default window), so the
+        docked region — inline `f5` and chat `f9` in one column — opens on
         a default window instead of declining on first use (measured in `tests/test_ai_region.py`).
         The WM's clamp still has the last word on smaller terminals. The
         overrides are named here, in the test: one an audit forgot is how §14's single source
@@ -186,7 +189,7 @@ class RegistryShapeTest(unittest.TestCase):
             "ide": (76, 22),
             "settings": (64, 18),
             "terminal": (72, 20),  # §11 Phase B1 (window defaults)
-            "editor": (76, 18),    # §11 Phase E (window defaults, right-dock floor; B1 had 64×16)
+            "editor": (76, 19),    # §11 Phase E (76,18) + MENU BAR CHUNK strip row (B1 had 64×16)
             "calculator": (48, 24),  # post-release 2026-12-03 (the 4×5 key grid + history strip)
             "system": (64, 26),    # post-release 2026-12-04 (boxed 2×2 pass 2; was the pass-1
                                    # (56, 23) text-and-bars ladder — the boxes need two columns
@@ -343,14 +346,16 @@ class SpecGeometryTest(DesktopAppTest):
     async def test_terminal_and_editor_open_at_their_spec_sizes_fully_on_screen(self):
         """§11 Phase B1's per-app defaults through the real registry door (100×30 desktop —
         roomy, so this proves the numbers themselves, not a clamp): terminal (72, 20) and
-        §11 Phase E's re-audited editor (76, 18) — the right-dock floor (72×14) plus margin,
-        so f5/f9 open the region on a DEFAULT window instead of declining — and the cascade
-        keeps both windows whole inside the layer."""
+        §11 Phase E's re-audited editor, +1 row for the MENU BAR CHUNK strip = (76, 19) —
+        the right-dock floor (72×15) plus margin, so f5/f9 open the region on a DEFAULT
+        window instead of declining — and the cascade keeps both windows whole inside the
+        layer. Content for the editor is (74, 16): the strip row is accounted inside the view,
+        not against the WM's chrome."""
         terminal = await self.workspace.context.open_app("terminal")
         editor = await self.workspace.context.open_app("editor")
         await self.pilot.pause()
         self.assertEqual((terminal.record.cols, terminal.record.rows), (72, 20))
-        self.assertEqual((editor.record.cols, editor.record.rows), (76, 18))
+        self.assertEqual((editor.record.cols, editor.record.rows), (76, 19))
         area_cols, area_rows = self.manager.area
         for record in (terminal.record, editor.record):
             self.assertGreaterEqual(record.x, 0)

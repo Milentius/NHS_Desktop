@@ -7,7 +7,7 @@
 > (including the CLI surface and version-control rules). Cross-phase authoritative rules —
 > do not move or summarize them.
 > "§n" references point to numbered sections of the original; see `README.md` for the map.
-> Single recorded amendment: 2026-12-02 (b5781d6) — the §2 `taskbar.py` tree comment updated to the shipped affordance list; the original wording stands in `../architecture.md` §2.
+> Single recorded amendments: 2026-12-02 (b5781d6) — the §2 `taskbar.py` tree comment updated to the shipped affordance list; 2026-12-06 — the §2 `widgets/` block gains `menubar.py`, the editor menu bar's shared widget (the `ai_region.py` seat; the future IDE port re-uses the same class). The original wording stands in `../architecture.md` §2.
 
 ## 1. Overall architecture
 
@@ -115,6 +115,12 @@ nhs_desktop/
       dialog.py             # confirm/text-input ModalScreens (`PromptScreen` since P2, `ConfirmScreen` since P4)
       process.py            # P2 capture-path view: stdout/stderr of a launched program in a window
       keyhelp.py            # overlay listing bindings
+      menubar.py            # 2026-12-06: the editor menu bar — one-row File/Edit/View/AI strip,
+                            #   overlay dismissal sheets, `f12` door; every entry routes to the host
+                            #   view's existing `action_*` (it owns no action, service, or timer).
+                            #   Shared (`apps/editor` stays at 3 files); the future IDE port re-uses
+                            #   the same class, exactly as `ai_region.py` does (both absent from the
+                            #   original §2 tree — files arrive when a phase needs them, §2's rule).
     util/
       text.py               # width/truncation, human bytes, shell-safe display
       paths.py              # expanduser, confine-to-root, relative display

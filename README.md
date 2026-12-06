@@ -1,6 +1,6 @@
 # nhsd
 
-A terminal-native desktop environment for a small ARM SBC, driven over SSH. **Delivered through Phase 23 (P23)** — the reorganised P8+ roadmap is complete, and post-P23 enhancements have since shipped: the categorised **start menu** (`◆ start` at the taskbar's bottom-left) and the clock at the strip's **bottom-right**, the **two-strip layout refactor** (the hint line moved to the top bar's right section, notifications joined the clock below), the **NHS IDE** window and the editor's **word wrap** (`f2`) — see the *post-P23* sections; the phase history:
+A terminal-native desktop environment for a small ARM SBC, driven over SSH. **Delivered through Phase 23 (P23)** — the reorganised P8+ roadmap is complete, and post-P23 enhancements have since shipped: the categorised **start menu** (`◆ start` at the taskbar's bottom-left) and the clock at the strip's **bottom-right**, the **two-strip layout refactor** (the hint line moved to the top bar's right section, notifications joined the clock below), the **NHS IDE** window, the editor's **word wrap** (`f2`), its **AI side region** (inline `f5` / chat `f9`, right-docked), and its **menu bar** (`f12` — File/Edit/View/AI, every item an existing action) — see the *post-P23* sections; the phase history:
 the P1 window manager, the P2 services/apps and the P3 launcher (an app registry behind Textual's command
 palette on `ctrl+p`, `DesktopContext` as the one object applications receive, singleton window reuse
 handled by the window manager), the P4 file manager — bounded, paged, keyboard-driven, confined to
@@ -105,10 +105,11 @@ separate; the workspace screen is the broker between them.
 | IDE: find · replace · goto · wrap | — | `ctrl+/` find · `f3` or `ctrl+]` next · `ctrl+^` previous · `ctrl+end` replace · `ctrl+home` goto · `f2` wrap (literal, case-sensitive, no regex — same as the editor) |
 | Editor: open / save / save as | — | `ctrl+o` / `ctrl+s` / `ctrl+j` (all while the editor is focused; elsewhere these are desktop keys) |
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
-| Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+^` / `ctrl+]` · `ctrl+end` (classic control bytes; literal search, no regex) |
+| Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+]` next · `ctrl+^` prev · `ctrl+end` (classic control bytes; literal search, no regex) |
 | Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → Editor; dictionaries from the machine); `f8` on an underlined word asks suggestions |
 | Editor: AI region | — | `f9` toggles the chat mode of the **right-docked** region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); local Ollama only, off until Control Panel → AI enables it; windows below the dock floor decline with a note and the layout never moves; every close lands the keyboard back on the text — no click needed to type |
 | Editor: AI inline edit | select text (or park the cursor), press `f5` | the same right-docked region switches to **inline** mode: the instruction field sends on `enter` (`esc` closes; typing while it thinks asks nothing); the answer returns in-region as a unified diff — real `Apply`/`Reject` buttons (Apply wears the same primary variant as chat's `Insert`) plus `a`/`r` keys — while the editor keeps every row. One `ctrl+z` reverses an apply; a document change since sending refuses the apply outright; markdown fences are stripped from small-model answers; after `Apply` the caret sits at the END of the applied edit with the keyboard in the text, and `Reject`/a plain close return it exactly where the send captured it. Both keys are editor-local (the IDE binds neither f5 nor this f9 shape) |
+| Editor: menu bar | click `File` / `Edit` / `View` / `AI` in the strip below the title (outside the open sheet, or the open title again, closes it) | `f12` opens/closes — `↑`/`↓` walk entries, `←`/`→` walk menus, `enter` runs, `esc` closes (post-release, 2026-12-06; every entry runs the same action its listed chord runs — the sheet's chords are read from the app's own binding tables, never retyped; narrow windows collapse the strip to a single `Menu` chip, never a cut label; after any close the keyboard is back in the text, no click needed) |
 | Switch workspace | click a `[n]` chip in the taskbar's bottom-right cluster | `ctrl+pageup` / `ctrl+pagedown` (the classic-wire pair); `alt+1..9` on kitty-protocol clients |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
 | Terminal: run a line (line face) | — | type, `enter`; `ctrl+d`/`exit` ends the shell and the window |
@@ -409,6 +410,21 @@ point. Apply is a `primary` button like `Insert` (owner: one variant per decisio
 `tests/test_ai_region.py::RegionKeyboardSurvivalTest` pins that after EVERY open/close/switch
 path — headless and over a real pty — the next f5/f9 still reaches the editor and printables
 still land in the buffer.
+
+Post-release (2026-12-06) the editor also grew a **menu bar**: one row under the title with
+`File` `Edit` `View` `AI`, clickable by mouse and opened by `f12` (arrows walk, enter runs,
+`esc` closes, the same key or an outside click puts it away). It is a second door to exactly
+the actions the chords already run — Save is `ctrl+s` is the `File ▸ Save` entry, all of them
+the same methods — and the chords printed on the sheets are read back from the app's own
+binding tables, never retyped, so the menu cannot advertise a key the editor does not answer.
+The menus are overlay sheets (the IDE's Shortcuts-panel dismissal pattern, adapted into the
+shared `widgets/menubar.py`): the strip itself stays live under them, a click outside lands
+on the dismissal sheet and touches nothing beneath it, and every close hands the keyboard back
+to the text exactly as the AI region's do. The strip collapses to a single `Menu` chip on
+narrow windows — whole labels or none, never a cut word — and costs the window one row: the
+dock's floor moved 72×14 → 72×15 and the default 76×18 → 76×19 so the text keeps its thirteen
+rows (`tests/test_menubar.py`, incl. the raw-`ESC[24~` pty leg; record in
+`architecture/development-notes.md`).
 
 **Settings — the Control Panel** (`ctrl+g`, registry id `settings`) is the config schema wearing a
 UI (§6: "the settings app is the primary editor"). Post-P23 it is a panel, not a list: a category

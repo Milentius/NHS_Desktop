@@ -55,7 +55,13 @@ from nhsd.apps.editor.view import AI_REGION_MIN_COLS, AI_REGION_MIN_ROWS, Editor
 from nhsd.services import ai
 from nhsd.services.ai import AiService
 from nhsd.widgets.ai_chat import AiChatPanel
-from nhsd.widgets.ai_region import AiRegion, MODE_CHAT, MODE_INLINE, REGION_COLS
+from nhsd.widgets.ai_region import (
+    AiRegion,
+    MODE_CHAT,
+    MODE_INLINE,
+    REGION_COLS,
+    REGION_INLINE_MIN_ROWS,
+)
 from tests.helpers import close_nhsd_handlers, wait_until
 from tests.test_editor import desktop_env
 
@@ -183,12 +189,20 @@ class RegionFloorsTest(RegionCaseBase):
 
     def test_the_floor_arithmetic_matches_its_two_sources(self) -> None:
         """AI_REGION_MIN_COLS is REGION_COLS + the WM's window minimum, not folklore: pinned
-        against BOTH sources (the shell.layout/geometry discipline, third application)."""
-        from nhsd.wm.geometry import MINIMUM_SIZE
+        against BOTH sources (the shell.layout/geometry discipline, third application).
+        MENU BAR CHUNK retarget, by name: the ROW floor was 14 (inline body 12 + status +
+        hint); the menu strip adds ONE body row, so the pinned number is now
+        `REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS` = 15. The width floor is unchanged (the
+        strip spans the width, it steals no columns), and the WM constants it all rests on
+        are re-pinned here: `CHROME_ROWS` was NOT touched, `MINIMUM_SIZE` still (32, 8)."""
+        from nhsd.wm.geometry import CHROME_ROWS, MINIMUM_SIZE
+        from nhsd.widgets.menubar import MENUBAR_ROWS
         self.assertEqual(MINIMUM_SIZE, (32, 8), "the §14 floor moved — revisit the dock")
+        self.assertEqual(CHROME_ROWS, 3, "the WM chrome row budget is global — untouched")
+        self.assertEqual(MENUBAR_ROWS, 1, "the menu strip costs one body row, not more")
         self.assertEqual(REGION_COLS, 40)
         self.assertEqual(AI_REGION_MIN_COLS, REGION_COLS + MINIMUM_SIZE[0])  # 72
-        self.assertEqual(AI_REGION_MIN_ROWS, 14)
+        self.assertEqual(AI_REGION_MIN_ROWS, REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS)  # 15
 
     async def test_opening_always_lands_clean(self) -> None:
         """The E pump-order fix, regression-pinned: `Changed` is processed by THIS pump, the

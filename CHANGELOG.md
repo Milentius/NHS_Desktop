@@ -7,6 +7,144 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release feature — the editor menu bar: one-row strip, overlay sheets, `f12` door, the layout re-derivation (2026-12-06)
+
+* **What shipped.** The editor window gained a one-row menu strip — `File / Edit / View / AI`
+  as mouse-clickable chips plus `f12` as the keyboard door — and its menus are OVERLAY SHEETS
+  (the IDE Shortcuts panel's dismissal pattern adapted into the new shared widget
+  `nhsd/widgets/menubar.py`; no app imports another app, §1 rule 4). `f12` opens/closes,
+  `↑`/`↓` walk entries, `←`/`→` walk menus, `enter` runs, `esc` closes. Every entry CALLS AN
+  EXISTING ACTION DOOR — the same `action_*` method the shipped chord runs (18 entries: Open/
+  Save/Save As/Close window; Cut/Copy/Paste/Undo/Redo/Find/Find next/Find previous/Replace/
+  Go to line; Word wrap/Spelling; Inline edit/AI chat) — and the chord each sheet line prints
+  is READ BACK from the live `EditorView.BINDINGS` / `EditorTextArea.BINDINGS` tables
+  (`menu_tables()`/`_first_chord`), never hand-typed: a rebound key renames the line, a
+  deleted binding leaves an empty chord, and the shift-skip rule means the sheet only ever
+  advertises classic-wire chords (`Save As…` shows `ctrl+j`, not the kitty-only `ctrl+shift+s`
+  that sits earlier in the same table). No new action, no new feature, no new settings key.
+* **The door key, by live inventory (Phase 0).** The brief's expected candidates were ruled
+  out from the tree, not from memory: an AST scan of every `BINDINGS` list in `nhsd/`, all
+  30 `textual.widgets` classes with bindings, `TextArea`'s own table (f6/f7 only), and 8.2.8's
+  `_ansi_sequences.py`. The surprise: **`ctrl+p` is taken** — Textual injects it as the
+  *priority* command-palette binding whenever `ENABLE_COMMAND_PALETTE` is on, and `nhsd/app.py`
+  turns it on; pressing it in a live editor window opened `CommandInput` and stole the text
+  area's keyboard (measured this session). With `ctrl+@` (calculator), the whole classic
+  control-byte space claimed, and the owner-listed f2/f4/f5/f6/f7/f8/f9/f10/f11 taken, the
+  free classic-SSH-safe keys were f1 and f12. **f12 won**: its wire is the bare CSI-tilde
+  `ESC[24~` — 8.2.8's own table, the same entry class as the shipped pty-proven f5
+  (`ESC[15~`)/f9 (`ESC[20~`) — while f1 arrives as SS3 `ESC OP` (keypad-application-mode
+  family). Both legs proven live before the binding was written: a minimal app on a real pty
+  at TERM=xterm with a focused `TextArea` delivered raw `ESC[24~` to a PLAIN (non-priority)
+  container-level f12 binding, and the same bytes into the real `python -m nhsd` were inert
+  (no palette, no state change, app healthy afterwards, clean exit).
+* **Focus, per the chunk F rules, closed STRUCTURALLY.** The only focusable piece of the
+  affordance is the strip itself, which is never hidden — the overlay and sheets hold no
+  focusable widget at all — so the F defect (hiding a subtree that holds the focused widget
+  and letting `Screen._reset_focus` pick an accident of the DOM) is unreachable here, not
+  merely ordered around. Every close path (key, `esc`, outside click, entry press, resize,
+  focus loss) still runs the view's ONE shared `_hand_back_keyboard()` first — the structural
+  pin that the view holds exactly one `.screen.set_focus(` is re-checked, extended to the
+  widget file, and the closed strip sets `can_focus=False` so it can never park the keyboard
+  on an inert widget (the same parked-focus class F killed in the dock). `f5`/`f9` put any
+  open sheet away first; the blur door closes the menu WITHOUT dragging the keyboard back.
+* **No user trapped by the overlay.** The known hazard of the IDE pattern (an absolute sheet
+  hiding the controls beneath): the dismissal overlay starts BELOW the strip (the bar's titles
+  stay clickable while a menu is open — press a title to switch, the open title to close), a
+  press anywhere else in the body lands on the sheet and means ONLY "close" (nothing under it
+  is hit-tested: no cursor move, no button fired — pinned by click test), presses inside the
+  sheet stop at the sheet, and the overlay's height is trimmed by the strip's row so it never
+  reaches the window's bottom border / resize grip (absolute-child regions are NOT
+  parent-clipped — measured: untrimmed `height:100%` + `offset:0 1` bled one row onto the
+  border). Zero timers, zero pushed screens, zero lingering state after any close (pinned).
+* **Layout pass, re-derived from the live post-E/F tree.** The strip costs the editor body
+  ONE row, accounted INSIDE the editor (`MENUBAR_ROWS` from the widget): `AI_REGION_MIN_ROWS`
+  14 → **15** (= inline body 12 + status/hint 2 + strip 1), the width floor unchanged 72, and
+  the WM's `CHROME_ROWS`/`MINIMUM_SIZE` untouched (geometry.py's comment honoured; both
+  re-pinned in the moved test). Default 76×18 → **76×19** so the text area keeps its 13 rows
+  (measured: bar 1, text 13 at default, content 74×16 = floor+margin; 19 − 3 WM chrome − 3
+  bar/status/hint = 13 = what 18 − 3 − 2 was) and the default keeps a row of margin ABOVE the
+  floor instead of sitting on it (E's rejected posture). The strip is always present —
+  collapsing, never hideable: below `titles_width` (26 for the four English titles, measured
+  from the table) it yields the whole labels for a single `Menu` chip door to the SAME sheets;
+  whole-or-absent, never a truncated word (pinned by a width sweep across every reachable
+  window width plus a forced-threshold collapse leg, since the 30-column WM floor currently
+  keeps 26 above it — the branch is live for longer locales and the IDE port).
+* **A DOM experiment that FAILED and why the shape is pinned (measured, not theorised).**
+  Wrapping `#editor-main`/status/hint in a `#editor-body` container (to scope the overlay)
+  added a THIRD hop to the bubbled `Changed` path (area→main→body→view), while E's settle
+  chain (`area.call_later → view.call_later`) only ever outlasts TWO hops — a late `Changed`
+  landed after `_load_settled` and a freshly opened buffer lied "modified" (reproduced: the
+  region's own `test_opening_always_lands_clean` failed). The strip is therefore a SIBLING
+  row and the overlay an absolute sibling positioned by `offset: 0 1`, leaving the settle
+  machine the exact pump shape E's fix was written for (the CSS comment in `view.py` records
+  this; 8.2.8 has no `top`/`left` for widget CSS — measured).
+* **Tests.** `tests/test_menubar.py` NEW, 28 tests: geometry (floor arithmetic + untouched WM
+  constants, one-row strip, 13 text rows at default, dock opens at the new floor and refuses
+  one row below naming the raise, zero columns cost); the width sweep (whole-or-absent titles/
+  Menu/hint at every reachable width + forced collapse + anchored door; sheet rows whole; the
+  sheet's width derived from the table); the key routing (closed menu is DARK: document keys,
+  f5/f9, esc-note exactly as shipped, the closed bar not even focusable; open: arrows walk +
+  wrap + clamp, enter runs the mapped action, esc closes; every close door lands the keyboard
+  on the text and the next f12/f5/printable reaches the window — the owner-repro pattern;
+  outside click dismisses with cursor/text/region untouched, hit-tested through
+  `get_widget_at`; title press switches/toggles; the structural pin that the sheet holds no
+  focusable widget); the action map (every item names a real `action_*` on its table, every
+  chord derived — shift-skip live — activation spied to the SAME method, chordless browsing
+  touches no buffer/dirty/history); hygiene (the widget source holds no timer/worker/import-
+  acquisition/push_screen; exactly one `.screen.set_focus(` in the view and none in the
+  widget; all five close doors leave no overlay/selection/tabbable state; a modal declines the
+  door); hint-consistency (every `ctrl+X word` claim in the hint line must match a real
+  `EditorView.BINDINGS` entry through the same derivation, plus the §23-shape planted-drift
+  probe — the class written against the pre-fix string, which it catches); and the real-pty
+  leg (raw `ESC[24~` opens the File sheet — asserted with the sheet-only needle
+  `Save As`, negative-checked before the press — `ESC` closes, printables paint in the
+  document after the close, the palette still answers, exit 0). Retargeted pins,
+  by name, none deleted or weakened: `test_ai_region.RegionFloorsTest.
+  test_the_floor_arithmetic_matches_its_two_sources` (14 → derived 15, now also pinning
+  `CHROME_ROWS=3` and `MENUBAR_ROWS=1`), `test_registry`'s audited `editor` default (76,18 →
+  76,19, docstring rewritten to name the strip's row) and
+  `test_terminal_and_editor_open_at_their_spec_sizes_fully_on_screen` (same number). Targeted
+  runs, this tree, Ollama listening: arch+registry+menubar+ide **Ran 203, OK** (670 s);
+  editor+ai+ai_inline+settings_app+apps+session+i18n **Ran 362, OK** (1142 s);
+  wm+workspace+settings+ssh_caps+tiles+calculator **Ran 299, OK** (1305 s). The owner-gated
+  full pass, idle box, Ollama left listening:
+  **`Ran 2263 tests in 4069.950s — OK (skipped=1)`** — the skip is the pre-existing
+  `test_version` source-tree entry alone; the known region flake did NOT fire on the idle
+  pass. Reconciliation: **2237** (the chunk-F commit-message total, named as remembered —
+  the pre-change full suite was deliberately NOT re-measured, per the owner's ruling; my own
+  first baseline attempt overlapped concurrent edits and was discarded as contaminated)
+  **+ 26** new menubar tests **= 2263, exact**; 2 hint-consistency tests then landed after
+  that pass (with a one-string hint fix below and one stale comment), re-verified targeted:
+  menubar+editor+i18n+architecture **Ran 197, OK** (650 s). A confirming full-suite pass on
+  the final tree (expected 2265) is the owner's call.
+* **A pre-existing user-visible lie found BY the derivation, fixed with a pin.** The
+  hand-typed hint line said `ctrl+] prev · ctrl+6 next` while the live BINDINGS run
+  `ctrl+] → find_next` and `ctrl+6/^ (0x1E) → find_previous` — two chords, both words
+  swapped; the sheet, deriving from the table, could not print the same lie, which is what
+  exposed it. Corrected to `ctrl+] next · ctrl+6/^ prev`; the README editor-keys row re-worded
+  to match; `MenuBarHintConsistencyTest` guards every hint claim against the bindings (the
+  hint must stay one marked literal per §21, so this consistency is test-guarded, not
+  derived-by-construction — the probe case proves the guard bites on the exact old string).
+* **Pre-existing flake found, recorded, NOT papered over.** During the region re-runs,
+  `RegionInlineFlowTest.test_the_editor_keeps_working_while_the_request_runs` (and once
+  `test_apply_refuses_after_any_change_and_names_the_fix`) failed INTERMITTENTLY. Proven NOT
+  this chunk: with the strip's `yield` line removed the failure still fired (2/12), and on the
+  **untouched HEAD tree** (`git show HEAD:...` files swapped in, then restored) it fired 1/12.
+  Mechanism (headless, standalone): the send-time double-Enter guard is a *pump-order*
+  invariant under `IsolatedAsyncioTestCase`'s debug-mode scheduling pressure — the same
+  class as the recorded 2026-12-05 `test_wm` mount race (UNFIXED, future chunk, test-harness
+  lane). Instrumented runs (14×, tracing `on_input_submitted`/`on_ai_region_inline_sent`)
+  always showed the guard holding (`sub, busy=True, 'second'` blocked) yet the failure still
+  fired uninstrumented — a heisenbug on the harness side. Disposition: recorded here with
+  reproduction odds, no assertion changed, no sleep added; the inline latch is E/F chunk
+  territory and out of this chunk's scope.
+* **Out of scope, found and NOT built (no existing action path exists to call):** New buffer/
+  window file (`EditorView` has no `action_new` — the IDE app does), **maximise** (WM-implemented but
+  deliberately unbound — `test_architecture` pins that ruling; a menu item would silently undo
+  it), font/zoom, show-line-numbers toggle (a compose-time face setting, no live action), tabs/
+  buffers, and anything reaching another app (settings/theme) — §1 rule 4: no app-to-app calls.
+
+
 ## Post-release defect fix — the AI region's close-focus loss: one shared hand-back, the decision caret, the variant audit (2026-12-06)
 
 * **The defect, measured.** Owner report: `f9` chat → `f9` close → the window answers NOTHING —
