@@ -7,6 +7,49 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release feature — the right-docked AI region: one column, two modes, the blank-control fix (2026-12-05)
+
+* **What shipped.** `widgets/ai_region.py` — the editor's AI presentation is now ONE region
+  docked right of the text (`#editor-main` hosts text + region side by side; status and hint
+  keep their rows and the text keeps every row it had). `f5` opens it in **inline** mode,
+  `f9` in **chat** mode; the same key closes, `esc` closes, and a switch cancels the other
+  mode's in-flight worker by exact group (`editor-ai`, `editor-ai-status`,
+  `editor-ai-inline`). The chat body is the unchanged `AiChatPanel` (same messages, same
+  host-side `Insert` seam, same one undo); the inline body is an instruction field (Enter
+  sends — capture and revision pin are taken AT SEND), a one-line status, the stdlib-`difflib`
+  unified diff in-region, and whole-labelled `Apply`/`Reject` buttons plus `a`/`r` priority
+  keys while the region holds the keyboard — keys and buttons post the SAME message into the
+  SAME handler. All B2 invariants crossed unchanged (4000-char cut with the coordinates,
+  pin-refusal by notification naming the re-invoke, one `TextArea.replace` = one undo, 60 s
+  bound, `options.num_predict`, worker-drop on close/switch/buffer-move,
+  data-not-instructions); `services/ai.py`'s request logic took zero changes, as ruled. The
+  fullscreen inline prompt + review modal are retired and `widgets/ai_review.py` deleted (no
+  consumer after E — §2's rule; the region is the piece the IDE port will mount).
+* **The blank-control fix, at its source.** The owner's screenshot had a real structural
+  cause: B1's `AiChatPanel` banded its `Button`s (three-row boxes: block borders + centred
+  label) in a `height: 1` row — the label survived by layout luck. Both bodies now reserve
+  the full button box (panel floor 7 → 8), the dock's fixed 40 columns size the row so two
+  labelled buttons always fit (33 ≤ 38 usable), and a sweep test pins the rule for every
+  size the floors admit: a control paints its label whole or does not appear.
+* **Two races the harness caught and the chunk fixed.** The post-load settle chained on the
+  wrong pump (area vs view) and could leave a freshly-opened buffer lying "modified" — now
+  chained through both; and the region's one-in-flight latch now closes synchronously at
+  send, not downstream in the view (the token/entry gates always kept the BUFFER safe; the
+  fix makes "one request" a guarantee instead of queue luck).
+* **Derived floors, one default moved.** Opening needs view content ≥ 72×14 — `REGION_COLS`
+  (40) + §14's 32-wide window minimum (restated in the view, the pair pinned by test), and
+  the inline body's whole-box 12 + status/hint. The editor's `default_size` moved 64×16 →
+  76×18 (registry audit table moved with it): a default window whose first f5 answers "widen"
+  ships the feature closed. No settings keys joined.
+* **Tests.** New `tests/test_ai_region.py` (26: floors and their arithmetic, no-vertical-
+  squeeze, mode switches and exact-group cancellation, send-time capture, key/button shared
+  paths, one undo, pin refusal, the label sweep, the real-pty f5/f9 leg);
+  `tests/test_ai_inline.py` 47 → 25 (the pure/transport half kept untouched, the retired
+  surface classes replaced by name in the region suite); `tests/test_ai.py`'s panel desktop
+  class and two neighbours ported to the region contract (extended by name, none deleted).
+  Full suite: reported with the chunk's tail below, gated on the owner's idle-box go-ahead.
+
+
 ## Post-release feature — inline AI edits in the editor: f5, the diff review, the folded Chunk A (2026-12-05)
 
 * **What shipped.** `f5` in the editor window is the inline AI door. It captures the target — the

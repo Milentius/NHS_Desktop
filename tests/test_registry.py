@@ -162,10 +162,13 @@ class RegistryShapeTest(unittest.TestCase):
         read together (measured, in `tests/test_settings_app.py`'s 80×24 desktop test and bare
         mounts down to 46×13); and §11 Phase B1 added the two daily-driver windows: `terminal`
         `(72, 20)` — wide enough for `ls -l`/`git status` output not to wrap and tall enough to
-        keep a prompt above the scrollback — and `editor` `(64, 16)` — wide and tall enough for
-        text, status, hint and the `f9` AI chat region's own floor (48×7 + chrome) to coexist
-        without the panel ever declining on a default window (measured in `tests/test_ai.py`'s
-        desktop suite). The WM's clamp still has the last word on smaller terminals. The
+        keep a prompt above the scrollback — and §11 Phase B1 sized `editor` for its AI panel,
+        which §11 Phase E re-audited for the right-dock: `(76, 18)` is the region's floor
+        (`AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS` = 72×14, derived from `REGION_COLS` 40 +
+        §14's 32-wide window minimum, and the inline body's whole-button-box 12 + status/hint)
+        plus a margin, so the docked region — inline `f5` and chat `f9` in one column — opens on
+        a default window instead of declining on first use (measured in `tests/test_ai_region.py`).
+        The WM's clamp still has the last word on smaller terminals. The
         overrides are named here, in the test: one an audit forgot is how §14's single source
         drifts. Every other spec keeps the WM's decision.
 
@@ -183,7 +186,7 @@ class RegistryShapeTest(unittest.TestCase):
             "ide": (76, 22),
             "settings": (64, 18),
             "terminal": (72, 20),  # §11 Phase B1 (window defaults)
-            "editor": (64, 16),    # §11 Phase B1 (window defaults, f9 panel floor)
+            "editor": (76, 18),    # §11 Phase E (window defaults, right-dock floor; B1 had 64×16)
             "calculator": (48, 24),  # post-release 2026-12-03 (the 4×5 key grid + history strip)
             "system": (64, 26),    # post-release 2026-12-04 (boxed 2×2 pass 2; was the pass-1
                                    # (56, 23) text-and-bars ladder — the boxes need two columns
@@ -338,14 +341,16 @@ class SpecGeometryTest(DesktopAppTest):
         self.assertIsInstance(record.content, PlaceholderBody)
 
     async def test_terminal_and_editor_open_at_their_spec_sizes_fully_on_screen(self):
-        """§11 Phase B1's two per-app defaults, through the real registry door (100×30 desktop —
-        roomy, so this proves the numbers themselves, not a clamp): terminal (72, 20) and editor
-        (64, 16) open at size, and the cascade keeps both windows whole inside the layer."""
+        """§11 Phase B1's per-app defaults through the real registry door (100×30 desktop —
+        roomy, so this proves the numbers themselves, not a clamp): terminal (72, 20) and
+        §11 Phase E's re-audited editor (76, 18) — the right-dock floor (72×14) plus margin,
+        so f5/f9 open the region on a DEFAULT window instead of declining — and the cascade
+        keeps both windows whole inside the layer."""
         terminal = await self.workspace.context.open_app("terminal")
         editor = await self.workspace.context.open_app("editor")
         await self.pilot.pause()
         self.assertEqual((terminal.record.cols, terminal.record.rows), (72, 20))
-        self.assertEqual((editor.record.cols, editor.record.rows), (64, 16))
+        self.assertEqual((editor.record.cols, editor.record.rows), (76, 18))
         area_cols, area_rows = self.manager.area
         for record in (terminal.record, editor.record):
             self.assertGreaterEqual(record.x, 0)
@@ -389,17 +394,18 @@ class FloorSpecGeometryTest(DesktopAppTest):
             self.assertLessEqual(x + cols, area_cols)
             self.assertLessEqual(y + rows, area_rows)
         # Two cells side by side: 40×22 each. Content 38×19 — usable text/output areas — and the
-        # AI panel declines to open in that half-cell width (its own floor is 48 columns), which
-        # is the honest shape of “everything still works at the floor”: the window works, the
-        # optional region says no rather than overlaying anything.
+        # AI region (§11 Phase E floor: dock column + the editor's own minimum) declines to open
+        # in that half-cell width, which is the honest shape of “everything still works at the
+        # floor”: the window works, the optional dock says no rather than crushing the editor.
         for record in (terminal.record, editor.record):
             cols, rows = content_size(record.cols, record.rows)
             self.assertGreaterEqual((cols, rows), (36, 16), "content stays usable tiled")
         view = editor.record.content
-        self.assertIsNone(view._ai_panel)
+        self.assertIsNone(view._region.mode)
         await self.pilot.press("f9")
         await self.pilot.pause()
-        self.assertIsNone(view._ai_panel, "the panel declines inside a 40-column tile, never overlays")
+        self.assertIsNone(view._region.mode,
+                          "the region declines inside a 40-column tile, never overlays")
         self.assertTrue(any("widen" in note.lower() for note in view.notes))
 
 

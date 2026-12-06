@@ -773,11 +773,19 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         #    enabled=False that would say "AI is off" is gone from what the new window sees.
         await self.workspace.context.open_app("editor")
         await self.pilot.pause()
-        editor = self.workspace.window_manager.record_for_app("editor").content
+        manager = self.workspace.window_manager
+        record = manager.record_for_app("editor")
+        # E's dock floor needs the wider window (the panel behaviour is the region's test).
+        from nhsd.apps.editor.view import AI_REGION_MIN_COLS
+        manager.apply_desired(record, record.x, record.y, AI_REGION_MIN_COLS + 4, 22)
+        await self.pilot.pause()
+        editor = record.content
         await self.pilot.press("f9")
         self.assertTrue(
-            await wait_until(lambda: editor._ai_panel is not None, self.pilot, timeout=5),
-            "the editor f9 panel never mounted",
+            await wait_until(
+                lambda: editor._region is not None and editor._region.mode == "chat",
+                self.pilot, timeout=5),
+            "the editor f9 chat region never opened",
         )
         panel = editor._ai_panel
         self.assertTrue(

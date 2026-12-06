@@ -41,16 +41,19 @@ from nhsd.util.text import fit, strip_control
 #: The panel's own usability floor — **its** minimum, separate from the app's (§2: the panel must
 #: decline to appear rather than squeeze or overlay anything already in the window). 48 columns is
 #: the width at which the prompt box still shows a readable stretch of question *and* the two
-#: labelled buttons plus a one-line note clear their labels; 7 rows is every part once with a
-#: 3-row answer: note, prompt, response, buttons, and the button row's own padding. The consumer
-#: (`EditorView.action_toggle_ai`) checks these against the window's content area — below the
-#: floor it says *widen the window* and opens nothing.
+#: labelled buttons plus a one-line note clear their labels; **8 rows** is every part once with a
+#: whole button box (note 1 + prompt 3 + response ≥1 + the three-row button row — E's blank-control
+#: fix raised this from 7, because 7 only ever fitted by clipping the buttons' last row). The
+#: consumer since E is the region's floor check in `apps/editor/view.py` (`AI_REGION_MIN_ROWS`
+#: 14 ≥ 8 with room for the inline body): below it the dock refuses to open and says *widen or
+#: raise the window*.
 AI_PANEL_MIN_COLS = 48
-AI_PANEL_MIN_ROWS = 7
+AI_PANEL_MIN_ROWS = 8
 
-#: Rows the mounted panel occupies inside the editor's vertical flow (matches DEFAULT_CSS below);
-#: the view adds its own fixed rows on top when it decides whether the panel fits.
-PANEL_ROWS = 7
+#: Rows the mounted panel occupies inside the editor's vertical flow — since E this is the
+#: dock's column height (1fr of the region); the number stays aligned with DEFAULT_CSS's body
+#: minimum (E raised both 7 → 8: one row of response plus the full button box, no clipping).
+PANEL_ROWS = 8
 
 #: The placeholder is an example, not an instruction: one short question line.
 _PLACEHOLDER = _("Ask the local model…")
@@ -89,7 +92,8 @@ class AiChatPanel(Vertical):
 
     DEFAULT_CSS = """
     AiChatPanel {
-        height: 7;
+        height: 8;  /* E: the body's honest minimum — note 1 + prompt 3 + response 1 +
+                       the whole three-row button box (inside the region this is 1fr) */
         width: 1fr;
         padding: 0 1;
         background: $surface;
@@ -106,9 +110,14 @@ class AiChatPanel(Vertical):
         height: 1fr;
         margin: 0 1;
     }
+    /* §11 Phase E, the blank-control fix at its source: B1's `height: 1` band clipped the
+       three-row Button box (tall border + centred label) to a partial row — at the widths/
+       heights the right-dock introduced, that clip is what painted an UNLABELED highlight
+       (the owner's screenshot). The row now reserves the full box: a button either shows
+       its label whole or the panel is too small to open at all (the view's floor). */
     AiChatPanel > #ai-buttons {
         width: 1fr;
-        height: 1;
+        height: 3;
     }
     AiChatPanel > #ai-buttons > Button {
         margin-right: 1;

@@ -2300,3 +2300,61 @@ supports (without merely failing to refute) the load-flake reading: the solo idl
 The recorded candidate fix (a settle in the harness's `open_window`) still stands as the
 harness lane's to take, and the finding stays OPEN until it is applied — a race that needs
 a loaded box to fire is a race that can fire in a user's face.
+
+## Post-release feature — the right-docked AI region (f5/f9), the blank-control fix — 2026-12-05
+
+**What.** §11 Phase E re-presents the editor's AI surfaces exactly once: `widgets/ai_region.py`
+docks ONE 40-column region to the RIGHT of the text (`#editor-main` = `Horizontal(area,
+region)`; status and hint keep their rows) and hosts both modes — `f9` chat (the unchanged
+`AiChatPanel` instance relocated inside it: same messages, same Insert seam, same one undo),
+`f5` inline (instruction field sends on enter, one status line, the `difflib` unified diff
+in-region with whole-labelled `Apply`/`Reject` buttons plus `a`/`r` priority keys while the
+region holds the keyboard). Same key closes, `esc` closes, switching cancels the other mode's
+worker by exact group. Every inline invariant crossed unchanged — send-time capture (±
+`ai.inline_context_lines`, 4000-char cut with the coordinate cut alongside), revision pin +
+refusal, `history.checkpoint()` + `TextArea.replace` as one undoable edit, the 60 s bound,
+`options.num_predict`, worker-drop on close/switch/buffer-move, data-not-instructions — and
+`services/ai.py`'s request logic took ZERO changes this chunk, as ruled. The fullscreen
+inline `PromptScreen` flow and `AiReviewScreen` are retired; `ai_review.py` was deleted (no
+consumer survives E — §2's rule; the reusable pieces moved into the region, which is what the
+IDE port will mount). Floors derived, not invented: `AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS`
+= 72×14 = `REGION_COLS`(40) + §14's 32-wide window minimum (restated, pair pinned), and the
+inline body's 12 rows-with-whole-button-box + 2; below it, opening declines with one
+notification and not one cell of the layout moves. The editor's own `default_size` moved
+64×16 → 76×18 (the audited registry table moved with it): a default window whose first f5 is
+a refusal ships the feature closed.
+
+**The blank-control finding (measured before fixed).** The owner's screenshot — narrow
+window, controls with no visible labels — is structural in B1's panel CSS: `#ai-buttons
+{ height: 1 }` bands Textual's THREE-row Button box (block borders, centred label); whether
+the label row survived was layout luck (headless probes: at some sizes the band shows the
+label, at others a blank highlight). Fixed at the source: the row reserves height 3 in both
+the panel (7 → 8 body minimum) and the region; the dock's fixed width makes labels
+structurally safe (2×16 buttons + margin = 33 ≤ 38 usable); and the sweep test pins the rule
+"every visible control paints its label whole, or does not appear" at every admitted size.
+The real-pty leg (100-col desktop, tiled window) showed the clip exactly as reported while
+headless sizes had been lucky — the P4 rule re-earned: byte-stream truth differs from
+region-arithmetic truth; the test strips escape sequences before matching painted words.
+
+**Two races the new harness caught, both fixed.** (1) `Changed` is handled by the VIEW's
+pump, but P6's post-load settle chained only on the AREA's queue — a single-chunk feed could
+settle BEFORE the last bubbled `Changed` and leave a fresh open lying "modified"; the settle
+now chains through both pumps (`area.call_later(lambda: self.call_later(_load_settled))`),
+and the suites wait on the honest condition. (2) the region's second-Enter guard read a
+latch the view set downstream — two rapid Enters could both ask; the region now latches
+synchronously at send and the view releases it on every decline path.
+
+**Evidence (targeted runs, this tree).** One process over every suite E's surface or fixes
+touch — `test_ai`, `test_ai_inline`, `test_ai_region`, `test_editor`, `test_registry`,
+`test_settings`, `test_settings_app`, `test_architecture`, `test_i18n`, `test_session`,
+`test_apps`, `test_files`, `test_filemanager`: **Ran 773, OK** (1588 s; the two timing-gate
+fixes below — pinned window conditions, unchanged thresholds — are in that pass, paired
+control included). Before it: `tests.test_ai_region` **Ran 26 OK** standalone (includes the
+real-pty f5/f9 leg); `tests.test_ai + tests.test_settings_app` **Ran 117 OK** (the B1 panel
+suite ported to the region contract by name, no assertion deleted or weakened);
+`tests.test_ai_inline` **Ran 25 OK** (pure/transport half untouched). The count arithmetic
+for the gated full run: B2's surface classes (overlay 4 + desktop 17 + pty 1 = 22) retired
+from `test_ai_inline` (47 → 25) and the region suite adds 26 → expected **Ran 2218 − 22 + 26
+= 2222**. The owner-gated full pass, same day, Ollama left listening per ruling: **`Ran 2222
+tests in 3915.021s — OK (skipped=1)`** — the skip is the pre-existing `test_version`
+source-tree entry alone; the three live AI tests ran, the reconciliation closes exactly.

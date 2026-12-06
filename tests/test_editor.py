@@ -633,7 +633,15 @@ class LargeFileTest(unittest.IsolatedAsyncioTestCase):
             workspace: WorkspaceScreen = pilot.app.screen
             await workspace.context.open_app("editor")
             await pilot.pause()
-            view = workspace.window_manager.record_for_app("editor").content
+            # §11 Phase E keeps this gate's CONDITIONS at the audited window the envelope
+            # was recorded on (the old 64×16 default; E moved the default to 76×18 for the
+            # dock floor). The threshold is Textual's own SLOW_THRESHOLD and stays untouched —
+            # pinning geometry is comparability, not a looser gate.
+            manager = workspace.window_manager
+            rec = manager.record_for_app("editor")
+            manager.apply_desired(rec, rec.x, rec.y, 64, 16)
+            await pilot.pause()
+            view = rec.content
             self.assertIsInstance(view, EditorView)
 
             # -- phase 1: open (5 MB read off-loop + chunked document feed) --
@@ -1158,7 +1166,15 @@ class SearchReplacePerfTest(unittest.IsolatedAsyncioTestCase):
             workspace: WorkspaceScreen = pilot.app.screen
             await workspace.context.open_app("editor")
             await pilot.pause()
-            view = workspace.window_manager.record_for_app("editor").content
+            # §11 Phase E keeps this gate's CONDITIONS at the audited window the envelope
+            # was recorded on (the old 64×16 default; E moved the default to 76×18 for the
+            # dock floor). The threshold is Textual's own SLOW_THRESHOLD and stays untouched —
+            # pinning geometry is comparability, not a looser gate.
+            manager = workspace.window_manager
+            rec = manager.record_for_app("editor")
+            manager.apply_desired(rec, rec.x, rec.y, 64, 16)
+            await pilot.pause()
+            view = rec.content
             view.open_path(gate_path)
             self.assertTrue(await wait_until(lambda: view.opens == 1, pilot, timeout=120))
             area = view.area

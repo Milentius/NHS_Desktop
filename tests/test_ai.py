@@ -58,7 +58,7 @@ from nhsd.services.ai import (
     AiErrorKind,
 )
 from nhsd.settings import AiSettings
-from nhsd.widgets.ai_chat import AI_PANEL_MIN_COLS, AI_PANEL_MIN_ROWS, AiChatPanel
+from nhsd.widgets.ai_chat import AiChatPanel
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
 from tests.helpers import close_nhsd_handlers, wait_until
 from tests.test_editor import desktop_env  # the editor suite's own throwaway-XDG recipe
@@ -577,7 +577,15 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
         window = await self.workspace.context.open_app("editor")
         self.assertIsNotNone(window)
         await self.pilot.pause()
-        view = self.workspace.window_manager.record_for_app("editor").content
+        # §11 Phase E: the dock floor (AI_REGION_MIN_COLS x ROWS) is wider than the WM's
+        # default window, so chat tests size the window the way the tiling record does —
+        # the panel's behaviour below this size is the FLOOR TEST's subject, not these.
+        manager = self.workspace.window_manager
+        record = manager.record_for_app("editor")
+        manager.apply_desired(record, record.x, record.y,
+                              editor_view_module.AI_REGION_MIN_COLS + 4, 22)
+        await self.pilot.pause()
+        view = record.content
         view.open_path(path)
         self.assertTrue(await wait_until(lambda: view.opens == 1, self.pilot, timeout=10))
         return view
@@ -620,10 +628,16 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
         return mock.patch.object(editor_view_module, "AiService", Injected)
 
     async def _panel(self) -> AiChatPanel:
+        # §11 Phase E: the panel is the region's permanent chat child — "open" now means the
+        # region is DISPLAYED in chat mode (the mode gate replaces B1's mounted/destroyed
+        # identity), and the extra pause lets `show_mode`'s call_later focus land (P4 rule).
         self.assertTrue(
-            await wait_until(lambda: self._view()._ai_panel is not None, self.pilot, timeout=5),
-            "the panel never mounted",
+            await wait_until(
+                lambda: (r := self._view()._region) is not None and r.mode == "chat",
+                self.pilot, timeout=5),
+            "the chat region never opened",
         )
+        await self.pilot.pause()
         return self._view()._ai_panel
 
     def _view(self) -> EditorView:
@@ -637,12 +651,14 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_f9_toggles_the_panel_open_and_closed(self) -> None:
         view = await self._open_editor()
-        self.assertIsNone(view._ai_panel)
+        self.assertIsNone(view._region.mode, "the region starts closed")
+        self.assertFalse(view._region.display)
         await self.pilot.press("f9")
         panel = await self._panel()
         self.assertIsNotNone(panel.query_one("#ai-prompt", Input))
         await self.pilot.press("f9")
-        self.assertTrue(await wait_until(lambda: view._ai_panel is None, self.pilot, timeout=5))
+        self.assertTrue(await wait_until(lambda: view._region.mode is None, self.pilot, timeout=5))
+        self.assertFalse(view._region.display, "the same key that opened the region closes it")
 
     async def test_f9_from_inside_the_prompt_field_still_toggles(self) -> None:
         """The focused `Input` consumes printables only; f9 bubbles like f2/f8 do (the claim)."""
@@ -651,7 +667,7 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
         panel = await self._panel()
         self.assertIs(self.app.focused, panel.query_one("#ai-prompt", Input))
         await self.pilot.press("f9")
-        self.assertTrue(await wait_until(lambda: view._ai_panel is None, self.pilot, timeout=5))
+        self.assertTrue(await wait_until(lambda: view._region.mode is None, self.pilot, timeout=5))
 
     async def test_the_prompt_regains_focus_when_clicked_back_after_clicking_the_text(self) -> None:
         """The owner's report, pinned: f9 → click away to the text → click the prompt back → type;
@@ -691,34 +707,36 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
             "sos", view.area.text, "and none of them leak into the document behind the panel"
         )
 
-    async def test_the_panel_hides_nothing_it_besides_the_text_area(self) -> None:
+    async def test_the_region_docks_right_and_hides_nothing(self) -> None:
+        """§11 Phase E replaced B1's below-dock: the region takes COLUMNS from the text and
+        ROWS from nothing — the old contract (panel below text, above status) becomes this."""
         view = await self._open_editor()
         await self.pilot.press("f9")
         await self._panel()
-        children = list(view.children)
-        panel = view._ai_panel
-        self.assertIn(panel, children)
-        self.assertLess(
-            children.index(view.area), children.index(panel), "the panel sits below the text"
-        )
-        self.assertLess(
-            children.index(panel),
-            children.index(view.query_one("#editor-status", Static)),
-            "status and hint keep their rows below the panel",
-        )
+        area, region = view.area, view._region
+        self.assertTrue(region.display)
+        self.assertEqual(
+            area.region.y, region.region.y, "the region docks beside the text, not below it")
+        self.assertGreaterEqual(region.region.x, area.region.right - 1,
+                                "the region sits right of the text")
+        self.assertIsNotNone(view.query_one("#editor-status", Static))
         self.assertIsNotNone(view.query_one("#editor-hint", Static))
 
-    async def test_the_panel_declines_to_open_below_its_minimum_and_names_the_fix(self) -> None:
+    async def test_the_region_declines_to_open_below_its_floor_and_names_the_fix(self) -> None:
         view = await self._open_editor()
         manager = self.workspace.window_manager
         record = manager.record_for_app("editor")
-        # A window whose content is narrower than the panel floor (the 46x13-class case):
-        manager.apply_desired(record, record.x, record.y, AI_PANEL_MIN_COLS - 6, 12)
+        # A window narrower than the dock floor (region column + the editor's WM minimum):
+        manager.apply_desired(record, record.x, record.y,
+                              editor_view_module.AI_REGION_MIN_COLS - 8, 22)
         await self.pilot.pause()
         before_notes = len(view.notes)
+        area_before = view.area.region
         await self.pilot.press("f9")
         await self.pilot.pause()
-        self.assertIsNone(view._ai_panel, "below the panel's own minimum it does not open")
+        self.assertIsNone(view._region.mode, "below the floor the region does not open")
+        self.assertFalse(view._region.display)
+        self.assertEqual(view.area.region, area_before, "and the layout never moved")
         self.assertEqual(len(view.notes), before_notes + 1, "one notification, one line")
         self.assertTrue(
             any("widen" in note.lower() for note in view.notes),
@@ -837,11 +855,16 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
             prompt.post_message(Input.Submitted(prompt, "ask"))
             await self.pilot.pause()
             await self.pilot.press("f9")  # toggle closed mid-request
-            self.assertTrue(await wait_until(lambda: view._ai_panel is None, self.pilot, timeout=5))
+            self.assertTrue(await wait_until(lambda: view._region.mode is None,
+                                             self.pilot, timeout=5))
             await self.pilot.pause(0.3)
-            self.assertIsNone(
-                view._ai_panel, "a closed panel never re-appears with a stale answer"
+            self.assertEqual(
+                panel.response_text, "",
+                "a closed region clears its surface (B1's fresh-reopen rule) and the late "
+                "answer repaints nothing",
             )
+            await self.pilot.pause(0.5)
+            self.assertEqual(panel.response_text, "", "the discarded answer never returns")
 
     async def test_closing_the_window_mid_request_leaves_no_inflight_thread_and_no_child(
         self,

@@ -42,11 +42,15 @@ SPEC = AppSpec(
     glyphs=("e", "✎"),
     factory=create,
     accepts_path=True,  # §11 P14: "Open with…" lists this app; the window answers request_path()
-    # §11 Phase B1: 64×16 is the size at which the *window's own parts* read together: the text,
-    # the status line, and the hint line now naming three f-keys — and the `f9` AI chat region
-    # (48 usable columns, 7 rows, plus the status/hint/text minimum: `widgets/ai_chat.py`). The
-    # WM clamp still owns small terminals, and this changes no geometry constant (§7's one place).
-    default_size=(64, 16),
+    # §11 Phase B1: 64×16 was the size at which the *window's own parts* read together (text,
+    # status, hint, the f9 panel). §11 Phase E re-audited it: the right-docked region needs
+    # AI_REGION_MIN_COLS (72) × AI_REGION_MIN_ROWS (14) of VIEW content, and a default window
+    # whose first f5/f9 is a refusal is a default that ships its feature closed. 76×18 = the
+    # dock floor with a two-column/two-row margin, still inside §14's 80×24 desktop floor and
+    # above the WM's 32×8 minimum; the WM clamp still owns small terminals, and this changes
+    # no geometry constant (§7's one place). The audited table in tests/test_registry.py moves
+    # with it — the pair is pinned there exactly as B1's 64×16 was.
+    default_size=(76, 18),
 )
 
 __all__ = ["SPEC", "TITLE", "EditorView", "create"]

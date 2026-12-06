@@ -107,8 +107,8 @@ separate; the workspace screen is the broker between them.
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
 | Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+^` / `ctrl+]` · `ctrl+end` (classic control bytes; literal search, no regex) |
 | Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → Editor; dictionaries from the machine); `f8` on an underlined word asks suggestions |
-| Editor: AI chat panel | — | `f9` toggles the prompt/answer region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); local Ollama only, off until Control Panel → AI enables it; too-small windows decline with a note |
-| Editor: AI inline edit | select text (or park the cursor) and press `f5` | one prompt asks what to change (`esc` cancels, nothing is sent); the answer comes back on a worker while the editor stays usable, and a **diff review** opens: `a` applies (one `ctrl+z` reverses it), `r`/`esc` change nothing. The apply is refused if the document moved since the proposal; markdown fences are stripped from small-model answers. Shares Control Panel → AI (`f5` is editor-local: the IDE binds no f5) |
+| Editor: AI region | — | `f9` toggles the chat mode of the **right-docked** region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); local Ollama only, off until Control Panel → AI enables it; windows below the dock floor decline with a note and the layout never moves |
+| Editor: AI inline edit | select text (or park the cursor), press `f5` | the same right-docked region switches to **inline** mode: the instruction field sends on `enter` (`esc` closes; typing while it thinks asks nothing); the answer returns in-region as a unified diff — real `Apply`/`Reject` buttons plus `a`/`r` keys — while the editor keeps every row. One `ctrl+z` reverses an apply; a document change since sending refuses the apply outright; markdown fences are stripped from small-model answers. Both keys are editor-local (the IDE binds neither f5 nor this f9 shape) |
 | Switch workspace | click a `[n]` chip in the taskbar's bottom-right cluster | `ctrl+pageup` / `ctrl+pagedown` (the classic-wire pair); `alt+1..9` on kitty-protocol clients |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
 | Terminal: run a line (line face) | — | type, `enter`; `ctrl+d`/`exit` ends the shell and the window |
@@ -384,6 +384,22 @@ names the endpoint itself reports — verbatim from `/api/tags` (a bounded wait 
 it probes; an offline or empty endpoint falls back to free text with the reason on one line),
 §6's discovery rule, third application. Spellcheck's default also flipped **off** in
 this change, so a first-time clone opens without red underlines.
+
+And §11 Phase B2 opened the **inline edit** door and Phase E gave it its right home: `f5`
+docks one AI region to the RIGHT of the text (`widgets/ai_region.py`, one column of
+`REGION_COLS`, outside the app package like the chat panel so the later IDE port re-uses the
+same class) with two modes — `f5` inline, `f9` chat, same key closes, `esc` closes. The
+instruction field sends on enter; the request runs on its own worker through the unchanged
+`services/ai.py` door (system instruction + the range framed as data, 60 s bound) while the
+editor keeps working; the answer is never inserted automatically — it lands as an in-region
+unified diff (`difflib`) with whole-labelled `Apply`/`Reject` buttons plus `a`/`r` keys while
+the region holds the keyboard. Apply re-checks the revision pin against the live document and
+refuses on any drift, naming the re-invoke; unchanged, it is one `TextArea.replace` — one
+undo, dirty like a keystroke. The dock takes COLUMNS and never rows: the editor keeps its
+exact height, below the floors opening refuses with one notification and nothing moves, and
+no control can ever paint unlabeled — the button row reserves the full three-row Button box,
+the defect that closed B1's panel band and motivated this chunk (§0g's investigation record;
+`tests/test_ai_region.py` sweeps every supported width).
 
 **Settings — the Control Panel** (`ctrl+g`, registry id `settings`) is the config schema wearing a
 UI (§6: "the settings app is the primary editor"). Post-P23 it is a panel, not a list: a category

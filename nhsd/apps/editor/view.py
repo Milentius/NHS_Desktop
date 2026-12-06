@@ -48,26 +48,39 @@ own floor the toggle declines and says *widen the window*; if the assistant is o
 silent, the panel still opens and says exactly why in one line. Nothing — prompt, answer, URL
 credentials — is ever written to disk or logged.
 
-§11 Phase B2 adds **inline AI edits** on the same rules (design and record:
-`docs/ai-integration.md` §0f). `f5` — free at every layer the key travels through, wire-verified
-over a real pty at `TERM=xterm` before it was bound — captures the target: the live selection,
-or when the cursor is collapsed (`selection.start == selection.end`; the TextArea has no
-`has_selection`), the cursor line ± `ai.inline_context_lines`, hard-cut at
-`services.ai.MAX_INLINE_CONTEXT_CHARS` with the range end cut alongside the text. A
-`PromptScreen` then asks for the instruction (esc cancels cleanly, nothing sent), and the request
-runs on its own exclusive worker (`editor-ai-inline`) through `AiService.inline_edit` — the SAME
-transport doors as chat, one system message (the user's `ai.inline_instruction`) plus the range
-framed as data, `options.num_predict`, the inline 60 s bound — over `asyncio.to_thread`, so the
-editor stays fully usable while the model works. The answer is **never** inserted automatically:
-`extract_replacement` strips a markdown fence if the model wrapped one, and the result opens
-`widgets/ai_review.py` — a focused modal painting the unified diff (`difflib`, stdlib) of the
-range with `a` apply / `r` reject / esc cancel. Apply re-checks the revision pin (hash of the
-whole document + range + buffer identity, taken at capture) against the live buffer and REFUSES
-on any drift; unchanged, it runs through `TextArea.replace` behind a history checkpoint — one
-`Edit`, **one undoable step**, dirty like a keystroke. A parked answer dies at the worker gate if
-the window closes or the buffer moves; failures and timeouts land as notifications, never as
-crashes, and the timeout line names the realistic local cause ("model did not respond in time —
-it may be loading; try again").
+§11 Phase B2 added **inline AI edits** (invariants and record: `docs/ai-integration.md` §0f)
+and §11 Phase E moved their presentation into the docked region below without touching one of
+the invariants. `f5` — free at every layer the key travels through, wire-verified over a real
+pty at `TERM=xterm` before it was bound — opens the region in inline mode; Enter in its
+instruction field captures the target AT SEND TIME: the live selection, or when the cursor is
+collapsed (`selection.start == selection.end`; the TextArea has no `has_selection`), the
+cursor line ± `ai.inline_context_lines`, hard-cut at `services.ai.MAX_INLINE_CONTEXT_CHARS`
+with the range end cut alongside the text. The request runs on its own exclusive worker
+(`editor-ai-inline`) through `AiService.inline_edit` — the SAME transport doors as chat, one
+system message (the user's `ai.inline_instruction`) plus the range framed as data,
+`options.num_predict`, the inline 60 s bound — over `asyncio.to_thread`, so the editor stays
+fully usable while the model works. The answer is **never** inserted automatically:
+`extract_replacement` strips a markdown fence if the model wrapped one, and what remains is
+the unified diff (`difflib`, stdlib) painted IN-REGION with real `Apply`/`Reject` buttons
+plus `a`/`r` priority keys while the region holds the keyboard — key and button post the same
+message into the same handler. `esc` closes; the same `f5` closes; opening `f9` switches modes
+and cancels the other mode's in-flight worker by exact group. Apply re-checks the revision pin
+(hash of the whole document + range + buffer identity, taken at send) against the live buffer
+and REFUSES on any drift; unchanged, it runs through `TextArea.replace` behind a history
+checkpoint — one `Edit`, **one undoable step**, dirty like a keystroke. A parked answer dies at
+the worker gate if the window closes, the mode switches, or the buffer moves; failures and
+timeouts land as notifications, never as crashes, and the timeout line names the realistic
+local cause ("model did not respond in time — it may be loading; try again").
+
+§11 Phase E is the region itself: `widgets/ai_region.py` docks RIGHT of the text, ONE column
+(`REGION_COLS`) hosting both modes — f5 inline, f9 chat, same key closes, the other's worker
+cancelled by exact group on a switch. The dock steals COLUMNS, never rows: the text area keeps
+its exact height whatever the region does (the below-dock squeeze this chunk retires), and
+below the floors (`AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS`, §14's 80×24 desktop can always
+dock) opening refuses with one notification and the layout never moves. The blank-control
+rule the E investigation earned: every visible control of the region keeps a readable label
+at every width it can appear at — the button row owns the FULL three-row Button box, and a
+control that cannot show its name is hidden, never clipped (`tests/test_ai_region.py`).
 
 Keys (also on the hint line): `ctrl+o` open, `ctrl+s` save, `ctrl+j` save as
 (`ctrl+shift+s` also answers on kitty-protocol terminals; classic control bytes cannot express
@@ -106,7 +119,7 @@ from typing import TYPE_CHECKING, Optional, Union
 
 from rich.markup import escape
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical
 from textual.selection import Selection
 from textual.widgets import Static
 from textual.worker import NoActiveWorker, get_current_worker
@@ -128,8 +141,14 @@ from nhsd.settings import AiSettings, EditorSettings
 from nhsd.util import osc52
 from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit, strip_control
-from nhsd.widgets.ai_chat import AI_PANEL_MIN_COLS, AI_PANEL_MIN_ROWS, AiChatPanel
-from nhsd.widgets.ai_review import APPLY, AiReviewScreen, REJECT
+from nhsd.widgets.ai_chat import AiChatPanel
+from nhsd.widgets.ai_region import (
+    MODE_CHAT,
+    MODE_INLINE,
+    REGION_COLS,
+    REGION_INLINE_MIN_ROWS,
+    AiRegion,
+)
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -200,17 +219,31 @@ SPELL_TIMEOUT_SECONDS = 3.0
 DIRTY_MARK = "[red]● " + _("modified") + "[/red]"
 CLEAN_MARK = "[green]○ " + _("saved") + "[/green]"
 
-# -- §11 Phase B1: the AI chat panel's place in the window ---------------------------------------
+# -- §11 Phase E: the right-docked AI region's floors --------------------------------------------
 #
-# The panel's own floor lives with the widget (`widgets/ai_chat.py`); what the *view* owns is the
-# rest of the vertical flow the panel must fit inside without hiding anything: the status row, the
-# hint row, and at least two rows of document (one to see, one to keep your place in). 4 + (7)
-# means the editor content area needs 11 rows: a 46×13-class window yields 10, so the panel
-# declines there by BOTH floors — exactly the brief's "keep MINIMUM_SIZE (32, 8) and the existing
-# 46×13 resilience tests passing; the panel must simply decline to appear".
+# The region docks RIGHT of the text: it takes COLUMNS from the editor, never rows (the
+# vertical-squeeze defect this chunk exists to retire). Two floors, both derived, both tested:
+#   * width: `REGION_COLS` (40 — the docked column, sized by the controls it must always show
+#     whole: two 16-column Buttons + margin = 33 ≤ 38 usable) for the region PLUS the window
+#     layer's own content minimum (32, `wm/geometry.MINIMUM_SIZE` — §14's 32×8, imported HERE
+#     as an arithmetic constant by the same no-cycle rule `shell.layout` follows) for the
+#     editor that remains. Below the sum, opening refuses and the layout never moves.
+#   * height: `REGION_INLINE_MIN_ROWS` (12 — the inline body, including the button row's FULL
+#     three rows: clipping a Button into a one-row band is the blank-control defect, measured
+#     in the E investigation) plus the status+hint pair the column shares the view with.
+# 72×14 is reachable inside §14's 80×24 desktop floor: a near-maximised window at the minimum
+# screen still docks, and every window the WM lets you build can too.
 
-#: Rows the editor flow spends besides the panel: status, hint, and two of text.
-AI_PANEL_CHROME_ROWS = 4
+#: The WM's window-content minimum (§14's 32×8, literally `wm/geometry.MINIMUM_SIZE[0]`),
+#: restated as a bare number because apps must not import the WM at scale — the two spellings
+#: are pinned equal by `tests/test_ai_region.py` (the `shell.layout`/`geometry.py` split's
+#: discipline, applied a third time).
+_WM_MIN_COLS = 32
+
+#: Minimum VIEW content columns/rows for the region to open (the test pins the arithmetic
+#: against both sources it is made of, so a drift in either is caught).
+AI_REGION_MIN_COLS = REGION_COLS + _WM_MIN_COLS
+AI_REGION_MIN_ROWS = REGION_INLINE_MIN_ROWS + 2
 
 def parse_position(text: str) -> Optional[tuple[int, Optional[int]]]:
     """Parse a user-typed `line` or `line:col` into 1-based (line, column|None), else None.
@@ -263,7 +296,7 @@ HINT = (
     + _(
         "ctrl+o open · ctrl+s save · ctrl+j save as · ctrl+c copy · ctrl+x cut · "
         "ctrl+/ find · ctrl+] prev · ctrl+6 next · ctrl+end replace · ctrl+home goto · "
-        "f2 wrap · f5 ai edit · f8 spell · f9 ai"
+        "f2 wrap · f5 ai edit · f8 spell · f9 ai chat"
     )
     + "[/dim]"
 )
@@ -297,7 +330,14 @@ class EditorView(Vertical):
         width: 1fr;
         height: 1fr;
     }
-    EditorView > EditorTextArea {
+    /* §11 Phase E: text and AI region share the COLUMNS of one band; the status and hint
+       rows keep their vertical place whatever the region does. Area width 1fr means the
+       editor simply gets narrower — it never loses a row to the dock. */
+    EditorView > #editor-main {
+        width: 1fr;
+        height: 1fr;
+    }
+    #editor-main > EditorTextArea {
         width: 1fr;
         height: 1fr;
     }
@@ -456,13 +496,17 @@ class EditorView(Vertical):
         # persisted, and nothing here writes prompt or answer bytes anywhere (§9).
         self._ai_panel: Optional[AiChatPanel] = None
         self._ai_busy = False
-        # §11 Phase B2 inline-edit state (docs/ai-integration.md §0f). The *candidate* is what an
-        # f5 press captured before the instruction was given; the *entry* is the parked request
-        # (token, range, pin, instruction, and — once the answer lands — the extracted proposal).
-        # The token invalidates parked work the moment the buffer moves; the pin is re-checked at
-        # apply. None of it is persisted (§5: derived, single-use), and nothing reaches the buffer
-        # without the review overlay's `a`.
-        self._inline_candidate: Optional[tuple] = None
+        # §11 Phase E: the shared right-dock (`widgets/ai_region.py`). Both modes live in it;
+        # `_ai_panel` above is now its permanent chat child, and the mode latch is
+        # `self._region.mode`. Composed views get them in `compose`; a never-composed harness
+        # keeps None and every door declines quietly, as before.
+        self._region: Optional[AiRegion] = None
+        # §11 Phase B2/E inline-edit state. The *entry* is the parked request (token, range,
+        # pin, instruction, and — once the answer lands — the extracted proposal); the token
+        # invalidates parked work the moment the window, mode, or buffer moves; the pin is
+        # re-checked at apply. None of it is persisted (§5: derived, single-use), and nothing
+        # reaches the buffer without the region's `a` (E moved the review from a fullscreen
+        # modal into the dock — every invariant carried across unchanged).
         self._inline: Optional[_InlineEntry] = None
         self._inline_busy = False
         self._inline_token = 0
@@ -530,7 +574,18 @@ class EditorView(Vertical):
         # DOM, and a query would answer None where the buffer (still alive as an object) is
         # exactly the thing the session file must not lose. Re-compose refreshes the cache.
         self._area = area
-        yield area
+        # §11 Phase E: the AI region composes WITH the window, hidden until f5/f9 open it —
+        # one docked column hosting both modes, with B1's chat panel instance living inside
+        # it (relocated, not re-made: its messages, Insert seam and busy latch are the same
+        # objects the handlers already speak to). `display` is the dock door; the mode latch
+        # (`region.mode`) is what the worker gates read, replacing B1's "panel was destroyed"
+        # identity checks with an honest equivalent.
+        panel = AiChatPanel()
+        region = AiRegion(panel)
+        self._ai_panel = panel
+        self._region = region
+        region.display = False
+        yield Horizontal(area, region, id="editor-main")
         yield Static(self._status_text(), id="editor-status")
         yield Static(HINT, id="editor-hint")
 
@@ -561,24 +616,24 @@ class EditorView(Vertical):
         # the DOM goes with the window, and the request thread ends inside its own socket bound.
         self._ai_panel = None
         self._ai_busy = False
-        # §11 Phase B2: same posture for the inline door — the parked request's answer belongs to
-        # nobody now (the token bump makes even a worker that races the cancel gate discardable),
-        # and `INLINE_REQUEST_TIMEOUT_SECONDS` bounds the thread that is already draining.
-        self._inline_candidate = None
+        # §11 Phase B2/E: same posture for the inline door — the parked request's answer belongs
+        # to nobody now (the token bump makes even a worker that races the cancel gate
+        # discardable), and the service's 60 s bound ends the thread that is already draining.
+        # The region and panel references die with the DOM (they were composed children).
         self._inline = None
         self._inline_busy = False
         self._inline_token += 1
 
     def on_resize(self, event) -> None:
-        """§11 Phase B1: a window shrunk past the panel's floor loses the **panel**, never the
-        text — status and hint keep their rows and the document keeps the space. The toggle
-        declines to open below the floor; keeping the panel open through a smaller resize would
-        be the overlay this rule forbids, so it closes with one status word."""
-        if self._ai_panel is not None:
+        """§11 Phase E: a window shrunk past either floor loses the **region**, never the
+        text. The dock declines exactly as B1's panel declined (one status word, nothing
+        clipped): the floors exist so a control is never cut away from its own label — the
+        blank-control defect this chunk was cut for."""
+        if self._region is not None and self._region.mode is not None:
             width, height = event.size
-            if width < AI_PANEL_MIN_COLS or height < AI_PANEL_MIN_ROWS + AI_PANEL_CHROME_ROWS:
-                self._close_ai_panel()
-                self._note = _("AI panel closed — window too small")
+            if width < AI_REGION_MIN_COLS or height < AI_REGION_MIN_ROWS:
+                self._close_region()
+                self._note = _("AI region closed — window too small")
                 self._paint_status()
 
     def initial_focus(self) -> Optional[EditorTextArea]:
@@ -781,9 +836,10 @@ class EditorView(Vertical):
         and keeps every single stall well inside Textual's own 500 ms slow boundary.
 
         Loading posts `Changed` messages like any edit, and they are queued on the *text area's*
-        message pump — so the "clean" reset runs through `area.call_later`, which lands behind every
-        already-queued `Changed` in that same queue. A bare flag flip would race the queue and mark
-        a freshly loaded buffer dirty (§11 P6: opening a file must start clean).
+        message pump AND, bubbled, on this view's pump — so the "clean" reset chains through
+        both queues (see the E fix at the settle call below): it lands behind every bubbled
+        `Changed` in the pump where `dirty` actually flips. A bare flag flip would race the
+        queue and mark a freshly loaded buffer dirty (§11 P6: opening a file must start clean).
         """
         area = self.area
         if area is None:
@@ -799,7 +855,13 @@ class EditorView(Vertical):
             await asyncio.sleep(0)
         area.history.clear()  # loading is not "unsaved edits" the user can undo (§11 P6)
         area.move_cursor((0, 0))
-        area.call_later(self._load_settled)
+        # §11 Phase E fix to the P6 ordering rule, measured: `Changed` posts to the AREA's
+        # queue but `on_text_area_changed` — the handler that flips `dirty` — runs on the
+        # VIEW's pump (bubbled messages re-queue at each ancestor). A settle chained only on
+        # area's queue can therefore run BEFORE the view has processed its last bubbled
+        # Changed, and a freshly-opened buffer ends up dirty: the flag lies. Chaining through
+        # both pumps puts the settle behind every bubbled Changed in the queue that matters.
+        area.call_later(lambda: self.call_later(self._load_settled))
 
     def _load_settled(self) -> None:
         """Runs after the load's own `Changed` messages have been processed: the buffer is clean."""
@@ -1278,7 +1340,7 @@ class EditorView(Vertical):
                 for worker in self.workers:
                     if worker.group == "editor-ai":
                         worker.cancel()
-            self._probe_ai(self._ai_panel)
+            self._probe_ai()
         settings = getattr(config, "editor", None)
         if settings is None:  # pragma: no cover - a Config without the editor section predates this feature
             return
@@ -1603,52 +1665,124 @@ class EditorView(Vertical):
         section = getattr(config, "ai", None)
         return AiService(section if section is not None else AiSettings())
 
+    # -- §11 Phase B1/E: the AI region, chat mode -----------------------------------------------
+    #
+    # f9 docks the region RIGHT of the text and switches it to chat mode; the body is the
+    # unchanged `AiChatPanel` instance (enter → `Submitted` → exclusive `editor-ai` worker →
+    # `asyncio.to_thread(service.chat, …)`; the answer → `set_response`; failures → one note
+    # line; `Insert` → the host-side cursor placement, one undo). What E changed is WHERE the
+    # panel lives (a docked column that steals columns, not rows) and the mode latch that
+    # replaces B1's "panel was destroyed" identity gates — the worker discipline and the
+    # cancellation semantics are §0c restated, pinned by its tests moved over whole.
+
+    def _region_fits(self) -> tuple[bool, str]:
+        """Both floors, one answer. Below either, opening refuses and the layout NEVER moves
+        (E's replacement for the B1 squeeze: the region declines instead of stealing rows)."""
+        width, height = self.content_size
+        if width < AI_REGION_MIN_COLS:
+            return False, _("AI region needs more room — widen this editor window")
+        if height < AI_REGION_MIN_ROWS:
+            return False, _("AI region needs more room — raise this editor window")
+        return True, ""
+
+    def _cancel_group(self, group: str) -> None:
+        """Exact-group cancellation only, never a prefix (B2's closed lesson: the chat and
+        inline doors share the `editor-ai` WORD, not the life)."""
+        for worker in self.workers:
+            if worker.group == group:
+                worker.cancel()
+
+    def _open_region(self, mode: str) -> None:
+        region = self._region
+        if region is None:
+            return
+        ok, why = self._region_fits()
+        if not ok:
+            self._report(why, severity="warning", title=_("AI"))
+            return
+        other = MODE_INLINE if mode == MODE_CHAT else MODE_CHAT
+        if region.mode == other:
+            # Mode switch: the OTHER door's in-flight work is cancelled by exact group; its
+            # settled state survives (a chat answer is not destroyed by visiting inline and
+            # back — the panel is persistent now, which is what makes that possible).
+            if other == MODE_CHAT:
+                self._cancel_group("editor-ai")
+                self._cancel_group("editor-ai-status")
+                self._ai_busy = False
+                if self._ai_panel is not None:
+                    # The panel's OWN busy latch travels with the worker: a switched-away
+                    # ask must leave the field mute-free for the next visit (B1's rule:
+                    # in-flight is whatever the view last said, never a second source).
+                    self._ai_panel.set_busy(False)
+            else:
+                self._drop_inline()
+        region.display = True
+        region.show_mode(mode)
+        if mode == MODE_CHAT:
+            # B1's rule kept whole: entering chat mode re-probes the endpoint so the panel's
+            # one-line why is current (the exclusive status group supersedes older asks).
+            self._probe_ai()
+
+    def _close_region(self) -> None:
+        """Same key, esc, or a resize below the floor: the dock shuts and every door stops.
+        Chat keeps B1's fresh-reopen semantics (closing clears the panel surface); inline
+        drops its entry and proposal — an answer whose review nobody saw dies at its gate."""
+        self._cancel_group("editor-ai")
+        self._cancel_group("editor-ai-status")
+        self._cancel_group("editor-ai-inline")
+        self._ai_busy = False
+        self._drop_inline()
+        region = self._region
+        if region is not None:
+            if self._ai_panel is not None:
+                self._ai_panel.clear()
+            region.clear_proposal()
+            region.set_busy(False)
+            region.hide()
+            region.display = False
+
     def action_toggle_ai(self) -> None:
-        """f9 — open or close the chat region (the binding's comment carries the key proof)."""
+        """f9 — chat mode: open, switch to, or (same key) close the region."""
         if self._loading:
             return  # mid chunked-load: buffer and layout are not settled (§11 P6)
         if isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
             return  # a modal owns the keyboard; nothing rearranges beneath it (§6)
-        if self._ai_panel is not None:
-            self._close_ai_panel()
+        region = self._region
+        if region is not None and region.mode == MODE_CHAT:
+            self._close_region()
             return
-        width, height = self.content_size  # this view's region inside the window chrome
-        if width < AI_PANEL_MIN_COLS or height < AI_PANEL_MIN_ROWS + AI_PANEL_CHROME_ROWS:
-            # The panel's own floor is not reached: decline, never overlay (§2's floor rule —
-            # the existing controls keep their rows, and the user gets one line naming the fix).
-            self._report(
-                _("AI panel needs more room — widen and raise this editor window"),
-                severity="warning",
-                title=_("AI"),
-            )
+        self._open_region(MODE_CHAT)
+
+    def action_inline_ai(self) -> None:
+        """f5 — inline mode: open, switch to, or (same key) close the region. The CAPTURE
+        happens at SEND time (`on_ai_region_inline_sent`): opening the dock is not a claim
+        about the buffer, pressing Enter is (E moved B2's prompt-step into the region)."""
+        if self._loading or self._replacing or self._torn_down:
+            return  # mid chunked-load or mid replace: coordinates are not stable (§P6)
+        if isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
+            return  # a modal owns the keyboard; nothing new is captured beneath it (§6)
+        region = self._region
+        if region is not None and region.mode == MODE_INLINE:
+            self._close_region()
             return
-        status_row = self.query_one("#editor-status", Static)
-        panel = AiChatPanel()
-        self._ai_panel = panel
-        self.mount(panel, before=status_row)  # between text and status: nothing moves or hides
-        self._probe_ai(panel)
+        self._open_region(MODE_INLINE)
 
-    def _close_ai_panel(self) -> None:
-        panel, self._ai_panel = self._ai_panel, None
-        self._ai_busy = False
-        for worker in self.workers:
-            # Exact groups, not a prefix: §11 Phase B2's inline door shares the `editor-ai`
-            # *word* but not the panel's life — closing the chat region must not silently kill
-            # a parked inline request (the panel is a convenience; the request belongs to f5).
-            if worker.group in ("editor-ai", "editor-ai-status"):
-                worker.cancel()  # the answer is discarded; the thread drains on its own bound
-        if panel is not None:
-            panel.remove()
+    def on_ai_region_close_requested(self, event: AiRegion.CloseRequested) -> None:
+        # esc while the REGION (or a child) holds the keyboard — its priority binding asks,
+        # the view decides, because only the view can stop the workers the region never owned.
+        self._close_region()
 
-    def _probe_ai(self, panel: AiChatPanel) -> None:
-        """Ask the endpoint for its status (off the loop) to set this panel's one-line why."""
-        self.run_worker(self._ai_status_worker(panel), exclusive=True, group="editor-ai-status")
+    def _probe_ai(self) -> None:
+        """Ask the endpoint for its status (off the loop) to set the panel's one-line why."""
+        self.run_worker(self._ai_status_worker(), exclusive=True, group="editor-ai-status")
 
-    async def _ai_status_worker(self, panel: AiChatPanel) -> None:
+    async def _ai_status_worker(self) -> None:
         service = self._ai_service()
         status = await asyncio.to_thread(service.status)
-        if self._torn_down or self._ai_panel is not panel:
-            return  # the panel closed or re-opened; this answer belongs to nobody
+        panel = self._ai_panel
+        region = self._region
+        if self._torn_down or panel is None or region is None or region.mode != MODE_CHAT:
+            return  # the region closed or switched; this answer belongs to nobody (§0 P4)
         kind, message = self._ai_status_note(service, status)
         panel.set_note(kind, message)
 
@@ -1676,9 +1810,12 @@ class EditorView(Vertical):
 
     def on_ai_chat_panel_submitted(self, event: AiChatPanel.Submitted) -> None:
         panel = self._ai_panel
-        if panel is None or self._ai_busy or self._loading or self._replacing:
+        region = self._region
+        if (panel is None or region is None or region.mode != MODE_CHAT
+                or self._ai_busy or self._loading or self._replacing):
             return  # in-flight ignores a second submit (the panel is mute too); the buffer must
-        # be settled before an answer can honestly be inserted into it
+        # be settled before an answer can honestly be inserted into it; a message arriving
+        # while the region shows INLINE is the same ask against a door that is not open.
         self._ai_busy = True
         panel.set_busy(True)
         self.run_worker(
@@ -1694,8 +1831,9 @@ class EditorView(Vertical):
             raise  # window/panel teardown or a superseded ask: the answer belongs to nobody
         except Exception as error:  # noqa: BLE001 - the AI must never crash an editor (§6)
             LOG.debug("ai chat degraded: %s", type(error).__name__)
-        if self._torn_down or self._ai_panel is not panel:
-            return  # the panel closed while the request ran: no paint, no note (§0 P4 guard)
+        if (self._torn_down or self._ai_panel is not panel or self._region is None
+                or self._region.mode != MODE_CHAT):
+            return  # the region closed or switched while the request ran: no paint, no note
         self._ai_busy = False
         panel.set_busy(False)
         if reply is None:
@@ -1743,7 +1881,9 @@ class EditorView(Vertical):
         insert-at-beginning or insert-at-end)."""
         area = self.area
         panel = self._ai_panel
-        if area is None or panel is None or self._loading or self._replacing or self._ai_busy:
+        if (area is None or panel is None or self._region is None
+                or self._region.mode != MODE_CHAT
+                or self._loading or self._replacing or self._ai_busy):
             return
         text = panel.response_text
         if not text:
@@ -1763,26 +1903,28 @@ class EditorView(Vertical):
             if worker.group == "editor-ai":
                 worker.cancel()
 
-    # -- §11 Phase B2: inline AI edits (docs/ai-integration.md §0f) --------------------------
+    # -- §11 Phase B2/E: inline AI edits, in the right-docked region ----------------------------
     #
-    # `f5` captures, `PromptScreen` asks, the worker requests, the overlay confirms, and only
-    # `a` — one key, one user, one moment — touches the buffer. Three rules shape the block:
-    #   * **data, not instructions, at every step.** The captured range enters the request inside
-    #     a fixed framing (§9's boundary lives in `services/ai.py`); the model's answer enters
-    #     the *display* as a `Text` line and the *buffer* only as verbatim replacement data
-    #     through the same edit door P18's replace and B1's insert already use (`Changed` → dirty
-    #     → repaint, one undoable `Edit`). Nothing the endpoint says is ever executed, applied,
-    #     or trusted past the review.
-    #   * **never a silent edit.** No path from `f5` to the buffer skips the overlay; every apply
-    #     re-checks the revision pin against the live document and REFUSES on any drift, naming
-    #     the reason in one notification and offering re-invoke — v1 has no re-anchor magic.
-    #   * **one door to the network.** `AiService.inline_edit` posts through the same
-    #     `_request`/`_call` transport as chat; the inline 60 s bound is that door's own
-    #     constant, and the answer is discarded at the worker gate the moment the window dies
-    #     or the buffer moves (`on_unmount` cancels the worker; `open_path` bumps the token).
+    # f5 opens the dock in inline mode (toggle: same key closes); Enter in the region's
+    # instruction field CAPTURES + PINS at that moment (E moved B2's prompt-step into the
+    # region — the modal PromptScreen and the fullscreen AiReviewScreen are retired), the
+    # request runs on its own exclusive worker through the unchanged transport door, and the
+    # unified diff paints IN-REGION with real Apply/Reject buttons plus a/r keys while the
+    # region holds the keyboard. Both key and button post the SAME message into the SAME
+    # handler — one apply path, one reject path, no second implementation to drift.
+    #
+    # Every B2 invariant crosses over unchanged:
+    #   * capture rule + 4000-char cut (same `services.ai` pure function);
+    #   * revision pin = hash(buffer identity, whole document, range), re-checked at apply,
+    #     ANY drift refused with one notification naming the re-invoke — no silent anything;
+    #   * apply is ONE `Edit` through ONE door (`history.checkpoint()` + `TextArea.replace`)
+    #     behind the same host-side seam as insert;
+    #   * window close (`on_unmount` cancels all workers), mode switch, or buffer move
+    #     (`open_path` bumps the token) drops the answer at the worker gate;
+    #   * the timeout note is the ruling's sentence; data-not-instructions at every step.
 
     def _inline_ai_settings(self) -> AiSettings:
-        """The live AI section read per f5 (the same object the Control Panel mutates: LIVE)."""
+        """The live AI section read per ask (the same object the Control Panel mutates: LIVE)."""
         config = getattr(self._desktop, "config", None)
         section = getattr(config, "ai", None)
         return section if section is not None else AiSettings()
@@ -1799,29 +1941,36 @@ class EditorView(Vertical):
     def _invalidate_inline(self) -> None:
         """Drop any parked/captured inline work: the token bump is the gate every worker hits."""
         self._inline_token += 1
-        self._inline_candidate = None
         self._inline = None
         self._inline_busy = False
 
-    def action_inline_ai(self) -> None:
-        """f5 — capture the target range, pin the document, then ask for the instruction.
+    def _drop_inline(self) -> None:
+        """The inline door's own close: worker group, entry, and the region's proposal all go
+        together — nothing parked survives the door that parked it."""
+        self._cancel_group("editor-ai-inline")
+        self._invalidate_inline()
+        region = self._region
+        if region is not None:
+            region.clear_proposal()
+            region.set_busy(False)
 
-        The capture rule is the brief's, and it is a pure function for it
-        (`services.ai.plan_inline_target`, table-tested): a real selection is the target
-        untouched; a collapsed cursor (`selection.start == selection.end` — the TextArea has no
-        `has_selection`, the comparison IS the test) takes the cursor line ±
-        `ai.inline_context_lines`. Either way the text is cut to `MAX_INLINE_CONTEXT_CHARS` and
-        the range end is cut WITH it, so what is sent and what may be written back are the same
-        bytes. Esc at the prompt cancels cleanly: the candidate is dropped, nothing is sent.
+    def on_ai_region_inline_sent(self, event: AiRegion.InlineSent) -> None:
+        """Enter in the region's field: capture, pin, request — all AT SEND TIME.
+
+        The capture rule is B2's, untouched (selection exact; collapsed cursor line ±
+        `ai.inline_context_lines`; 4000-char cut with the end coordinate cut alongside).
+        A blank ask never arrives (the region mutes it, like the chat panel); an empty
+        TARGET declines with one status line and one notification — never silently.
         """
+        region = self._region
+        if region is None or region.mode != MODE_INLINE or self._inline_busy:
+            return  # one inline request per window; the field is mute while one runs
         if self._loading or self._replacing or self._torn_down:
-            return  # mid chunked-load or mid replace: buffer coordinates are not stable (§P6)
-        if isinstance(self.app.screen, (PromptScreen, ChoiceScreen, AiReviewScreen)):
-            return  # a modal owns the keyboard; nothing new is captured beneath it (§6)
-        if self._inline_busy:
-            return  # one inline request per window; a second f5 while one runs asks nothing
+            region.set_busy(False)  # release the send-time latch: the next Enter may ask
+            return  # mid-load/mid-replace: coordinates are not stable enough to pin (§P6)
         area = self.area
         if area is None:
+            region.set_busy(False)
             return
         selection = area.selection
         settings = self._inline_ai_settings()
@@ -1833,50 +1982,27 @@ class EditorView(Vertical):
             settings.inline_context_lines,
         )
         if target is None:
-            self._note = _("AI edit: nothing to target")
+            region.set_busy(False)
+            region.set_status(_("nothing to target — select text, or place the cursor on a line"))
             self._report(
-                _("f5 needs a selection, or a cursor on a line with text — "
+                _("the AI edit needs a selection, or a cursor on a line with text — "
                     "an empty range has nothing to propose against"),
                 severity="warning", title=_("AI edit"),
             )
-            self._paint_status()
             return
-        # Fresh capture supersedes any older candidate (a cancelled prompt leaves nothing).
-        self._invalidate_inline()
-        self._inline_candidate = (target, revision_pin(
-            self._inline_buffer_key(), area.text, target.start, target.end
-        ))
-        first, last = target.start[0] + 1, target.end[0] + 1
-        span = f"{first}" if first == last else f"{first}–{last}"
-        self.app.push_screen(
-            PromptScreen(
-                _("AI edit"),
-                _("Lines {span} ({chars} characters) — what should change?").format(
-                    span=span, chars=len(target.text)
-                ),
-                hint=_("enter asks · esc cancels"),
-            ),
-            self._prompt_inline_ai,
-        )
-
-    def _prompt_inline_ai(self, text: str) -> None:
-        """The prompt's answer: blank (esc, or a typed nothing) sends NOTHING; else one worker."""
-        candidate, self._inline_candidate = self._inline_candidate, None
-        if candidate is None:
-            return  # pragma: no cover - the prompt always answers with its candidate alive
-        target, pin = candidate
-        if not text.strip():
-            # Cancelled cleanly: the capture and the pin die here, no request is built, and the
-            # status line says less than nothing happened — an esc needs no report (§6's quiet
-            # cancel, the `_prompt_open` precedent on this very view).
-            return
-        # Adopt: bump the token so any older parked worker discards its answer at its gate.
+        # Fresh ask supersedes anything parked: bump first, then adopt the new entry.
         self._invalidate_inline()
         entry = _InlineEntry(
-            token=self._inline_token, target=target, pin=pin, instruction=text.strip()
+            token=self._inline_token,
+            target=target,
+            pin=revision_pin(
+                self._inline_buffer_key(), area.text, target.start, target.end
+            ),
+            instruction=event.instruction,
         )
         self._inline = entry
         self._inline_busy = True
+        region.set_busy(True)
         self._paint_status()
         self.run_worker(
             self._inline_ai_worker(entry), exclusive=True, group="editor-ai-inline"
@@ -1892,29 +2018,33 @@ class EditorView(Vertical):
                 service.inline_edit, entry.instruction, entry.target.text
             )
         except asyncio.CancelledError:
-            raise  # window closed or superseded: the answer belongs to nobody
+            raise  # window closed, mode switched, or superseded: the answer belongs to nobody
         except Exception as error:  # noqa: BLE001 - the AI must never crash an editor (§6)
             LOG.debug("ai inline degraded: %s", type(error).__name__)
         if self._torn_down or self._inline_token != entry.token:
-            return  # the buffer or the window moved on (§0 P4: is_mounted is not the guard)
+            return  # the buffer, the mode, or the window moved on (§0 P4: is_mounted lies)
         self._inline_busy = False
+        region = self._region
+        if region is not None:
+            region.set_busy(False)
         if reply is None:
-            self._inline = None
+            if region is not None:
+                region.set_status(_("the request failed"))
             self._note = _("AI edit request failed")
             self._paint_status()
             return
         if reply.error is not None:
-            self._inline = None
+            note = self._inline_failure_note(service, reply.error)
+            if region is not None:
+                region.set_status(note)
             self._note = _("AI edit failed")
-            self._report(
-                self._inline_failure_note(service, reply.error),
-                severity="warning", title=_("AI edit"),
-            )
+            self._report(note, severity="warning", title=_("AI edit"))
             self._paint_status()
             return
         replacement = extract_replacement(reply.text)
         if not replacement:
-            self._inline = None
+            if region is not None:
+                region.set_status(_("the model returned no replacement"))
             self._note = _("AI edit: empty proposal")
             self._report(
                 _("the model returned no replacement — nothing was applied"),
@@ -1922,21 +2052,15 @@ class EditorView(Vertical):
             )
             self._paint_status()
             return
-        # Extraction feeds the review overlay ONLY — from here to the buffer there is exactly
-        # one key (`a`), one re-check (the pin), and one edit (`TextArea.replace`).
+        # Extraction feeds the region ONLY — from here to the buffer there is exactly one
+        # decision (`a`/Apply), one re-check (the pin), and one edit (`TextArea.replace`).
         self._inline = dataclass_replace(entry, replacement=replacement)
         self._paint_status()
-        self.app.push_screen(
-            AiReviewScreen(
-                self.buffer_name(),
-                entry.target.start,
-                entry.target.end,
-                entry.target.text,
-                replacement,
-                entry.instruction,
-            ),
-            self._review_inline_ai,
-        )
+        if region is not None:
+            region.show_proposal(
+                entry.target.start, entry.target.end,
+                entry.target.text, replacement, entry.instruction,
+            )
 
     def _inline_failure_note(self, service: AiService, error) -> str:
         """One inline failure line. The timeout sentence is the ruling's — it names the
@@ -1946,25 +2070,27 @@ class EditorView(Vertical):
             return _("model did not respond in time — it may be loading; try again")
         return self._ai_error_note(service, error)[1]
 
-    def _review_inline_ai(self, decision: Optional[str]) -> None:
-        """The overlay's answer. Anything but `a` leaves the buffer untouched — provably."""
+    def on_ai_region_apply_requested(self, event: AiRegion.ApplyRequested) -> None:
+        """`a` and the `Apply` button, one handler (the region posts the same message either
+        way — a chip/key pair may never disagree with itself, the IDE bar's rule applied)."""
+        self._apply_inline_proposal()
+
+    def on_ai_region_reject_requested(self, event: AiRegion.RejectRequested) -> None:
+        self._reject_inline_proposal()
+
+    def _apply_inline_proposal(self) -> None:
         entry, self._inline = self._inline, None
         self._inline_busy = False
-        if decision != APPLY and decision != REJECT:
-            # esc = cancel; identical to reject at the buffer (both no-ops). One status word,
-            # no notification — an esc needs no report, the quiet-cancel precedent of
-            # `_prompt_open` on this same view (§6).
-            self._note = _("AI edit cancelled")
-            self._paint_status()
-            return
-        if decision == REJECT:
-            self._note = _("AI edit rejected — nothing changed")
-            self._paint_status()
-            return
+        region = self._region
+        if region is not None:
+            region.set_busy(False)
         if entry is None or not entry.replacement:
             # `apply` without a live proposal cannot be answered from nowhere: say so, change
-            # nothing. (Unreachable through the UI — the overlay only exists while the entry
-            # does — but never an assert on the path that writes to a user's buffer.)
+            # nothing. (Unreachable through the UI — the buttons only arm with a proposal —
+            # but never an assert on the path that writes to a user's buffer.)
+            if region is not None:
+                region.clear_proposal()
+                region.set_status(_("the proposal is no longer live"))
             self._report(
                 _("the AI edit proposal is no longer live — nothing was applied"),
                 severity="warning", title=_("AI edit"),
@@ -1980,14 +2106,17 @@ class EditorView(Vertical):
         if area is None:
             return  # pragma: no cover - the window outlived its own area
         # The pin, asked now: hash of the WHOLE live document + range + buffer identity against
-        # what f5 captured. ANY change since capture — a keystroke anywhere, a save, a rename —
-        # refuses the edit outright. v1 offers re-invoke, not re-anchoring: a proposal that
-        # drifted is a question re-asked, and a silent offset search is exactly the magic §9
-        # says the desktop does not get to do with model output.
+        # what the send captured. ANY change since capture — a keystroke anywhere, a save, a
+        # rename — refuses the edit outright. v1 offers re-invoke, not re-anchoring: a proposal
+        # that drifted is a question re-asked, and a silent offset search is exactly the magic
+        # §9 says the desktop does not get to do with model output.
         live_pin = revision_pin(
             self._inline_buffer_key(), area.text, entry.target.start, entry.target.end
         )
         if live_pin != entry.pin:
+            if region is not None:
+                region.clear_proposal()
+                region.set_status(_("refused — the document changed"))
             self._note = _("document changed — AI edit refused")
             self._report(
                 _("the document changed since the proposal — nothing was applied; "
@@ -2001,7 +2130,7 @@ class EditorView(Vertical):
         # undo batch whatever the user typed moments before — `record` then isolates it (an
         # edit above one character starts a batch and closes it; the checkpoint covers the
         # one-character proposal edge). One `replace()` = one `Edit` = one `history.record`
-        # (verified at the venv source) = one ctrl+z reverses the whole apply, exactly.
+        # (verified at the venv source, §0f) = one ctrl+z reverses the whole apply, exactly.
         area.history.checkpoint()
         area.replace(
             entry.replacement, entry.target.start, entry.target.end,
@@ -2009,8 +2138,23 @@ class EditorView(Vertical):
         )
         first, last = entry.target.start[0] + 1, entry.target.end[0] + 1
         span = f"{first}" if first == last else f"{first}–{last}"
+        if region is not None:
+            region.clear_proposal()
+            region.set_status(_("applied (lines {span})").format(span=span))
         self._note = _("applied AI edit (lines {span})").format(span=span)
         self._paint_status()
+
+    def _reject_inline_proposal(self) -> None:
+        entry, self._inline = self._inline, None
+        self._inline_busy = False
+        region = self._region
+        if region is not None:
+            region.set_busy(False)
+            region.clear_proposal()
+            region.set_status(_("rejected — nothing changed"))
+        self._note = _("AI edit rejected — nothing changed")
+        self._paint_status()
+
 
     # -- clipboard (§11 P9) ---------------------------------------------------------------
 

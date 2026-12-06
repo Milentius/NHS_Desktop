@@ -686,6 +686,110 @@ the pre-existing `test_version` source skip.
 
 ---
 
+## 0g. Phase E implementation record (2026-12-05): the right-docked AI region, the blank-control fix, the retired modals
+
+**What shipped.** One region, two modes: `widgets/ai_region.py` — a `Vertical` docked RIGHT of
+the editor text inside a new `#editor-main` band (`Horizontal(area, region)`; status and hint
+keep their rows below both). `f5` opens/switches to **inline** mode, `f9` to **chat**; the
+same key closes, `esc` closes while the region holds the keyboard, and switching cancels the
+other mode's in-flight worker by EXACT group (`editor-ai`, `editor-ai-status`,
+`editor-ai-inline` — never a prefix; the B2 lesson stays learned). Chat mode hosts the
+unchanged `AiChatPanel` instance (its messages, busy latch, `Insert`-at-cursor seam and one-
+undo behaviour are B1's, relocated — the panel is now a permanent child, and the mode latch
+replaced B1's "panel was destroyed" identity gates honestly). Inline mode answers the retired
+prompt+modal flow with three rows at the top of the same column — an instruction `Input`
+(Enter sends, blank never posts), a one-line status (thinking / the typed failure / the
+decision word), then the `difflib` unified diff in-region with whole-labelled
+`Apply`/`Reject` buttons plus `a`/`r` priority bindings on the region. **Every B2 invariant
+crossed unchanged and is now pinned here:** capture at SEND time (selection exact, collapsed
+cursor ± `ai.inline_context_lines`, the 4000-char cut taking the end coordinate with it), the
+revision pin re-checked at apply with refusal-by-notification, the one-undoable
+`history.checkpoint()` + `TextArea.replace` apply through the same host-side door, the
+`options.num_predict` body, the 60 s inline bound, worker-drop on window close / mode switch
+/ buffer move, data-not-instructions at every step. `services/ai.py`'s request logic was not
+touched by this chunk (the constraint held literally: `git diff` shows zero changes to it).
+
+**The blank-control finding, measured before fixed.** The owner's screenshot said: narrow
+window → AI controls with no visible labels. Reproduced headless (real desktop, window
+resized, post-answer states, ancestor-clipped strip rendering) and the cause is structural in
+`AiChatPanel`'s own CSS: `#ai-buttons { height: 1 }` — a one-row band for Textual's
+`Button`, which is a THREE-row box (block borders above and below, label centred). B1's
+below-dock happened to paint the label row in common sizes and clip it in others; docked at
+full height, one measured configuration (100-col screen, tiled window) showed the chat body
+painting note + prompt while the buttons fell into the one-row band's overflow — the
+unlabeled-highlight the screenshot caught. The fix is at the source (B1's widget, whose
+BEHAVIOUR is untouched): `#ai-buttons { height: 3 }`, the panel body minimum 7 → 8 rows, and
+the same full-box reservation on the region's own inline buttons. The rule, pinned by a
+sweep test at every width the floors admit: a control either paints its label whole or does
+not appear. The region's fixed `REGION_COLS = 40` is why this is now structural, not lucky:
+two 16-column buttons plus the margin is 33 ≤ 38 usable, at every admitted size.
+
+**The floor, derived (proposed, not silently added).** Opening requires view content ≥
+`AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS` = **(72, 14)**: the dock's 40 columns plus the
+WM's own window minimum of 32 (`wm/geometry.MINIMUM_SIZE[0]`, §14's 32×8 — restated in the
+view as `_WM_MIN_COLS` because apps must not import the WM at scale, the pair pinned equal by
+`test_the_floor_arithmetic_matches_its_two_sources`), and the inline body's 12 rows (its
+whole button box included) plus the status+hint pair. Below it: one notification naming the
+fix, the layout untouched — the same decline posture B1 established. At the 80×24 desktop
+floor a near-maximised window (78 content columns) docks; no settings key was added (the
+brief's allowance was not needed — a floor is a constant, not a preference).
+
+**Two product defects the new harness caught, both fixed here:**
+
+1. **The settle race (P6 machinery, measured)**: `Changed` is handled by the VIEW's pump
+   (`on_text_area_changed` flips `dirty`), but the post-load settle chained only on the
+   AREA's queue — with a single-chunk feed the settle could run BEFORE the last bubbled
+   `Changed`, leaving a freshly-opened buffer lying "modified". `_load_into_area` now chains
+   through both pumps (`area.call_later(lambda: self.call_later(_load_settled))`); the region
+   suite's base helper waits on the honest condition (`opens + not loading + not dirty`) and
+   `test_opening_always_lands_clean` pins both the first open and a reopen over a second file.
+2. **The busy-latch race**: the region's second-Enter guard read a latch the VIEW set only
+   when it processed the first `InlineSent` — two rapid Enters could both pass before the
+   view turned around (token/entry gates kept the BUFFER safe, but "one in flight" was queue
+   luck). The region now latches synchronously AT SEND (`on_input_submitted` sets
+   `_busy_inline` before posting), and the view releases it on every decline path.
+
+**Retired.** The inline `PromptScreen` flow and the fullscreen `AiReviewScreen` are gone from
+the editor (task 6). `nhsd/widgets/ai_review.py` was DELETED, not parked: §2's rule is that a
+file exists when a phase needs it, and after E it had zero consumers — the IDE port will
+reuse the REGION (same widgets-layer seat, same reason `AiChatPanel` sits here), so the
+reusable pieces (the styled `_diff_body`, the tabs-visible `_safe_line`, the 200-row honesty
+cap) moved to `ai_region.py` where a consumer exists. `tests/test_ai_inline.py` kept its pure
+classes (25 tests, untouched math) and its surface classes moved to the new suite under their
+E names. `quit_veto` retired with the modal — the dock is not a screen, and the desktop's `q`
+semantics inside it are the plain window's (focused field absorbs, otherwise it is `q`).
+
+**Real-pty proof kept and extended.** `RegionPtyTest` drives the raw `ESC[15~` / `ESC[20~`
+through the real driver: f5 opens the inline region (fresh "AI inline edit" paint), f9
+switches to chat ("Insert"/"Clear" paint), esc closes, the palette answers afterwards, the
+session exits 0, termios restored — and it re-earned the §0 P4 byte-stream lesson: the
+diff-repaint writes the placeholder in split cell-runs, so a naive needle search misses
+painted words; the assertion strips escape sequences before matching, and the strip helper's
+docstring says why.
+
+**Deviations.** (1) `AiChatPanel`'s CSS/floor constants changed (7 → 8 rows, button row 3) —
+the brief's "behaviour unchanged" refers to its messages/seam/lifecycle; the row height is
+the defect this chunk exists to fix, recorded above. (2) `opens == 1` was never a full settle —
+the harnesses now wait for the settled state; no product promise changed. (3) the region
+latches busy at send, not at adopt — a strict tightening of "one in flight". (4) The IDE
+still has no AI surface (unchanged lane); the menubar chunk still owns its door —
+`action_inline_ai`/`action_toggle_ai` are both exported view actions.
+
+**Tests.** `tests/test_ai_region.py` (26): floor arithmetic vs both sources, refusal at the
+desktop minimum with the untouched-layout proof, height floor, no-vertical-squeeze, shrink-
+while-open closes-not-crushes, both switch directions cancel the exact other group, same-key
+toggle, esc-closes-and-stops, close wipes both doors, open-always-lands-clean, send-time
+capture, framed send with the 60 s bound and `options.num_predict`, apply-by-key and
+apply-by-button sharing one handler (and reject's), one-undo + dirty, pin refusal naming the
+re-invoke, `a`-in-the-field-types-a-letter, timeout/unreachable notes, editor alive
+mid-request with the one-send guarantee, the chat `Insert` seam + one undo, the label sweep
+at every admitted width (buttons, field placeholder, mode head — all whole), the full-box
+button row, and the pty leg for both keys. B1's suite (test_ai) and the settings LIVE test
+were ported to the region contract (mode gates, dock layout, floor wording) — extended by
+name, none deleted, none weakened.
+
+---
+
 ## 1. What was verified on the box *(historical: pre-install audit, 2026-11-29 morning)*
 
 | Check | Command | Result |

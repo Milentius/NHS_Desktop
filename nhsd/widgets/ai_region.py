@@ -1,0 +1,359 @@
+"""`AiRegion` — the right-docked AI region of the editor window (§11 Phase E).
+
+One column docked right of the text, hosting BOTH AI modes — inline edit (`f5`) and chat
+(`f9`) — replacing the chunk-B2 presentation (fullscreen `PromptScreen` + `AiReviewScreen`
+modal + a panel squeezed below the text). The owner's measured direction: the editor keeps
+every row it had (the dock steals COLUMNS, never rows) and the region's fixed width is what
+keeps every control's label whole.
+
+Why here, in `widgets/`: §2's three-file cap on `apps/editor/` (unchanged since B1 moved
+`AiChatPanel` out), and the future IDE port consumes the SAME class. This widget presents
+and asks; it owns no service, no thread, no buffer — the three messages (`InlineSent`,
+`ApplyRequested`, `RejectRequested`, plus `CloseRequested`) and the chat panel's own
+messages bubble to the view, and only the view edits (B1's host-side placement seam, and
+B2's pin-checked apply, survive here untouched).
+
+The blank-control rule, learned from the E investigation (development-notes 2026-12-05):
+Textual's `Button` is a THREE-row box — tall border rows above and below a centred label —
+and B1's below-dock placed those boxes in a `height: 1` row: whether the label ever painted
+was layout luck, and the owner's screenshot caught the unlabeled-highlight case. Here:
+the button row owns its full three rows, the width is fixed at `REGION_COLS` (every label
+fits with room to spare: two 16-column buttons plus a margin is 33 ≤ 38), and nothing in
+the region paints a control whose label cannot fit — a control that cannot show its name is
+`display: none`, never a blank. `tests/test_ai_region.py` sweeps the whole supported width
+range and pins exactly that sentence.
+
+Display honesty is the `ai_chat.py` discipline restated: model text enters as `Text` (no
+markup parsing), controls are stripped per line, and a TAB survives in the diff because a
+code review that silently eats indentation describes bytes the apply will not write.
+"""
+
+from __future__ import annotations
+
+import difflib
+from typing import Optional
+from unicodedata import category
+
+from rich.text import Text
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.message import Message
+from textual.widgets import Button, Input, Static
+
+from nhsd.util.i18n import _
+from nhsd.util.text import fit, strip_control
+
+#: The region's fixed dock width, in columns. Derived from the controls it must always
+#: display whole, not from taste: two `Button`s (min-width 16 each) plus the row margin is
+#: 33 columns, plus the container's `padding: 0 1` = 35 — rounded up to 40 so the unified
+#: diff's `+`/`-` lines and the instruction placeholder read like text, not a ransom note.
+#: The opening FLOOR lives on the view (width budget + height budget, `apps/editor/view.py`).
+REGION_COLS = 40
+
+#: Rows the inline body needs at minimum (title 1 + instruction 3 + status 1 + diff ≥3 +
+#: the button row's FULL 3 + margins 1 = 12) — the number the view checks before opening
+#: inline mode, so the three-row button box never lands in a row that clips its label.
+REGION_INLINE_MIN_ROWS = 12
+
+#: The three inline decisions the region answers to. `esc`/toggle-close is the VIEW's door
+#: (same keys that opened the region); the region only ever asks.
+MODE_CHAT = "chat"
+MODE_INLINE = "inline"
+
+#: Diff rows ever painted in-region; beyond it the tail is counted and named, never dropped
+#: (chunk B2's rule, unchanged: the honest `truncated=True` pattern).
+DIFF_VIEW_ROWS = 200
+
+
+def _safe_line(text: str) -> str:
+    """One display-safe diff line: C0/C1 controls dropped, TAB kept, nothing else rewritten.
+
+    `strip_control` drops tab (it is Cc) — right for prose, wrong for a code diff where the
+    indentation on screen must match the indentation that will be applied (B2's divergence,
+    carried across with the diff renderer).
+    """
+    return "".join(
+        char if (category(char)[0] != "C" or char == "\t") else "" for char in text
+    )
+
+
+class AiRegion(Vertical):
+    """The right dock: chat body (the existing `AiChatPanel`), inline body, one at a time."""
+
+    class InlineSent(Message):
+        """Enter in the instruction field with a non-blank ask. The view captures + requests."""
+
+        def __init__(self, instruction: str) -> None:
+            super().__init__()
+            self.instruction = instruction
+
+    class ApplyRequested(Message):
+        """`Apply` (button or `a` key while the region holds the keyboard)."""
+
+    class RejectRequested(Message):
+        """`Reject` (button or `r` key)."""
+
+    class CloseRequested(Message):
+        """`esc` while the region holds the keyboard — the view closes the dock."""
+
+    DEFAULT_CSS = """
+    AiRegion {
+        width: 40;
+        height: 1fr;
+        padding: 0 1;
+        background: $surface;
+    }
+    AiRegion > #region-chat, AiRegion > #region-inline {
+        width: 1fr;
+        height: 1fr;
+    }
+    /* the chat body fills the column, not the old seven rows below the text;
+       the panel's own rule says 7 — this scoped override is what restates it for the dock. */
+    AiRegion > #region-chat > AiChatPanel {
+        height: 1fr;
+    }
+    AiRegion > #region-inline > #region-inline-head {
+        width: 1fr;
+        height: 1;
+    }
+    AiRegion > #region-inline > #region-ask {
+        width: 1fr;
+    }
+    AiRegion > #region-inline > #region-status {
+        width: 1fr;
+        height: 1;
+    }
+    AiRegion > #region-inline > #region-diff {
+        width: 1fr;
+        height: 1fr;
+    }
+    /* the button row owns THREE rows — the full Button box (tall borders + centred label).
+       This is the blank-control fix: a button may never be clipped to its border row. */
+    AiRegion > #region-inline > #region-buttons {
+        width: 1fr;
+        height: 3;
+    }
+    AiRegion > #region-inline > #region-buttons > Button {
+        margin-right: 1;
+    }
+    """
+
+    def __init__(self, chat_panel) -> None:
+        """`chat_panel` is the host's existing `AiChatPanel` instance — relocated, not re-made:
+        its messages, busy latch, response pane and Insert seam are exactly the B1 contract."""
+        super().__init__()
+        self._panel = chat_panel
+        self._mode: Optional[str] = None
+        self._proposal = False
+        self._busy_inline = False
+        self._status_is_busy = False
+
+    # -- structure ------------------------------------------------------------------------
+
+    def compose(self):
+        yield Vertical(self._panel, id="region-chat")
+        yield Vertical(
+            Static(self._head_text(), id="region-inline-head"),
+            Input(placeholder=_("Describe the change…"), id="region-ask"),
+            Static("", id="region-status"),
+            VerticalScroll(Static("", id="region-diff-lines"), id="region-diff"),
+            Horizontal(
+                Button(_("Apply"), id="region-apply", variant="success", disabled=True),
+                Button(_("Reject"), id="region-reject", variant="default", disabled=True),
+                id="region-buttons",
+            ),
+            id="region-inline",
+        )
+
+    def on_mount(self) -> None:
+        # Both bodies start hidden; the view's toggle is the only way in (§1: one door).
+        self.query_one("#region-chat", Vertical).display = False
+        inline = self.query_one("#region-inline", Vertical)
+        inline.display = False
+
+    # -- the mode door (presentation only; the view owns requests and edits) ---------------
+
+    @property
+    def mode(self) -> Optional[str]:
+        return self._mode
+
+    @property
+    def busy(self) -> bool:
+        return self._busy_inline
+
+    def show_mode(self, mode: str) -> None:
+        """Switch the visible body. The other body keeps its state (chat answers survive a
+        mode switch — B1's panel is unchanged; the view owns cancelling the other's WORKER)."""
+        self.query_one("#region-chat", Vertical).display = mode == MODE_CHAT
+        self.query_one("#region-inline", Vertical).display = mode == MODE_INLINE
+        self._mode = mode
+        # P4 rule: focusing a widget that just became visible works on the NEXT turn — the
+        # layout lands before any key arrives, the same posture the filter-box record set.
+        self.call_later(self._focus_active)
+
+    def hide(self) -> None:
+        self._mode = None
+        self._proposal = False
+        self.query_one("#region-chat", Vertical).display = False
+        self.query_one("#region-inline", Vertical).display = False
+
+    def _focus_active(self) -> None:
+        if self._mode == MODE_CHAT:
+            prompt = self._panel.query_one_optional("#ai-prompt", Input)
+            if prompt is not None:
+                prompt.focus()
+        elif self._mode == MODE_INLINE:
+            ask = self.query_one_optional("#region-ask", Input)
+            if ask is not None:
+                ask.focus()
+
+    def _head_text(self) -> str:
+        return "[b]" + _("AI inline edit") + "[/b]  [dim]" + _("f5 closes") + "[/dim]"
+
+    # -- the inline surface ------------------------------------------------------------------
+
+    def set_busy(self, busy: bool) -> None:
+        """The thinking line. While busy a second Enter asks nothing (the region is mute and
+        the view latches the request — one in-flight edit per window, unchanged from B2)."""
+        self._busy_inline = busy
+        if busy:
+            self.set_status(_("thinking…"))
+        elif self._status_is_busy:
+            self.set_status("")
+
+    def set_status(self, message: str) -> None:
+        """One status line: thinking / why-it-failed / what-was-decided. Folded and clipped
+        to one line by construction (§9's one-line note discipline, same shape as the panel)."""
+        text = " ".join(message.split())
+        self._status_is_busy = text in (_("thinking…"), "thinking…")
+        line = self.query_one_optional("#region-status", Static)
+        if line is not None:
+            line.update(Text(fit(strip_control(text), 38) if text else "", style="dim"))
+
+    def show_proposal(self, start: tuple[int, int], end: tuple[int, int],
+                      old_text: str, new_text: str, instruction: str) -> None:
+        """Render the pending diff and arm Apply/Reject. This is the ONLY path to an apply —
+        extraction feeds the region, the region feeds the view, the user feeds both."""
+        self._proposal = True
+        first, last = start[0] + 1, end[0] + 1
+        span = f"{first}" if first == last else f"{first}–{last}"
+        head = self.query_one_optional("#region-inline-head", Static)
+        if head is not None:
+            # short on purpose (38 usable columns): a clipped caption is the very defect this
+            # chunk fixed — every line here is whole or absent.
+            head.update(Text(_("AI review · lines {span}").format(span=span)))
+        self.set_status(_("a apply · r reject · esc close"))
+        diff = self.query_one_optional("#region-diff-lines", Static)
+        if diff is not None:
+            diff.update(self._diff_body(old_text, new_text))
+        for button_id in ("#region-apply", "#region-reject"):
+            button = self.query_one_optional(button_id, Button)
+            if button is not None:
+                button.disabled = False
+        # the keyboard moves to the diff so a/r are live (a focused Input would eat them —
+        # typing a NEW instruction means clicking/tabbing back to the field, deliberately).
+        scroll = self.query_one_optional("#region-diff", VerticalScroll)
+        if scroll is not None:
+            scroll.focus()
+
+    def clear_proposal(self) -> None:
+        self._proposal = False
+        head = self.query_one_optional("#region-inline-head", Static)
+        if head is not None:
+            head.update(self._head_text())
+        diff = self.query_one_optional("#region-diff-lines", Static)
+        if diff is not None:
+            diff.update("")
+        for button_id in ("#region-apply", "#region-reject"):
+            button = self.query_one_optional(button_id, Button)
+            if button is not None:
+                button.disabled = True
+
+    def take_instruction(self) -> str:
+        ask = self.query_one("#region-ask", Input)
+        value = ask.value
+        ask.value = ""
+        return value
+
+    def _diff_body(self, old_text: str, new_text: str) -> Text:
+        """`difflib.unified_diff` styled by line shape — chunk B2's renderer, relocated whole
+        (record: docs/ai-integration.md §0g). No markup strings near model output."""
+        body = Text()
+        diff = difflib.unified_diff(
+            old_text.split("\n"), new_text.split("\n"),
+            fromfile=_("current"), tofile=_("proposed"), lineterm="", n=2,
+        )
+        painted = 0
+        dropped = 0
+        for line in diff:
+            if painted >= DIFF_VIEW_ROWS:
+                dropped += 1
+                continue
+            painted += 1
+            plain = _safe_line(line)
+            if plain.startswith("+") and not plain.startswith("+++"):
+                body.append(plain + "\n", style="green")
+            elif plain.startswith("-") and not plain.startswith("---"):
+                body.append(plain + "\n", style="red")
+            elif plain.startswith("@@"):
+                body.append(plain + "\n", style="cyan bold")
+            elif plain.startswith(("+++", "---")):
+                body.append(plain + "\n", style="bold")
+            else:
+                body.append(plain + "\n")
+        if dropped:
+            body.append(_("… {count} more diff lines not shown").format(count=dropped) + "\n",
+                        style="dim italic")
+        if painted == 0:
+            body.append(_("the proposal is identical to the text on screen"), style="dim italic")
+        return body
+
+    # -- keys and buttons --------------------------------------------------------------------
+
+    # priority, the dialog family's answer: while the region (or any child) holds the
+    # keyboard, a/r/esc are the REGION's. A focused Input consumes its own printables first
+    # (8.2.8 removes consumed keys from every map in the chain — the P2 rule), so typing an
+    # instruction containing 'a' writes a letter, exactly like every other field here.
+    BINDINGS = [
+        Binding("a", "region_decide('apply')", _("Apply"), priority=True, show=False),
+        Binding("r", "region_decide('reject')", _("Reject"), priority=True, show=False),
+        Binding("escape", "region_close", _("Close"), priority=True, show=False),
+    ]
+
+    def action_region_decide(self, decision: str) -> None:
+        if not self._proposal:
+            return  # no pending proposal: the keys are inert, never a silent nothing
+        if decision == "apply":
+            self.post_message(self.ApplyRequested())
+        else:
+            self.post_message(self.RejectRequested())
+
+    def action_region_close(self) -> None:
+        self.post_message(self.CloseRequested())
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "region-apply" and self._proposal:
+            self.post_message(self.ApplyRequested())
+        elif event.button.id == "region-reject" and self._proposal:
+            self.post_message(self.RejectRequested())
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id != "region-ask" or self._busy_inline:
+            return  # blank asks and second sends while thinking are ignored (the panel rule)
+        if not event.value.strip():
+            return
+        instruction = event.value.strip()
+        event.input.value = ""  # the ask is in flight; the field is ready for the next one
+        # The latch is set HERE, synchronously, not by the view's handler: two rapid Enters
+        # are dispatched on this pump in order, and the second must be blocked before the
+        # view has even seen the first (the view clears it on every outcome, or on decline).
+        self._busy_inline = True
+        self.post_message(self.InlineSent(instruction))
+
+    @property
+    def proposal_pending(self) -> bool:
+        return self._proposal
+
+
+__all__ = ["DIFF_VIEW_ROWS", "MODE_CHAT", "MODE_INLINE", "REGION_COLS",
+           "REGION_INLINE_MIN_ROWS", "AiRegion"]
