@@ -184,7 +184,8 @@ class MenuRow(Static):
     """
 
     class Pressed(Message):
-        """Clicked: carries the item tuple it shows, so the view needs no index math."""
+        """Mouse-down (or the key's activation mapped here): carries the item tuple
+        it shows, so the view needs no index math."""
 
         def __init__(self, item: tuple) -> None:
             super().__init__()
@@ -204,10 +205,17 @@ class MenuRow(Static):
         _action, label, chord, _target = item
         self.update(f"{escape(label)}{' ' + escape(chord) if chord else ''}")
 
-    def on_click(self, event: events.Click) -> None:
+    def on_mouse_down(self, event: events.MouseDown) -> None:
+        """ACTIVATE ON PRESS, not on click. The press's own click-to-focus (rows are
+        non-focusable, so Textual walks up to the Window) blurs the bar and the blur
+        close hides the sheet before a Click can ever be delivered to this row — the
+        press itself is already queued HERE, so posting from it is the only mouse
+        route that survives. Bubbling is left to run (NOT stopped): the
+        `Window.on_mouse_down` activation it drives is the shipped keyboard hand-back
+        for this click. No `on_click`: this press is the one activation route; a
+        trailing Click would post `Pressed` a second time."""
         if self.item is None:
             return
-        event.stop()
         self.post_message(self.Pressed(self.item))
 
 

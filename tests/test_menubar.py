@@ -24,6 +24,15 @@ The acceptance list, by class:
   non-shift classic sibling preferred, and nothing hand-typed), activation runs the same
   method the chord runs (spied), and opening/closing touches neither buffer, dirty, nor
   history.
+* `MenuBarMouseActivationTest` — the 2026-12-07 hotfix parity: a REAL mouse click on a
+  row must run the row's action, exactly once, and close through the same doors. The
+  defect this pins: rows are non-focusable, so Textual's click-to-focus walks up to the
+  `Window` on mouse-DOWN, the bar blurs, and the blur close hides the sheet before any
+  `Click` is delivered — the old `on_click` route was structurally dead. Activation now
+  rides the press itself (`MenuRow.on_mouse_down` posts `Pressed`), and the ordering is
+  proven (the press lands while the sheet is still up; the blur fires; the action runs
+  anyway; no `Click` ever reaches a row). Every test here fails on the unfixed tree —
+  the shape the original suite lacked, which is how the dead click shipped.
 * `MenuBarHygieneTest` — the widget acquires nothing: zero timers/intervals (static scan),
   no lingering overlay state after any close, the modal doors stay unbroken, and the one
   shared `.screen.set_focus(` in the view is still exactly one (chunk F pin extended).
@@ -57,6 +66,7 @@ from nhsd.apps.editor.text_area import EditorTextArea
 from nhsd.widgets.menubar import (
     MENUBAR_ROWS,
     MenuBar,
+    MenuRow,
     MenuSheet,
     chord_display,
     chip_width,
@@ -466,6 +476,155 @@ class MenuBarKeysTest(MenuCaseBase):
         await self.pilot.pause()
 
 
+# -- the mouse: the 2026-12-07 hotfix parity (a real click on a REAL row) ---------------------------
+
+
+class MenuBarMouseActivationTest(MenuCaseBase):
+    """Clicking a menu row with the mouse must do what ENTER does.
+
+    The proven defect (development-notes 2026-12-06 record, re-measured on 8.2.8): the
+    sheet's rows are non-focusable chrome, so on mouse-DOWN `Screen._forward_event`
+    click-to-focus walks up past the row, the overlay and the view to the `Window`
+    (`can_focus=True`), which blurs the bar; `MenuBar.on_blur` posts
+    `CloseRequested("blur")`; the view's blur close hides the sheet — and the `Click`
+    the old `MenuRow.on_click` waited for is NEVER delivered (by mouse-up time the
+    press-point no longer hit-tests to the row). Silent death: the keyboard path never
+    blurs the bar, so no pre-hotfix test could see it. The fix activates from the press
+    itself; these tests fail on the unfixed tree (plant-failure discipline, the same
+    posture as `MenuBarHintConsistencyTest.test_the_detector_actually_detects`)."""
+
+    async def _open_view_menu_row(self, view: EditorView, menu: int, row: int) -> MenuRow:
+        """Open with f12, walk to `menu`, return its `row`-th entry row (mounted, painted)."""
+        bar = await self._open_menu(view)
+        while bar.open_index != menu:
+            await self.pilot.press("right")
+            await self.pilot.pause()
+        target = bar._sheet._rows[row]
+        self.assertTrue(target.display and target.item is not None,
+                        "the fixture row is not a mounted, painted entry")
+        return target
+
+    async def test_clicking_a_view_row_runs_it_and_hands_the_keyboard_back(self) -> None:
+        """View ▸ Word wrap, by MOUSE: the entry flips, the sheet goes, the keyboard
+        returns — the same outcome `test_enter_activates_...` pins for the key."""
+        view = await self._open_editor()
+        row = await self._open_view_menu_row(view, 2, 0)
+        self.assertEqual(row.item[0], "toggle_wrap")
+        activations: list[tuple] = []
+        orig_run = EditorView._run_menu_item
+
+        def run(self, item):
+            activations.append(item)
+            return orig_run(self, item)
+
+        wrap_before = view.area.soft_wrap
+        with mock.patch.object(EditorView, "_run_menu_item", run):
+            landed = await self.pilot.click(row)
+            await self.pilot.pause()
+        self.assertTrue(landed, "the harness click did not land on the row")
+        self.assertEqual(activations, [row.item],
+                         "a row click must run _run_menu_item EXACTLY once (dead, or doubled)")
+        self.assertEqual(view.area.soft_wrap, not wrap_before,
+                         "clicking the Word wrap row ran nothing")
+        await self._assert_closed_alive(view)
+
+    async def test_clicking_the_cut_row_with_a_live_selection_cuts(self) -> None:
+        """The owner-confirmed Edit ▸ Cut, by mouse, with a live selection: the buffer
+        loses the selection and the sheet closes (the `cut_guarded` view door, the same
+        one `ctrl+x` runs)."""
+        from textual.selection import Selection  # the view's own selection idiom (view.py)
+        view = await self._open_editor(text="alpha\nbravo\ncharlie\n")
+        row = await self._open_view_menu_row(view, 1, 0)
+        self.assertEqual(row.item[0], "cut_guarded")
+        view.area.selection = Selection((1, 0), (2, 0))  # "bravo" plus its newline
+        await self.pilot.pause()
+        self.assertEqual(view.area.selected_text, "bravo\n")
+        await self.pilot.click(row)
+        await self.pilot.pause()
+        await self.pilot.pause()
+        self.assertEqual(view.area.text, "alpha\ncharlie\n",
+                         "clicking Cut over a live selection cut nothing")
+        self.assertFalse(view._menubar.is_open)
+        self.assertIs(self.app.focused, view.area, "the mouse close lost the hand-back")
+
+    async def test_clicking_an_area_row_runs_the_text_areas_own_door(self) -> None:
+        """The area TARGET by mouse: Edit ▸ Undo after a real typed edit — the call
+        reaches `EditorTextArea.action_undo` (the TextArea's own method, spied) and the
+        buffer actually reverts."""
+        view = await self._open_editor()
+        await self.pilot.press("x")  # a real edit through the focused area
+        await self.pilot.pause()
+        self.assertNotEqual(view.area.text, SAMPLE, "the fixture edit did not land")
+        row = await self._open_view_menu_row(view, 1, 3)
+        self.assertEqual((row.item[0], row.item[3]), ("undo", "area"))
+        calls: list[str] = []
+        orig_undo = EditorTextArea.action_undo
+
+        def undo(self):
+            calls.append("undo")
+            return orig_undo(self)
+
+        with mock.patch.object(EditorTextArea, "action_undo", undo):
+            await self.pilot.click(row)
+            await self.pilot.pause()
+            await self.pilot.pause()
+        self.assertEqual(calls, ["undo"], "the Undo row click never reached the TextArea's door")
+        self.assertEqual(view.area.text, SAMPLE, "the area action did not revert the buffer")
+
+    async def test_the_press_activates_before_the_blur_close_can_swallow_it(self) -> None:
+        """THE ordering proof, measured event by event:
+
+        1. the row is routed its `MouseDown` while the sheet is still OPEN and DISPLAYED
+           (the activation is posted before the hide can strand it);
+        2. the production blur race really fires (`MenuBar.on_blur` runs — the harness
+           click reproduces the terminal's ordering, no synthetic substitution needed);
+        3. activation still runs, exactly once, and the effect lands;
+        4. no `Click` is EVER delivered to the row — the old route stays dead, so this
+           test would pass nothing on an `on_click`-based "fix" and it fails outright
+           on the unfixed tree (no `Pressed`, no flip).
+        """
+        view = await self._open_editor()
+        bar = view._menubar
+        row = await self._open_view_menu_row(view, 2, 0)
+        events: list[tuple[str, bool, bool]] = []
+        marks: list[str] = []
+        orig_fwd, orig_blur, orig_pressed = (MenuRow._forward_event, MenuBar.on_blur,
+                                             EditorView.on_menu_row_pressed)
+
+        def fwd(self, event):
+            # _forward_event is called at ROUTING time (Screen._forward_event), before
+            # the row's pump ever dispatches the event — exactly the witness wanted here.
+            events.append((type(event).__name__, bar.is_open, bar._overlay.display))
+            return orig_fwd(self, event)
+
+        def blur(self):
+            marks.append("blur")
+            return orig_blur(self)
+
+        def pressed(self, event):
+            marks.append("pressed")
+            return orig_pressed(self, event)
+
+        wrap_before = view.area.soft_wrap
+        with mock.patch.object(MenuRow, "_forward_event", fwd), \
+                mock.patch.object(MenuBar, "on_blur", blur), \
+                mock.patch.object(EditorView, "on_menu_row_pressed", pressed):
+            await self.pilot.click(row)
+            await self.pilot.pause()
+            await self.pilot.pause()
+        self.assertEqual(events[0][0], "MouseDown", "the press never reached the row")
+        self.assertTrue(events[0][1] and events[0][2],
+                        f"the row's MouseDown was routed AFTER the blur close hid the sheet: {events}")
+        self.assertIn("blur", marks, "the harness click did not reproduce the blur race")
+        self.assertEqual(marks.count("pressed"), 1, f"activation must run exactly once: {marks}")
+        self.assertEqual(marks[0], "blur", "the blur fired but ordering was not measured as shipped")
+        self.assertEqual(view.area.soft_wrap, not wrap_before, "the activation won no effect")
+        self.assertNotIn("Click", [name for name, *_ in events],
+                         "a Click reached the row — the blur-before-click route is back")
+        self.assertFalse(bar.is_open)
+        self.assertIs(self.app.focused, view.area, "the mouse close lost the hand-back")
+
+
 # -- the map: every item is an existing door, every chord is derived ------------------------------------
 
 
@@ -782,4 +941,5 @@ def _whole_text(widget) -> str:
 
 
 __all__ = ["MenuBarActionsTest", "MenuBarGeometryTest", "MenuBarHygieneTest",
-           "MenuBarKeysTest", "MenuBarLabelsSweepTest", "MenuBarPtyTest"]
+           "MenuBarKeysTest", "MenuBarLabelsSweepTest", "MenuBarMouseActivationTest",
+           "MenuBarPtyTest"]

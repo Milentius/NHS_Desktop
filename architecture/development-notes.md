@@ -2588,3 +2588,51 @@ affordance beyond the letter of the brief, derived from the binding table like e
 chord string. Nothing refused on guard grounds: `test_architecture` allowed the `widgets/`
 seat on inspection (the three-file cap is per app; §2 files-when-needed), no guard needed
 bending, and the layering scans passed the new file with zero edits to any guard.
+
+## 2026-12-08 — C0 hotfix: menu mouse-row activation (pre-merge)
+
+**Defect (owner hand-verify, 7 Dec):** every mouse click on a menu row was
+dead (Edit>Cut/Copy/Undo/Redo confirmed; ctrl+x chord worked). Diagnosis
+(design-note probes, re-verified by builder on unfixed tree): MenuOverlay
+is a sibling of MenuBar (deliberate DOM/settle shape); rows non-focusable;
+Textual click-to-focus walks to Window on MouseDown → MenuBar.on_blur →
+CloseRequested("blur") → sheet hidden before Click delivery →
+MenuRow.on_click structurally unreachable. Keyboard path unaffected; no
+existing test clicked a row (parity half-tested).
+
+**Fix:** MenuRow.on_mouse_down posts the existing Pressed message (+8
+lines, widgets/menubar.py 561→569); on_click route REMOVED (trailing Click
+on a real terminal could double-fire, e.g. toggle_wrap twice). Deliberate
+deviation from design sketch: NO event.stop() — measured: stopping would
+sever Window.on_mouse_down→ActivateRequested→WM _keyboard_focus bubbling
+and park the keyboard on the Window frame (dead editor). Bubbling kept
+byte-identical. One activation door (_run_menu_item) and one close door
+(_close_menu) unchanged. SkipAction/getattr weakness in _run_menu_item
+KNOWN, deliberately deferred to the executor chunk.
+
+**Proof:** +4 tests (MenuBarMouseActivationTest, tests/test_menubar.py
+785→945): view-target row, area-target row (undo), Cut with live
+selection, ordering proof (activation posted while sheet still open; no
+Click ever delivered to a row). Plant-failure proof: all 4 fail on
+reverted code with the silent-death signature (blur fired, activation
+count 0); widget restored byte-identical (diff-verified). Targeted run:
+32 tests OK (28+4).
+
+**Owner hand-verify (real wt.exe wire):** Copy/Cut mouse+keyboard PASS,
+File>Open mouse PASS, escape hand-back same-cursor PASS, 72x15 floor PASS,
+HINT label PASS (ctrl+^ delivery blocked by wt.exe ESP-IDF hotkey
+ctrl+shift+6 — client interception, not NHSD). Known pre-existing quirk
+left alone: mouse release after row click lands on text area (cursor
+unmoved).
+
+**Suite:** misfire disclosed — first run used bare `python` (system
+3.13.5, not venv): 16 environmental failures, guards fired correctly
+(test_running_inside_the_project_venv, DependencyDisciplineTest yaml/apt);
+log kept. Correct venv run: Ran 2269 tests in 4002.922s, failures=1,
+skipped=1 — sole failure
+test_editor.SearchReplacePerfTest.test_search_replace_on_5mb_stays_in_the_envelope,
+NOT a known flake until now; standalone rerun idle+alone
+(.venv/bin/python, pgrep empty): OK in 19.543s. Classified load-sensitive
+perf flake, first firing; budget-miss magnitude not captured (full log
+retains it). Added to known-flake list with test_wm mount race and
+RegionInlineFlowTest double-Enter. 2269 = 2265 + exactly 4.
