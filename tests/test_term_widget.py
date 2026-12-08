@@ -434,6 +434,18 @@ class KeyRoutingTest(unittest.IsolatedAsyncioTestCase):
         await pilot.pause(0.2)
         self.assertEqual(written, [b"a", b"\r", b"\x1b[A", b"\x1b[15~"])
 
+    async def test_ctrl_f_still_reaches_the_child_byte_exact(self):
+        # C2 R5: the `ctrl+f` Find reclaim is an EDITOR/IDE view-level binding, never a global
+        # rail (R1 freed the desktop's `ctrl+f`) — so the terminal child keeps its 0x06 exactly
+        # as the plain ctrl letters do. Same write-sink spy shape as the press test above.
+        app, pilot, view = await self._view()
+        surface = view.surface
+        written: list[bytes] = []
+        surface._write = lambda data: written.append(bytes(data))
+        await pilot.press("ctrl+f")
+        await pilot.pause(0.2)
+        self.assertEqual(written, [b"\x06"], "the terminal child still receives emacs ctrl+f")
+
     async def test_application_cursor_mode_flips_the_encoding(self):
         app, pilot, view = await self._view()
         surface = view.surface

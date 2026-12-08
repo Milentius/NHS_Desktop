@@ -219,6 +219,10 @@ class SearchView(Vertical):
     # Letters are unreachable while typing, which is correct: in a query box, letters are
     # the query; `r`,`c`,`,`,`.`,`O` work in the results table exactly like in Files.
     BINDINGS = [
+        # C2 ruling R4: the priority `ctrl+w` close, the Files mechanism verbatim — the query
+        # `Input` binds ctrl+w (cut-word-left) and would otherwise eat the window's close (§1:
+        # one close path, posted as the window's own message).
+        Binding("ctrl+w", "close_window_request", _("Close"), priority=True),
         Binding("enter", "open_result", _("Open")),
         Binding("backspace", "leave_directory", _("Up")),
         Binding("down", "focus_results", _("Results")),
@@ -232,6 +236,17 @@ class SearchView(Vertical):
         Binding("c", "copy_path", _("Copy path")),
         Binding("question_mark", "toggle_keys", _("Keys")),
     ]
+
+    def _window(self):
+        from nhsd.wm.window import Window  # local: the apps layer must not import the WM at scale
+
+        return next((node for node in self.ancestors if isinstance(node, Window)), None)
+
+    def action_close_window_request(self) -> None:
+        """`ctrl+w` reaches this action (priority) and closes through the WM's one path (§1)."""
+        window = self._window()
+        if window is not None:
+            self.post_message(window.CloseRequested(window))
 
     def __init__(self, service: SearchService, *, desktop: object = None) -> None:
         super().__init__()

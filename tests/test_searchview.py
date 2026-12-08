@@ -546,19 +546,26 @@ class OpenThroughTheDesktopTest(DesktopFixture):
         await self.pilot.press("escape")
         await self.pilot.pause()
 
-    async def test_the_search_app_is_registered_and_reachable_from_the_keyboard(self):
+    async def test_the_search_app_is_registered_and_reachable_from_the_desktop(self):
         from nhsd.apps import registry
 
         self.assertIsNotNone(registry.spec("search"))
-        # `ctrl+backslash` — not `ctrl+o`: the P1 demo slot stays dead (pinned by
-        # test_wm) and the editor owns `ctrl+o`; this chord is measured as one classic
-        # byte, 0x1C (§7, §11 P15's key note).
+        # C2 retarget (named): the `ctrl+backslash` rail is freed by ruling R1 (it had been
+        # measured as one classic byte, 0x1C — the measurement stands, the decision moved).
+        # The door now is the desktop action the palette drives (§3's one mechanism), and the
+        # freed chord is asserted inert — P15's gate sentence keeps its shape, not its key.
         await self.pilot.press("ctrl+backslash")
+        await self.pilot.pause()
+        self.assertIsNone(
+            self.workspace.window_manager.record_for_app("search"),
+            "ctrl+backslash opens nothing since C2",
+        )
+        await self.workspace.context.open_app("search")
         opened = await wait_until(
             lambda: self.workspace.window_manager.record_for_app("search") is not None,
             self.pilot, timeout=10,
         )
-        self.assertTrue(opened, "ctrl+backslash opens the search window (§7)")
+        self.assertTrue(opened, "the registry door opens the search window (§7)")
 
     async def test_directories_browse_instead_of_naming_another_app(self):
         view = await self._open_search()

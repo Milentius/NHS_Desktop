@@ -2687,3 +2687,46 @@ Touched-file runs during development: 340 tests 0 failures.
   (goto_category covers 1-9); rail click/arrows reach it. Keymap-UI chunk.
 - on_mount set_keymap per workspace mount: remount/override semantics
   belong to C2.
+
+## 2026-12-08 — C2: key surface changes (owner-ruled supersession)
+
+**Rulings implemented:** 7 desktop launch chords freed (ctrl+a/s/f/l/g/
+backslash/@; AppSpec.key=""), ctrl+t KEPT for terminal; alt+1..9 deleted
+(generation + keyhelp grouping branch, keyhelp.py 166→140); ctrl+b freed
+(▲ tray chip stays; palette entry C3); ctrl+w priority reclaims added to
+Files/Search/Packages/Settings (+15 each, editor pattern); ctrl+f = Find
+in Editor+IDE (priority, ctrl+/ alias kept); f3 IDE-only. IDE ctrl+w
+stays close_buffer until C3 (palette door lands same chunk).
+ctrl+shift+enter considered, DEFERRED (no classic encoding).
+
+**Measured correction:** 8.2.8 TextArea does NOT bind ctrl+f (cursor-
+right is `right`) — the brief's assumed emacs-cost was nil.
+
+**Golden evolution:** PRE_C2_WORKSPACE_BINDINGS (33 tuples) re-captured
+live pre-edit; EXPECTED retargeted to 16 entries; DELTA test enumerates
+exactly 17 removed (7 rails + 9 alt digits + ctrl+b), 0 added at desktop
+level, survivors order-equal; freed chords asserted absent from the
+generated bindings. Later-rulings rows added: ctrl+b (resolves 06-vs-13),
+§14 P1 launch supersession + ctrl+f Find, alt-digit retirement.
+
+**Keymap validation (NEW shell/keymap.py 405):** unknown-id/unparseable
+warn-per-entry; fixed-set refusal (id-less + q/ctrl+q/escape/ctrl+p,
+alias-folded); wire-safety via Textual's ANSI decoder cross-pinned
+against the surface encoder both directions (oracle reached through
+registry.terminal_key_surface — guarded arrows respected); framework-
+table collision refusal; child-cost warn once. handle_bindings_clash
+override in app.py: per-(node,key) edge, capped 32, probe ≤1 notify.
+app.py 190→207; guard cap raised 190→210 as named third step
+(P8→155, P9→190, C2→210) — OWNER APPROVED.
+
+**Guard retargets:** all named in-place, none dropped (ConfirmedDecision
+new set + freed-absent pins; registry terminal-only keep-key; alt-family
+loop deleted by name; door presses retargeted across 12 test files;
+f12-pty editor door ctrl+l→palette with out.clear — the one dev failure,
+disclosed verbatim, fixed).
+
+**Suite of record:** Ran 2326 tests in 3903.514s OK (skipped=1), venv,
+idle+alone. 2326 = 2286 + exactly 40 (37 keymap + 2 actions + 1
+term_widget child-ctrl+f); 0 removed, 6 renamed. Watch item: search cold
+gate 6.3→10.5→19.8s across three runs (budget 30s) — flagged for the
+measurement run; SD wear candidate.

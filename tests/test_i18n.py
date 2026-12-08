@@ -573,7 +573,9 @@ class RenderedSurfaceTest(CatalogueTestCase):
         keys = {binding.key for binding in WorkspaceScreen.BINDINGS}
         self.assertIn("tab", keys)  # delivered key sequences are untouched
         self.assertIn("ctrl+shift+home", keys)
-        self.assertIn("ctrl+backslash", keys)
+        # C2 retarget (named): `ctrl+backslash` was freed by R1; `ctrl+t` (the surviving rail)
+        # carries the same proof — key names are machine identifiers, never translated.
+        self.assertIn("ctrl+t", keys)
         # Never translated: the values behind the labels, and the schema keys.
         values = {value for value, _key, _label in SESSION_CHOICES}
         self.assertEqual(values, {"restart", "suspend", "reboot", "poweroff"})

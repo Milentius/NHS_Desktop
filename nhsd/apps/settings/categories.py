@@ -270,8 +270,10 @@ CATEGORIES: tuple[Category, ...] = (
     ),
     Category(
         # C1 (keybind rethink, 2026-12-08): the rail entry for the keymap section, shipped
-        # file-only on purpose. `keys.map` is a schema field whose consumer today is Textual
-        # (`App.set_keymap`, wired by the workspace mount), not a panel row: inventing an
+        # file-only on purpose. `keys.map` is a schema field whose consumers today are nhsd's
+        # validator and Textual (`shell/keymap.load_keymap` then `App.set_keymap`, both wired by
+        # the workspace mount — the semantic refusals land with C2 R7), not a panel row:
+        # inventing an
         # editable line for a `dict[str, str]` the row machinery cannot honestly paint or
         # validate is exactly what §10 refuses — and the brief says so. The field therefore
         # joins `RESERVED_PANEL_FIELDS` (the `ai.api_key` exemption pattern, pinned by
@@ -297,9 +299,9 @@ CATEGORIES: tuple[Category, ...] = (
 #: setting may be neither shown nor declared, and nothing may join this list without a reason.
 #: Two members, each with its named chunk: §11 Phase B1's `ai.api_key` (a reserved nullable
 #: field whose consumer is a later auth phase — services/ai.py reads nothing with it today; a
-#: test pins no header leaves), and C1's `keys.map` (file-only v1 — the map DOES have a consumer,
-#: `App.set_keymap` via the workspace mount, but no panel UI until the keymap chunks, and a
-#: plain row cannot paint a mapping honestly).
+#: test pins no header leaves), and C1's `keys.map` (file-only v1 — the map DOES have consumers,
+#: `shell/keymap.load_keymap` and `App.set_keymap` via the workspace mount, but no panel UI
+#: until the keymap chunks, and a plain row cannot paint a mapping honestly).
 RESERVED_PANEL_FIELDS: dict[str, str] = {
     "ai.api_key": "reserved shape for a later provider-auth phase; unused in B1, no consumer, no row",
     "keys.map": "file-only in C1 (keybind rethink): remaps persist in the config and reach Textual "

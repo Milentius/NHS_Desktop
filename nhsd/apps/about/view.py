@@ -301,7 +301,7 @@ def build_report(
         DIM.format(
             _(
                 "  ? for the full list · ctrl+r runs a command · ctrl+w closes a window · "
-                "ctrl+b opens the notification tray"
+                "the taskbar ▲ chip opens the notification history"
             )
         )
     )

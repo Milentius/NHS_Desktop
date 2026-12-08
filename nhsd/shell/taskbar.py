@@ -5,8 +5,9 @@ active, and a click target to focus or restore it (§4). It is still a single ro
 windows never overlap it (§4). P8 adds one non-window button to the row: `⏻ session`, the taskbar's
 door to the session menu (restart / power, §11 P8) — the doc's "smallest thing that is discoverable".
 P13 adds the second non-window button: the notification tray (`▲ n`), the visible half of §5's
-"bounded history the shell can show in a tray panel". Its keyboard door is `ctrl+b`; the click is
-the optional courtesy (§7: mouse stays optional).
+"bounded history the shell can show in a tray panel". Since C2 ruling R3 it is the tray's door —
+the `ctrl+b` chord is freed and a palette entry arrives with C3 (§7: mouse stays optional; here
+the mouse is the shipped route).
 
 The post-P23 enhancement opened the categorised start menu from this row: `◆ start` leads at the
 bottom-left and `ClockChip` closes at the bottom-right. The layout refactor (owner's request,
@@ -109,9 +110,9 @@ class TrayButton(Static):
 
     It is deliberately *not* a timer: the shell pushes `set_unread` from the notify service's
     existing `notifications_changed` signal, and the diff inside `set_unread` is §8's
-    diff-before-update applied to the strip — an unchanged count emits no bytes. Its keyboard
-    door is `ctrl+b` on the workspace screen, and the palette stays the registry's app list
-    (§14 P3: the tray is not an application).
+    diff-before-update applied to the strip — an unchanged count emits no bytes. Since C2 ruling
+    R3 the click is its door (the `ctrl+b` chord is freed; the palette entry arrives with C3), and
+    the palette stays the registry's app list (§14 P3: the tray is not an application).
     """
 
     DEFAULT_CSS = """

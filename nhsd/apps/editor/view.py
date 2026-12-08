@@ -499,7 +499,8 @@ class EditorView(Vertical):
 
     # The printables and cursor keys stay with the TextArea; these chords are unbound by it
     # (checked against 8.2.8's `TextArea.BINDINGS`), so they resolve from the focused text area up
-    # to this view — no `priority` needed. Outside the editor, `ctrl+s` is still the System app (§14).
+    # to this view — no `priority` needed. Since C2 (R1) the freed global chords (`ctrl+s`,
+    # `ctrl+g`, …) answer to nothing outside this window; inside it they stay the editor's own.
     BINDINGS = [
         # `ctrl+w` is the WM's close key, but `TextArea` binds the same chord to cut-word-left and
         # the focused child would win the normal chain (measured on a real pty: the close simply
@@ -521,15 +522,19 @@ class EditorView(Vertical):
         # first; every other part of the cut stays the text widget's own.
         Binding("ctrl+x", "cut_guarded", _("Cut"), priority=True),
         # §11 P18 — find / replace / go-to-line. Chosen the P6/P15 way (check the wire, then bind
-        # the parsed name), not muscle memory: every conventional Ctrl+letter is already claimed —
-        # `ctrl+f` opens the Files *window* and `ctrl+g` Settings (global app keys, untouched here),
-        # `ctrl+r` runs a command, and `ctrl+a/e/d/k/u/v/w/y/z` belong to the focused `TextArea`.
-        # So the search chords are the classic control bytes nothing else owns: Ctrl+/ (0x1F),
-        # Ctrl+] (0x1D), Ctrl+6/^ (0x1E), plus Ctrl+Home/Ctrl+End for navigation (the xterm `1;5`
-        # family — the same class as the proven `ctrl+pageup`/`ctrl+delete`). None is a `TextArea`
-        # chord, so each *bubbles* from the focused text area up to this view (like `ctrl+s`) with
-        # no priority, and ordinary typing is untouched — every one verified on the real pty at both
-        # required `TERM`s.
+        # the parsed name), not muscle memory. C2 ruling R5 re-homed the conventional one: with
+        # the global Files rail gone (R1), `ctrl+f` is *Find* inside this window — a view-level
+        # PRIORITY binding, the `ctrl+w`/`ctrl+x` reclaim mechanism (8.2.8's `TextArea` names the
+        # chord nothing today — measured: its cursor-right is `right` — but the reclaim holds the
+        # chord against the text surface whatever the framework later gives it, and the window's
+        # children cannot lose it upward). `ctrl+/` stays as the alias it has always been. The
+        # rest are the classic control bytes nothing else owns: Ctrl+] (0x1D), Ctrl+6/^ (0x1E),
+        # plus Ctrl+Home/Ctrl+End for navigation (the xterm `1;5` family — the same class as the
+        # proven `ctrl+pageup`/`ctrl+delete`). None of those is a `TextArea` chord, so each
+        # *bubbles* from the focused text area up to this view (like `ctrl+s`) with no priority,
+        # and ordinary typing is untouched — every one verified on the real pty at both required
+        # `TERM`s. Outside the editor, `ctrl+f` is bound nowhere now: freed with the rail (R1).
+        Binding("ctrl+f", "find_prompt", _("Find"), priority=True),
         Binding("ctrl+underscore", "find_prompt", _("Find")),
         Binding("ctrl+right_square_bracket", "find_next", _("Find next")),
         Binding("ctrl+circumflex_accent", "find_previous", _("Find previous")),

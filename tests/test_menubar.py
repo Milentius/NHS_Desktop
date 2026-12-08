@@ -672,7 +672,10 @@ class MenuBarActionsTest(MenuCaseBase):
                 if action == "save_as":
                     self.assertEqual(chord, "ctrl+j")
                 if action == "find_prompt":
-                    self.assertEqual(chord, "ctrl+/")  # underscore renames on the shared byte
+                    # C2 retarget (named, R5): the sheet now mirrors `ctrl+f` — the reclaimed
+                    # conventional Find key, first match in the live table; `ctrl+/` stays as
+                    # the alias behind it (the derivation rule is unchanged either way).
+                    self.assertEqual(chord, "ctrl+f")
 
     async def test_activation_runs_the_same_door_the_key_runs(self) -> None:
         """Spy the method, press the entry: one call, through the very method the chord
@@ -888,8 +891,18 @@ class MenuBarPtyTest(unittest.TestCase):
         pty = _PtyNhsd(root, cols=100, rows=30)
         try:
             pty.pump(6.0)
-            pty.write(b"\x0c")            # ctrl+l — the desktop's editor door
-            self.assertTrue(pty.wait_for_text(b"Editor", 8.0), "the editor never opened")
+            # C2 retarget (named): the editor door WAS `ctrl+l` (0x0C) — rail freed by ruling R1.
+            # The wire path is now the palette, which additionally proves the chunk's claim on
+            # a real pty: `ctrl+p`, type, `enter` is THE launch route.
+            pty.write(b"\x10")            # ctrl+p — the command palette
+            self.assertTrue(pty.wait_for_text(b"Search", 8.0), "the palette never opened")
+            pty.out.clear()               # assert the WINDOW from here on, not the palette list
+            pty.write(b"editor")          # fuzzy filter; the ▤ Editor hit ranks first
+            pty.pump(0.8)
+            pty.write(b"\r")              # enter runs it — no rail involved anymore
+            # The editor's own hint line (`ctrl+o open · …`) paints only in the window: a
+            # marker the palette cannot produce, so this really says "the window opened".
+            self.assertTrue(pty.wait_for_text(b"ctrl+o", 8.0), "the editor never opened")
             pty.pump(1.0)
             # a fresh editor with no file open shows the hint line (lowercase "save as"),
             # never the sheet's capitalised "Save As…" row — that pair is sheet-only.
@@ -905,7 +918,8 @@ class MenuBarPtyTest(unittest.TestCase):
             typed = pty.wait_for_text(b"QZ", 6.0)
             self.assertTrue(typed, "after a wire menu close, typing never painted in the buffer")
             # healthy: the palette still opens afterwards
-            pty.write(b"\x10")            # ctrl+p
+            pty.out.clear()               # C2: "Search" was already painted by the opening
+            pty.write(b"\x10")            # ctrl+p — clear, so this wait means a LIVE reopen
             alive = pty.wait_for_text(b"Search", 6.0) or pty.wait_for_text(b"search", 6.0)
             self.assertTrue(alive, "the desktop stopped answering the palette after the menu")
             pty.write(b"\x1b")

@@ -578,6 +578,10 @@ class SettingsView(Horizontal):
     #: digits are the rail's own speed keys, the ChoiceScreen family's convention. `tab` stays
     #: the WM's window cycle on purpose: an application does not quietly tax a desktop chord.
     BINDINGS = [
+        # C2 ruling R4: the priority `ctrl+w` close, the Files mechanism verbatim — an editor
+        # `Input` holding focus binds ctrl+w (cut-word-left) and would otherwise eat the
+        # window's close (§1: one close path, posted as the window's own message).
+        Binding("ctrl+w", "close_window_request", _("Close"), priority=True),
         Binding("f6", "switch_panel", _("Switch panel")),
         Binding("escape", "focus_nav", _("Category rail")),
         *(
@@ -631,6 +635,17 @@ class SettingsView(Horizontal):
     #: The keys and the mouse, in the window's own words — and deliberately no explanation of
     #: what the State symbols mean: §5 of the brief reserves that for the future Help app.
     NOTE = _("[dim]enter edit · arrows move · f6 panels · 1-9 jump · right-click resets[/dim]")
+
+    def _window(self):
+        from nhsd.wm.window import Window  # local: the apps layer must not import the WM at scale
+
+        return next((node for node in self.ancestors if isinstance(node, Window)), None)
+
+    def action_close_window_request(self) -> None:
+        """`ctrl+w` reaches this action (priority) and closes through the WM's one path (§1)."""
+        window = self._window()
+        if window is not None:
+            self.post_message(window.CloseRequested(window))
 
     def __init__(self, desktop: object) -> None:
         super().__init__()

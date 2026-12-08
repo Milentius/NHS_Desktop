@@ -310,6 +310,12 @@ class FilesView(Vertical):
     # produces silent no-input tests). `pagedown`/`pageup` stay with the DataTable, which scrolls the
     # loaded page; these two move between pages.
     BINDINGS = [
+        # C2 ruling R4: `ctrl+w` closes THIS window from wherever the keyboard sits — the global
+        # `close_active` never fired from inside a Files window anyway, because the focused `Input`
+        # (query filter) binds ctrl+w as cut-word-left and wins the normal chain. The priority
+        # reclaim is the Editor/Terminal mechanism (§0 P6's lesson), and it posts the window's own
+        # close message — the single path §1 mandates, not a second one.
+        Binding("ctrl+w", "close_window_request", _("Close"), priority=True),
         Binding("enter", "open_entry", _("Open")),
         Binding("backspace", "go_up", _("Up")),
         Binding("s", "cycle_sort", _("Sort")),
@@ -345,6 +351,17 @@ class FilesView(Vertical):
         Binding("full_stop", "page_next", _("Next page")),
         Binding("question_mark", "toggle_keys", _("Keys")),
     ]
+
+    def _window(self):
+        from nhsd.wm.window import Window  # local: the apps layer must not import the WM at scale
+
+        return next((node for node in self.ancestors if isinstance(node, Window)), None)
+
+    def action_close_window_request(self) -> None:
+        """`ctrl+w` reaches this action (priority) and closes through the WM's one path (§1)."""
+        window = self._window()
+        if window is not None:
+            self.post_message(window.CloseRequested(window))
 
     def __init__(
         self,

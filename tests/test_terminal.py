@@ -307,10 +307,13 @@ class WorkspaceGateTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(run.state, ProcessState.FAILED)
             self.assertIn("cannot be suspended", run.summary)
             # The refusal is data: the desktop is alive and keeps taking keys afterwards.
-            await pilot.press("ctrl+a")
+            # C2 retarget (named): the About rail is freed (R1); the surviving terminal chord
+            # is the desktop's own window door — the same "keys still reach the desktop" claim.
+            await pilot.press("ctrl+t")
             await pilot.pause()
             self.assertTrue(
-                any(record.title == "About nhsd" for record in screen.window_manager.records)
+                any(r.app_id == "terminal" for r in screen.window_manager.records),
+                "the desktop still answers its keys after the refusal",
             )
 
 
@@ -744,10 +747,16 @@ class TerminalWindowContract:
         )
         self.assertIsNone(launch.pty_master)
         self.assertEqual(zombie_count(), 0)
-        # And the desktop is still there, taking keys.
-        await pilot.press("ctrl+a")
+        # And the desktop is still there, taking keys. C2 retarget (named): the About rail is
+        # freed (R1); the surviving terminal chord opens a *new* window — the same "the desktop
+        # answers the keyboard after a close" claim, on a key that still exists.
+        await pilot.press("ctrl+t")
         await pilot.pause()
-        self.assertTrue(any(r.title == "About nhsd" for r in app.screen.window_manager.records))
+        self.assertTrue(
+            any(r.title in ("Terminal", "terminal") or r.app_id == "terminal"
+                for r in app.screen.window_manager.records),
+            "ctrl+t still opens a window from the desktop",
+        )
 
     async def test_the_shell_exiting_closes_the_window_through_the_same_path(self):
         app, pilot, record = await self._open()  # default argv: /bin/sh (set in setUp)
@@ -843,10 +852,15 @@ class TerminalWindowContract:
             self.assertEqual(shell_argv(), ("/bin/sh",))
 
     async def test_workspace_bindings_are_on_the_screen(self):
+        # C2 retarget (named): the `alt+1` member of this pin retired with R2; the classic-wire
+        # pair stays, and the terminal's own rail is the desktop key this window lives beside.
+        # The freed chords are asserted absent — the same proof from the other side.
         keys = {b.key for b in WorkspaceScreen.BINDINGS}
-        self.assertIn("alt+1", keys)
         self.assertIn("ctrl+pageup", keys)
         self.assertIn("ctrl+pagedown", keys)
+        self.assertIn("ctrl+t", keys)
+        for digit in range(1, 10):
+            self.assertNotIn(f"alt+{digit}", keys, "the retired alt family must not be bound")
 
 
 class TerminalWindowScreenModeTest(TerminalWindowContract, unittest.IsolatedAsyncioTestCase):

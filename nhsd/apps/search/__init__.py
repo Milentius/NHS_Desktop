@@ -29,7 +29,7 @@ SPEC = AppSpec(
     category="tools",
     glyphs=("s", "🔍"),
     factory=create,
-    key="ctrl+backslash",
+    key="",  # C2 ruling R1: `ctrl+backslash` freed — the palette (C3) and the tiles are the doors
 )
 
 __all__ = ["SPEC", "TITLE", "SearchView", "build_service", "create"]

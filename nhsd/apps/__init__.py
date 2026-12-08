@@ -51,9 +51,10 @@ class AppSpec:
     accepts_path: bool = False
     # C1 (keybind rethink, 2026-12-08): the app's global open chord, the app's half of §3's
     # two places for keys and the palette. `""` means no chord — the palette (and the Start
-    # menu) is the door, exactly as `packages`/`dashboard` ship today. The desktop's own half
-    # is the matching `open_app('<id>')` rail in `shell/actions.py`; `tests/test_registry.py`
-    # pins that the two places say the same id at the same key, and `shell/workspace.py`
-    # generates the visible bindings from this field. Defaulted empty so no existing spec
-    # changes until it declares its key deliberately.
+    # menu) is the door. C2 ruling R1 made this the normal state: every spec is empty except
+    # `terminal`'s `ctrl+t`, and the desktop's launch path is the palette (expanded in C3).
+    # The desktop's own half is the matching `open_app('<id>')` rail in `shell/actions.py`;
+    # `tests/test_registry.py` pins that the two places say the same id at the same key, and
+    # `shell/workspace.py` generates the visible bindings from this field. Defaulted empty so
+    # a spec carries a chord only when it declares one deliberately.
     key: str = ""

@@ -378,25 +378,34 @@ class TitleTest(unittest.TestCase):
 
 
 class AppWindowTest(unittest.IsolatedAsyncioTestCase):
-    """§11 P2: the first real applications, opened from the desktop itself."""
+    """§11 P2: the first real applications, opened from the desktop itself.
 
-    async def test_ctrl_a_opens_the_about_window(self):
+    C2 ruling R1 retargets every door in this class by name: the launch rails are freed, so
+    the desktop's own half of "opened from the desktop" is now the `open_app` action (the same
+    door the palette and the tiles drive); the freed chords are asserted inert where the class
+    once pressed them — same windows, same assertions, one layer nearer the mechanism."""
+
+    async def test_about_opens_and_the_freed_ctrl_a_is_inert(self):
         app = NhsdApp()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            await pilot.press("ctrl+a")
+            await pilot.press("ctrl+a")  # R1: the rail is gone — ctrl+a opens nothing
+            await pilot.pause()
+            self.assertEqual(app.screen.window_manager.records, ())
+            await app.screen.action_open_app("about")
             await pilot.pause()
             records = app.screen.window_manager.records
             self.assertEqual([record.title for record in records], ["About nhsd"])
             self.assertEqual(app.screen.window_manager.active, records[0])
 
     async def test_all_three_apps_coexist_at_the_supported_floor(self):
-        """§11 P1/P2: three windows plus panel and taskbar must still fit at exactly 80x24."""
+        """§11 P1/P2: three windows plus panel and taskbar must still fit at exactly 80x24.
+        C2 retarget: opened through the desktop's action, the doors the freed keys used to be."""
         app = NhsdApp()
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.pause()
-            for key in ("ctrl+a", "ctrl+s", "ctrl+f"):
-                await pilot.press(key)
+            for app_id in ("about", "system", "files"):
+                await app.screen.action_open_app(app_id)
                 await pilot.pause()
             manager = app.screen.window_manager
             self.assertEqual(len(manager.records), 3)
@@ -413,12 +422,12 @@ class AppWindowTest(unittest.IsolatedAsyncioTestCase):
         app = NhsdApp()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            await pilot.press("ctrl+a")
+            await app.screen.action_open_app("about")
             await pilot.pause()
             first = app.screen.window_manager.records[0]
-            await pilot.press("ctrl+s")  # another window on top
+            await app.screen.action_open_app("system")  # another window on top
             await pilot.pause()
-            await pilot.press("ctrl+a")
+            await app.screen.action_open_app("about")
             await pilot.pause()
             manager = app.screen.window_manager
             self.assertEqual(len(manager.records), 2, "the about app opened a second window")
@@ -431,13 +440,13 @@ class AppWindowTest(unittest.IsolatedAsyncioTestCase):
         app = NhsdApp()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
-            await pilot.press("ctrl+a")
+            await app.screen.action_open_app("about")
             await pilot.pause()
             first_id = app.screen.window_manager.records[0].id
-            await pilot.press("ctrl+w")
+            await pilot.press("ctrl+w")  # still the desktop's own close chord (unchanged by C2)
             await pilot.pause()
             self.assertEqual(app.screen.window_manager.records, ())
-            await pilot.press("ctrl+a")
+            await app.screen.action_open_app("about")
             await pilot.pause()
             self.assertNotEqual(app.screen.window_manager.records[0].id, first_id)
 

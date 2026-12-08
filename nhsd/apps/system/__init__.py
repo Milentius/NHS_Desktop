@@ -44,7 +44,7 @@ SPEC = AppSpec(
     glyphs=("s", "▂▄▆"),
     factory=create,
     default_size=DEFAULT_SIZE,
-    key="ctrl+s",
+    key="",  # C2 ruling R1: `ctrl+s` freed — the palette (C3) and the Start menu are the doors
 )
 
 __all__ = ["DEFAULT_SIZE", "SPEC", "TITLE", "SystemView", "create", "format_metrics"]

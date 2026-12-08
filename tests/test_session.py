@@ -461,7 +461,10 @@ class SessionDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.session_path.write_text("{ broken", encoding="utf-8")
         app2 = await self._boot()                        # must not raise
         self.assertIsInstance(app2.screen, WorkspaceScreen)
-        await _pilot(app2).press("ctrl+a")
+        # C2 retarget (named): "keys work on the empty desktop" was pinned with the About rail;
+        # R1 freed it, so the proof runs on the surviving terminal chord (the desktop's own
+        # window door) and the count assertion is unchanged.
+        await _pilot(app2).press("ctrl+t")
         await _pilot(app2).pause()
         self.assertEqual(app2.screen.window_manager.count, 1, "keys work on the empty desktop")
         self.assertTrue(

@@ -927,20 +927,28 @@ class ConfirmedDecisionTest(unittest.TestCase):
         self.assertNotIn("PlaceholderBody", source, "P1 placeholder body is test content now")
 
     def test_p2_app_and_launcher_keys_are_bound(self):
-        """Every P2 surface is reachable from the keyboard, and documented in the help overlay (§7)."""
+        """Every surviving P2-era surface is reachable from the keyboard, and documented in the
+        help overlay (§7). C2 ruling R1 retargets this pin by name: it once proved ctrl+a/s/f/r
+        bound; the launch chords are freed (only the terminal rail stays), so the proof is now
+        `ctrl+r` + `ctrl+t` bound+documented — PLUS the positive absence of every freed chord,
+        which is the same strength seen from the other side (a rail creeping back fails here)."""
         bound = {binding.key for binding in self._all_bindings()}
         for key, action in (
-            ("ctrl+a", "open_app"),
-            ("ctrl+s", "open_app"),
-            ("ctrl+f", "open_app"),
             ("ctrl+r", "run_command"),
+            ("ctrl+t", "open_app"),
         ):
             self.assertIn(key, bound, f"{key} ({action}) is not bound")
         from nhsd.widgets.keyhelp import KEY_HELP
 
         documented = {key for key, _ in KEY_HELP}
-        for key in ("ctrl+a", "ctrl+s", "ctrl+f", "ctrl+r"):
+        for key in ("ctrl+r", "ctrl+t"):
             self.assertIn(key, documented, f"{key} is bound but not documented (§4)")
+        for freed in ("ctrl+a", "ctrl+s", "ctrl+f", "ctrl+l", "ctrl+g",
+                      "ctrl+backslash", "ctrl+@", "ctrl+b"):
+            self.assertNotIn(freed, bound, f"{freed} was freed by C2 (R1/R3) — no rail came back")
+        for digit in range(1, 10):
+            self.assertNotIn(f"alt+{digit}", bound, f"alt+{digit} was retired by C2 (R2)")
+        self.assertNotIn("ctrl+shift+enter", bound, "the DEFERRED chord stays unbound (owner)")
 
     def test_taskbar_click_focuses_rather_than_toggles_minimise(self):
         """Behaviour-level guard; see tests/test_wm.py for the interaction test itself."""
@@ -1016,10 +1024,12 @@ class ShellShapeTest(unittest.TestCase):
         # P8 adds exactly one documented thing here (the `restart_requested` flag main() reads),
         # which lifts the floor 150 → 155; P9 adds exactly one too — the `copy_to_clipboard`
         # override, which must live on the App class because it *is* the seam 8.2.8's widgets
-        # call (the policy itself lives in `util/osc52.py`), lifting 160 → 190. The guard
+        # call (the policy itself lives in `util/osc52.py`), lifting 160 → 190. C2 lifts it once
+        # more (190 → 210): the documented step is `handle_bindings_clash`, which is likewise an
+        # App seam Textual calls (the bookkeeping itself lives in `shell/keymap.py`). The guard
         # measures drift toward a god object, not a line count of record; the next phase that
         # needs more belongs in shell/ or services/.
-        self.assertLessEqual(lines, 190, "app.py is drifting into a god object (§2)")
+        self.assertLessEqual(lines, 210, "app.py is drifting into a god object (§2)")
 
     def test_no_backup_or_duplicate_files(self):
         junk = [

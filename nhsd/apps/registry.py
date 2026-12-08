@@ -34,14 +34,22 @@ from nhsd.services.applications import DesktopApp, terminal_wrapper_payload
 from nhsd.util.i18n import _
 from nhsd.widgets.process import ProcessOutput
 
+# C2 ruling R7: the keymap override validator needs the terminal surface's encode table as its
+# wire oracle. `shell/keymap.py` may not name an application package (§2/§3 — the guard in
+# `tests/test_architecture.py`), so the surface it reads is re-exported through the registry,
+# the one module allowed to know every app. This is *the same table* `apps/terminal` forwards
+# child keys with, not a second key inventory.
+from nhsd.apps.terminal import surface as terminal_key_surface
+
 if TYPE_CHECKING:  # pragma: no cover - typing only; see `AppCommandProvider._open` for the cycle note
     from nhsd.shell.context import DesktopContext
     from nhsd.wm.record import WindowRecord
 
-#: The registered apps, in the order the keyboard introduces them (§3). `packages` and
-#: `dashboard` have no chord: the palette is their door, and §3's two-place rule says that
-#: is enough — inventing a global key for a read-mostly viewer is not (§14's confirmed
-#: decisions own the keyboard; §11 P19 deliberately added none for the dashboard).
+#: The registered apps, in the order §3 lists them. Since C2's ruling R1 the palette is every
+#: app's door and `terminal` is the only spec that still carries a chord — the keys and the
+#: palette are two doors on the same `APPS` list, and inventing a global key for a viewer is
+#: still not (§14's confirmed decisions own the keyboard; §11 P19's no-chord rule for the
+#: dashboard is now the whole table's rule).
 APPS: tuple[AppSpec, ...] = (
     about.SPEC,
     system.SPEC,

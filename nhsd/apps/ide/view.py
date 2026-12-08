@@ -644,7 +644,10 @@ class IdeView(Vertical):
         # The §11 P18 search family, on the editor's wire-verified classic control bytes
         # (0x1F / 0x1D / 0x1E — none owned by the focused TextArea, so each bubbles up), with the
         # **same directions the editor's own `BINDINGS` give them** (`]` next, `^` previous) —
-        # muscle memory crossing two windows must land on one behaviour.
+        # muscle memory crossing two windows must land on one behaviour. C2 ruling R5 adds the
+        # conventional door: `ctrl+f` is Find here too (priority, the editor's mechanism), and
+        # the global Files rail it once reached is freed (R1). f3 next stays the IDE's own (R6).
+        Binding("ctrl+f", "find_prompt", _("Find"), priority=True),
         Binding("ctrl+underscore", "find_prompt", _("Find")),
         Binding("ctrl+right_square_bracket", "find_next", _("Find next")),
         Binding("ctrl+circumflex_accent", "find_previous", _("Find previous")),

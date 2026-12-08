@@ -228,6 +228,11 @@ class RegistryShapeTest(unittest.TestCase):
         key, and every `open_app` chord names a registered app carrying that key (the dict
         equality is both directions in one). Same strength as the hand-written pair of
         lists it grew out of, plus the key/value agreement the generation makes testable.
+
+        C2 ruling R1 retargets the keep-keys line by name: of the launch chords, only the
+        TERMINAL one survives, so the pin that the shipped doors keep their documented chord
+        runs on `terminal` alone — and every freed spec is asserted `key=""` below, so a rail
+        re-appearing in either place fails. The both-ways dict equality is untouched.
         """
         chords = {
             match.group(1): binding.key
@@ -235,13 +240,17 @@ class RegistryShapeTest(unittest.TestCase):
             if (match := re.fullmatch(r"open_app\('([^']+)'\)", binding.action))
         }
         keyed = set(chords)
-        self.assertTrue(keyed, "the P2 app keys vanished")
+        self.assertTrue(keyed, "the terminal rail vanished with C2")
         registered = {app_spec.id for app_spec in registry.APPS}
         self.assertLessEqual(
             keyed, registered, f"keys name unregistered apps: {sorted(keyed - registered)}"
         )
-        for shipped in ("about", "system", "files"):
-            self.assertIn(shipped, keyed, f"{shipped} lost its documented key (§7)")
+        self.assertEqual(keyed, {"terminal"}, "R1 leaves exactly the terminal chord")
+        self.assertEqual(chords["terminal"], "ctrl+t", "ctrl+t stays exactly as it is (R1)")
+        for freed in ("about", "system", "files", "search", "editor", "settings", "calculator"):
+            self.assertEqual(
+                registry.spec(freed).key, "", f"{freed} kept a chord C2 ruling R1 freed"
+            )
         spec_chords = {app_spec.id: app_spec.key for app_spec in registry.APPS if app_spec.key}
         self.assertEqual(
             spec_chords, chords,
@@ -437,7 +446,9 @@ class SingletonTest(DesktopAppTest):
     async def test_reopening_a_singleton_focuses_it_instead_of_stacking(self):
         desktop = self.workspace.context
         first = await desktop.open_app("about")
-        await self.pilot.press("ctrl+s")
+        # C2 retarget (named): the System rail is freed (R1); the context's open door is the
+        # one path the palette/tiles use, and the singleton rule under test is unchanged.
+        await desktop.open_app("system")
         await self.pilot.pause()
         self.assertEqual(self.manager.active.app_id, "system")
         again = await desktop.open_app("about")

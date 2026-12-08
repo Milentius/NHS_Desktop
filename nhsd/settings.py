@@ -76,8 +76,8 @@ class WorkspaceSettings:
     The switcher exists because §4's workspace feature was real but invisible: over SSH nobody
     remembered `ctrl+pageup`/`ctrl+pagedown`, and a help line nobody opens is not a manual. One
     entry per workspace, in the bottom-right cluster of the taskbar row, each a click door onto
-    exactly the same `WorkspaceScreen.action_switch_workspace` the keyboard bindings call — one
-    mechanism, never two.
+    exactly the same `WorkspaceScreen.action_switch_workspace` the keyboard's workspace pair
+    cycles — one mechanism, never two.
 
     Colours are *defaults, not constants*, and deliberately carry no contrast validation: the
     user fixes his own combinations. What the schema guarantees is only that every shipped
@@ -434,20 +434,23 @@ class KeymapSettings:
     """Persisted key remaps (C1 of the keybind rethink, 2026-12-08).
 
     One field, one shape: ``keys.map`` is a plain dict of **action id -> key string** — the
-    ids `shell/actions.py` carries (``"close_active"``, ``"open_app('files')"`` …). The schema
+    ids `shell/actions.py` carries (``"close_active"``, ``"open_app('terminal')"`` …). The schema
     validates *shape only*, the settings convention for every structured field: the map must be
     an object and every entry a string-to-string pair, or the bad part is refused with a
     warning (§6: degrade, never brick). The semantic questions — is the id known (the fixed
     safety set carries no id and can never be named), is the key wire-safe on a classic xterm
-    (§0's key-wire lessons), do two ids collide — belong to the keymap consumer, and C2/C3 are
-    those chunks; C1 wires the plumbing and ships an empty map.
+    (§0's key-wire lessons), do two ids collide — are answered by the keymap consumer: C2 R7
+    landed that validation in `shell/keymap.py`, run by `WorkspaceScreen.on_mount` before
+    `App.set_keymap`; the palette grouping questions remain C3/C4's chunks.
 
     *v1 is file-only.* `apps/settings/categories.py` carries the "keys" category as a declared
     placeholder and the field rides the panel's reserved exemption (`RESERVED_PANEL_FIELDS`,
     the `ai.api_key` pattern, pinned by `tests/test_settings_app.py`): §10 refuses a row for a
-    knob no consumer UI reads yet, so no row is invented. The consumer that DOES read it is
-    Textual: `WorkspaceScreen.on_mount` hands the map to `App.set_keymap` once — with the
-    default empty dict that call is a no-op, which is C1's whole behaviour story.
+    knob no consumer UI reads yet, so no row is invented. The consumers that DO read it are
+    nhsd's validator and Textual: `WorkspaceScreen.on_mount` validates through
+    `shell/keymap.load_keymap` and hands the accepted sub-map to `App.set_keymap` once — with
+    the default empty dict that pass is a no-op, which was C1's whole behaviour story and still
+    is the shipped default's.
     """
 
     map: dict[str, str] = field(default_factory=dict)

@@ -15,7 +15,8 @@ Four surfaces, in the order the owner spec names them:
   the live input choke and come out as *rejected characters* — no exception, no
   state beyond arithmetic, nothing executed.
 * `RegistryContractTest` — the app as registry data: the AppSpec line, the
-  start-menu bucket, the tiles, the `ctrl+@` chord and its derived key-help row.
+  start-menu bucket, the tiles, and the chord's ABSENCE since C2 ruling R1 (`ctrl+@` freed;
+  the derived key-help row left with it).
   Every one of these reads an existing derivation (`APPS`, `group_apps`,
   `tile_entries`, `WorkspaceScreen.BINDINGS` → `KEY_HELP`); nothing is
   hardcoded, and the pre-existing guards in `test_registry.py` /
@@ -368,18 +369,21 @@ class RegistryContractTest(unittest.TestCase):
         self.assertEqual(calculator_entries[0].title, "Calculator")
         self.assertEqual(calculator_entries[0].sub, "tools")  # the tile's honest second line
 
-    def test_the_desktop_binds_ctrl_at_to_the_calculator_once(self):
+    def test_the_desktop_binds_no_chord_to_the_calculator_anymore(self):
+        # C2 ruling R1 (named retarget of this 2026-12-03 pin): `ctrl+@` is freed — the app
+        # stays in the registry, the tile and the palette stay its doors, and NO desktop
+        # binding names the calculator. The chord test inverts; the registry half is unchanged.
         chords = [b for b in WorkspaceScreen.BINDINGS
                   if b.key == "ctrl+@" or "calculator" in b.action]
-        self.assertEqual(len(chords), 1, f"expected exactly one calculator chord, got {chords}")
-        binding = chords[0]
-        self.assertEqual(binding.key, "ctrl+@")
-        self.assertEqual(binding.action, "open_app('calculator')")
-        self.assertEqual(binding.description, _("Calculator window"))
+        self.assertEqual(chords, [], f"R1 freed the calculator chord, found {chords}")
+        self.assertEqual(registry.spec("calculator").key, "")
 
-    def test_the_key_help_row_arrives_by_derivation(self):
-        """The 2026-12-01 rule: the overlay lists real BINDINGS — so adding one added the row."""
-        self.assertEqual(dict(KEY_HELP).get("ctrl+@"), _("Calculator window"))
+    def test_the_key_help_row_left_by_derivation(self):
+        """The 2026-12-01 rule, run in reverse: the overlay lists real BINDINGS — deleting the
+        binding deleted the row, with no edit to `widgets/keyhelp.py` for the key itself."""
+        self.assertNotIn("ctrl+@", dict(KEY_HELP))
+        self.assertTrue(any("ctrl+t" == key for key, _ in KEY_HELP),
+                        "the overlay still derives the rail that survived")
 
 
 class DesktopHarnessTest(unittest.IsolatedAsyncioTestCase):
@@ -426,12 +430,16 @@ class DesktopHarnessTest(unittest.IsolatedAsyncioTestCase):
         await self._type("2", "+", "2", "enter")
         self.assertEqual(self._display(view), ("4", "2 + 2 ="))
 
-    async def test_the_chord_opens_the_window_and_reopen_refocuses_it(self):
+    async def test_the_registry_door_opens_and_reopen_refocuses(self):
+        # C2 ruling R1 (named retarget): `ctrl+@` is freed, so the window's door is the same
+        # path the chord used to ride (`open_app` through the desktop context, the palette's
+        # half of §3's two doors). Singleton behaviour is asserted unchanged — and the freed
+        # chord is proven inert, so a rail creeping back would fail here too.
+        await self._open()
         await self._type("ctrl+@")
-        await self.pilot.pause()
-        self.assertEqual(self.manager.count, 1)
+        self.assertEqual(self.manager.count, 1, "the freed chord opens no second window")
         self.assertEqual(self.manager.active.app_id, "calculator")
-        await self._type("ctrl+@")  # singleton: focus, not a second window (§3)
+        await self._open()  # singleton: focus, not a second window (§3)
         self.assertEqual(self.manager.count, 1)
 
     async def test_decimal_point_and_the_float_artifact_case_on_screen(self):

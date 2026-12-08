@@ -9,13 +9,15 @@ straight from `NhsdApp.BINDINGS` and `WorkspaceScreen.BINDINGS` at import, so th
 again advertise a key the desktop does not bind (or bind a key it does not advertise): the old
 hand-written table grew nine `alt+N` lines that read like ordinary workspace bindings while the
 classic SSH wire — the wire NHSD actually runs on — cannot even carry that chord
-(`architecture/07`, §0 P7 addendum: ESC-then-digit arrives as the bare digit, and nothing binds
-bare digits on the desktop; the same table's `ctrl+pageup`/`ctrl+pagedown` pair is the real door,
-verified by the owner on solaris). The derived lines therefore carry one honest annotation on the
-`alt+digit` family, and everything that is *not* a class binding — the palette's instance key, the
-framework copy key, the terminal surface's `_on_key` chords, mouse doors — stays in `_EXTRA_HELP`
-below, where the same import-time rule holds and
-`tests/test_wm.py::test_every_documented_key_is_actually_bound` still fails the drift case.
+(`architecture/07`, §0 P7 addendum: ESC-then-digit arrives as two separate keys; the same table's
+`ctrl+pageup`/`ctrl+pagedown` pair is the real door, verified by the owner on solaris). C2's
+ruling R2 retired the `alt+digit` family from `WorkspaceScreen.BINDINGS` outright, so the derived
+table carries no grouping case any more — the whole overlay is plain per-binding lines, and the
+family that once needed a hand-written annotation is gone rather than annotated. Everything that
+is *not* a class binding — the palette's instance key, the framework copy key, the terminal
+surface's `_on_key` chords, mouse doors — stays in `_EXTRA_HELP` below, where the same
+import-time rule holds and `tests/test_wm.py::test_every_documented_key_is_actually_bound` still
+fails the drift case.
 
 The (binding key, description) pairs stay literal binding identifiers so that pin can verify them
 literally; `KEY_DISPLAY` turns them into what a human should read. §11 P21: the *descriptions* are
@@ -27,23 +29,12 @@ strings: a derived line re-uses the binding's own already-marked description.
 
 from __future__ import annotations
 
-import re
-
 from rich.markup import escape
 from textual.binding import Binding
 from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from nhsd.util.i18n import _
-
-#: The grouped line's template: the family's range arrives as a *data slot* (§11 P23's
-#: whole-sentence rule — the sentence is one msgid, the range is computed from the derived keys,
-#: and `alt+1..9` never appears as a hand-typed key column that could outlive its binding).
-_ALT_DIGIT_LINE = _(
-    "workspace jump {range} — kitty-protocol terminals only; over SSH use ctrl+pageup / ctrl+pagedown"
-)
-
-_ALT_DIGIT = re.compile(r"alt\+\d\Z")
 
 
 def _derived_lines() -> list[tuple[str, str]]:
@@ -54,39 +45,22 @@ def _derived_lines() -> list[tuple[str, str]]:
     this module lazily (see the note at its imports), so keyhelp → workspace → (its own deps) is
     the only direction the graph runs.
 
-    The `alt+digit` family is grouped onto ONE line after the first member is seen — the tiling
-    table's established compression (§11 P20's note: one line per chord pushes this overlay
-    further past the 80×24 floor) — and the grouped line still names no key by hand: the range
-    slot is computed from the family actually derived.
+    C2 ruling R2 retired the one grouping policy this function had (the `alt+digit` family
+    line); with those bindings gone the derivation is one plain pass. The tiling family was
+    never grouped here — six distinct chords, six lines, the overlay floor §11 P20's note
+    counted with them in.
     """
     from nhsd.app import NhsdApp
     from nhsd.shell.workspace import WorkspaceScreen
 
     lines: list[tuple[str, str]] = []
     seen: set[str] = set()
-    alt_digits: list[str] = []
     for screen in (NhsdApp, WorkspaceScreen):
         for binding in screen.BINDINGS:
             if not binding.description or binding.key in seen:
                 continue  # keyless or undocumented (`show=False` style rows) are not doors
             seen.add(binding.key)
-            if _ALT_DIGIT.match(binding.key):
-                alt_digits.append(binding.key)
-                if len(alt_digits) == 1:
-                    # Placeholder; the real range lands after the pass below.
-                    lines.append((binding.key, ""))
-                continue
             lines.append((binding.key, binding.description))
-    if alt_digits:
-        digits = sorted(int(key.split("+")[1]) for key in alt_digits)
-        if len(digits) == 1:
-            span = f"alt+{digits[0]}"
-        elif digits == list(range(digits[0], digits[-1] + 1)):
-            span = f"alt+{digits[0]}–alt+{digits[-1]}"
-        else:
-            span = ", ".join(f"alt+{digit}" for digit in digits)
-        first = alt_digits[0]
-        lines[lines.index((first, ""))] = (first, _ALT_DIGIT_LINE.format(range=span))
     return lines
 
 

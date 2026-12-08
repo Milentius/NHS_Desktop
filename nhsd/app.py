@@ -14,6 +14,7 @@ from textual.screen import Screen
 from nhsd.apps.registry import AppCommandProvider
 from nhsd.driver import NhsdLinuxDriver
 from nhsd.settings import Config, default_config
+from nhsd.shell import keymap
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
@@ -67,6 +68,8 @@ class NhsdApp(App[None]):
         self._too_small: Optional[bool] = None
         self.size_actions: list[str] = []
         self._signal_handlers: list[int] = []
+        # C2 R7: the clash edges already announced (see `handle_bindings_clash`).
+        self._clash_edges: set[tuple[int, str]] = set()
 
     def get_default_screen(self) -> Screen:
         """Without screen switching: `switch_screen` is unsafe before the stack settles in
@@ -118,6 +121,20 @@ class NhsdApp(App[None]):
 
     def on_unmount(self) -> None:
         self._remove_signal_handlers()
+
+    def handle_bindings_clash(self, clashed_bindings, node) -> None:
+        """C2 R7: one note per clashing edge, never per keypress (Textual calls this hook on
+        every press through the clashing chain). Edge-triggered and bounded bookkeeping lives in
+        `shell/keymap.py::clash_note` — the `_watch_tiling` pattern — and the note rides the
+        notification service, the same surfaces config warnings use (§5/§6: loud, named)."""
+        note = keymap.clash_note(self._clash_edges, clashed_bindings, node)
+        if note is None:
+            return
+        context = DesktopContext.for_app(self)
+        if context is not None:
+            context.notify.push(_("Keymap"), note, "warning", source="keymap")
+        else:  # standalone (no mounted desktop): the app's own surface
+            self.notify(note, title=_("Keymap"), severity="warning", markup=False)
 
     def action_quit(self) -> None:
         """Textual's built-in `ctrl+q` routes through nhsd's one shutdown path, veto included."""

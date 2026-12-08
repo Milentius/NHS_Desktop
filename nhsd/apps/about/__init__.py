@@ -28,7 +28,7 @@ SPEC = AppSpec(
     category="system",
     glyphs=("i", "▣"),
     factory=create,
-    key="ctrl+a",
+    key="",  # C2 ruling R1: `ctrl+a` freed — the palette (C3) and the Start menu are the doors
 )
 
 __all__ = ["SPEC", "TITLE", "AboutView", "build_report", "create"]

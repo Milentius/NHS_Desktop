@@ -54,7 +54,7 @@ from nhsd.services.session import SCHEMA_VERSION, SessionService
 from nhsd.services.system import SystemService
 from nhsd.services.theme import ThemeService
 from nhsd.settings import Config, tile_shortcuts
-from nhsd.shell import actions
+from nhsd.shell import actions, keymap
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.panel import DesktopPanel, SessionButton
 from nhsd.shell.taskbar import (
@@ -168,17 +168,20 @@ class WorkspaceScreen(Screen):
 
     # C1 (keybind rethink, 2026-12-08): the desktop-wide keys live in `shell/actions.py` — one
     # registry of (id, action, label, key, category, scope, priority, target) entries. The list
-    # below is GENERATED from it and equals the hand-written one this replaces entry for entry,
-    # in order: same keys, same priorities, same descriptions (the §0 P6 / P7 / P8 / P13 / P15 /
-    # P20 / post-release measurement notes travel with the data, into that file). The equality
-    # is pinned by `tests/test_actions.py`; `widgets/keyhelp.py` still derives its overlay from
-    # this class attribute, and §1's rule is unchanged — the shell owns the global keys, and it
-    # owns them through this registry, the one door C2's remapping will open.
+    # below is GENERATED from it; C1 proved the generation equals the hand-written list it
+    # replaced entry for entry, and C2's owner rulings then MOVED keys through that one place
+    # (rails down to `ctrl+t`, alt-digits gone, `ctrl+b` freed — the named delta lives in
+    # `tests/test_actions.py`, golden list included). The §0 P6 / P7 / P8 / P13 / P15 /
+    # P20 / post-release measurement notes travel with the data in that file.
+    # `widgets/keyhelp.py` still derives its overlay from this class attribute (the freed lines
+    # left with the bindings, unannotated: R2 deleted the derivation's alt-digit grouping), and
+    # §1's rule is unchanged — the shell owns the global keys, and it owns them through this
+    # registry; `shell/keymap.py` validates any `keys.map` override before it reaches Textual.
     #
     # The app-open rails are the §3 two-places rule made mechanical: their *keys* arrive from
-    # `registry.APPS` (each app's `AppSpec.key`, the same comprehension idiom the old hand-lit
-    # digit family used), spliced at the position the hand-written list carried them, and their
-    # labels/ids from the registry entries — `tests/test_registry.py` pins both directions.
+    # `registry.APPS` (each app's `AppSpec.key` — since C2 R1 only `terminal` carries one),
+    # spliced at the position the hand-written list carried them, and their labels/ids from the
+    # registry entries — `tests/test_registry.py` pins both directions.
     BINDINGS = [
         *actions.to_bindings(actions.GLOBAL_HEAD),
         *(
@@ -317,12 +320,19 @@ class WorkspaceScreen(Screen):
     # -- wiring --------------------------------------------------------------------
 
     def on_mount(self) -> None:
-        # C1 keymap plumbing: the persisted remaps (`keys.map`, action id -> key) reach Textual's
-        # binding machinery once, here, through the ids `shell/actions.py` put on the generated
-        # bindings (the fixed safety set carries none, so it cannot be remapped — by design).
-        # The shipped default is an empty dict and `set_keymap({})` is a documented no-op; the
-        # semantic half (wire-safety, collisions, unknown ids) is C2/C3, not this mount.
-        self.app.set_keymap(self._config.keys.map)
+        # C1 keymap plumbing + C2 R7 validation: the persisted remaps (`keys.map`, action id ->
+        # key) reach Textual's binding machinery once, here, through the ids `shell/actions.py`
+        # put on the generated bindings (the fixed safety set carries none, so it cannot be
+        # remapped — by design). Before `set_keymap`, `shell/keymap.py` answers the semantic
+        # questions the schema leaves open — unknown id, unparseable key, wire safety, the fixed
+        # set, framework-widget collisions — and every refusal is a loud named note while the
+        # desktop carries on with its default keys (§6). The shipped default is an empty dict,
+        # so an untouched config costs nothing.
+        accepted, keymap_notes = keymap.load_keymap(self._config.keys.map)
+        self.app.set_keymap(accepted)
+        for note in keymap_notes:
+            LOG.warning("%s", note)
+            self.notify_service.push(_("Keymap"), note, "warning", source="keymap")
         self._manager = WindowManager(
             self.query_one(WindowLayer),
             workspaces=self._config.shell.workspaces,
@@ -1001,14 +1011,16 @@ class WorkspaceScreen(Screen):
         self.action_session_menu()
 
     def on_tray_button_clicked(self, event: TrayButton.Clicked) -> None:
-        # The taskbar's `▲ n` is the mouse courtesy on the `ctrl+b` door (§7: every tray
-        # function has a keyboard route; the click is the optional second one).
+        # The taskbar's `▲ n` is the tray's door since C2 ruling R3 freed the `ctrl+b` chord
+        # (§7: every tray function keeps a route; the palette entry arrives with C3).
         self.action_show_notifications()
 
     def on_workspace_switcher_switched(self, event: WorkspaceSwitcher.Switched) -> None:
         # Post-P23 enhancement (2026-12-01): the taskbar's `[n]` chip is the mouse door onto
-        # *exactly* the action the `alt+N` bindings call — one mechanism (§1: the strip reports,
-        # the screen acts; the WM's range check answers an out-of-range index by doing nothing).
+        # *exactly* the action the retired `alt+N` bindings called — and, since C2 ruling R2
+        # deleted that family, now its ONLY jump-index route (the workspace pair cycles; §1:
+        # the strip reports, the screen acts; the WM's range check answers an out-of-range
+        # index by doing nothing).
         self.action_switch_workspace(event.index)
 
     def on_start_button_clicked(self, event: StartButton.Clicked) -> None:
@@ -1081,7 +1093,9 @@ class WorkspaceScreen(Screen):
         self.window_manager.tile_cycle(int(delta))
 
     def action_switch_workspace(self, index: int) -> None:
-        """`alt+N` (§4). Out-of-range indexes do nothing — the WM's own range check answers."""
+        """Jump to one workspace index. C2 ruling R2 retired the `alt+N` chord family that used
+        to call this from the keyboard; the taskbar switcher's chips are the jump door now
+        (§4). Out-of-range indexes do nothing — the WM's own range check answers."""
         if self._manager is not None:
             self._manager.switch_workspace(index)
 
@@ -1167,7 +1181,8 @@ class WorkspaceScreen(Screen):
         """§11 P13: the tray's history view — one `ModalScreen` over the whole desktop (§4),
         reading the one `NotifyService` history (§5). Not a palette entry: the palette is the
         app list (§14 P3), and this is the shell's own surface, like the key help and the
-        session menu before it. `ctrl+b` and the taskbar `▲ n` click are its two doors."""
+        session menu before it. Its doors: the taskbar `▲ n` click today; C2 ruling R3 freed the
+        `ctrl+b` chord (the recorded 06-vs-13 contradiction), and a palette entry arrives with C3."""
         if isinstance(self.app.screen, NotificationHistoryScreen):
             return
         self.app.push_screen(NotificationHistoryScreen(self.notify_service))

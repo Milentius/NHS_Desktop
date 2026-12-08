@@ -232,11 +232,13 @@ class KeyboardTest(DesktopTilesBase):
 
     async def test_the_desktop_chords_still_work_with_the_grid_focused(self):
         # §0's P6 lesson in reverse: tile bindings are the tile's own, and must not swallow
-        # the screen's chords — ctrl+a is the About door whatever has focus. (About opens no
-        # file, so this is the chord test that never reads the real filesystem.)
-        await self._press("ctrl+a")
+        # the screen's chords. C2 retarget (named): the About rail `ctrl+a` is freed (R1), so
+        # the surviving desktop chord is `ctrl+t` — the same "a focused tile must not eat a
+        # screen binding" claim, on a key that still exists. Terminal is the one app C2 keeps
+        # a rail for; opening it never reads the real filesystem.
+        await self._press("ctrl+t")
         launched = await wait_until(
-            lambda: any(r.app_id == "about" for r in self.workspace.window_manager.records),
+            lambda: any(r.app_id == "terminal" for r in self.workspace.window_manager.records),
             self.pilot,
         )
         self.assertTrue(launched, "the keyboard chord survived the new focusable surface")

@@ -397,6 +397,10 @@ class PackagesView(Vertical, can_focus=True):
     # Digits and letters belong to the query while the box has focus and to the view while the table
     # does: the same contract Files and Search keep, and the reason `initial_focus` is the table.
     BINDINGS = [
+        # C2 ruling R4: the priority `ctrl+w` close, the Files mechanism verbatim — a focused
+        # `Input` (the filter box) binds ctrl+w as cut-word-left and would otherwise eat the
+        # window's close (§1: one close path, posted as the window's own message).
+        Binding("ctrl+w", "close_window_request", _("Close"), priority=True),
         Binding("enter", "activate", _("Details / run")),
         Binding("down", "focus_results", _("Results")),
         Binding("up", "focus_results_last", _("Results")),
@@ -414,6 +418,17 @@ class PackagesView(Vertical, can_focus=True):
         Binding("c", "copy_command", _("Copy")),
         Binding("question_mark", "toggle_keys", _("Keys")),
     ]
+
+    def _window(self):
+        from nhsd.wm.window import Window  # local: the apps layer must not import the WM at scale
+
+        return next((node for node in self.ancestors if isinstance(node, Window)), None)
+
+    def action_close_window_request(self) -> None:
+        """`ctrl+w` reaches this action (priority) and closes through the WM's one path (§1)."""
+        window = self._window()
+        if window is not None:
+            self.post_message(window.CloseRequested(window))
 
     def __init__(self, service: AptService, *, desktop: object = None) -> None:
         super().__init__()

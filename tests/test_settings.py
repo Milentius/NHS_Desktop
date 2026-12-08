@@ -558,10 +558,11 @@ class WorkspaceSectionTest(unittest.TestCase):
 class KeymapShapeTest(unittest.TestCase):
     """C1 (keybind rethink): `keys.map` is shape-validated, nothing more. The map must be an
     object of `"action id": "key"` string pairs — a well-shaped map is KEPT whole (it is what
-    `WorkspaceScreen.on_mount` hands to `App.set_keymap`), anything else is refused LOUDLY by
-    name and the default stands (§6: degrade, never brick, never silently). Whether an id is
-    known, whether a key is wire-safe, whether two ids collide — semantic questions — are
-    C2/C3 territory and this schema deliberately does not answer them yet."""
+    `shell/keymap.py` will hand to `App.set_keymap` after validation), anything else is refused
+    LOUDLY by name and the default stands (§6: degrade, never brick, never silently). Whether an
+    id is known, whether a key is wire-safe, whether two ids collide — semantic questions — were
+    C2/C3 territory; C2 R7 landed them in the CONSUMER (`nhsd/shell/keymap.py`, tested by
+    `tests/test_keymap.py`), and this schema deliberately still answers shape only."""
 
     def test_defaults_to_an_empty_map_and_ships_no_override(self):
         config = default_config()
@@ -569,15 +570,20 @@ class KeymapShapeTest(unittest.TestCase):
         self.assertEqual(overrides_of(config), {}, "an untouched keymap writes nothing (§6)")
 
     def test_valid_map_is_kept_whole_and_warns_nothing(self):
+        # C2 retarget (named, shape only): the sample pairs were `open_app('files')` (its rail
+        # died with R1) and `switch_workspace(0) -> alt+4` (R2 retired the family). The SCHEMA
+        # still answers shape alone — that is this class's contract — but the example names ids
+        # and keys the shipped registry actually has; the semantic verdict on them lives in
+        # `shell/keymap.py`, exercised by `tests/test_keymap.py`.
         config, warnings = validate({"keys": {"map": {
             "close_active": "ctrl+x",
-            "open_app('files')": "ctrl+j",
-            "switch_workspace(0)": "alt+4",
+            "open_app('terminal')": "ctrl+g",
+            "minimise_active": "ctrl+j",
         }}})
         self.assertEqual(
             config.keys.map,
-            {"close_active": "ctrl+x", "open_app('files')": "ctrl+j",
-             "switch_workspace(0)": "alt+4"},
+            {"close_active": "ctrl+x", "open_app('terminal')": "ctrl+g",
+             "minimise_active": "ctrl+j"},
         )
         self.assertEqual(warnings, [])
 

@@ -75,10 +75,14 @@ class TrayDesktopTest(unittest.IsolatedAsyncioTestCase):
         return str(self.tray.content).strip()
 
     async def open_tray(self) -> NotificationHistoryScreen:
-        await self.pilot.press("ctrl+b")
+        # C2 retarget (named): R3 freed the `ctrl+b` chord; the taskbar `▲ n` chip's click —
+        # `on_tray_button_clicked` → `action_show_notifications` — is the door that stays, so
+        # the harness opens the tray through the message the real click posts. The palette entry
+        # is C3's work and is deliberately not used here.
+        self.tray.post_message(TrayButton.Clicked())
         await self.pilot.pause()
         assert isinstance(self.app.screen, NotificationHistoryScreen), (
-            f"ctrl+b did not open the tray ({self.app.screen!r})"
+            f"the tray door did not open the history ({self.app.screen!r})"
         )
         return self.app.screen
 
@@ -120,10 +124,11 @@ class TrayDesktopTest(unittest.IsolatedAsyncioTestCase):
         await self.pilot.pause()
         self.assertIsInstance(self.app.screen, WorkspaceScreen)
 
-    async def test_no_modal_is_stackable_by_re_pressing_the_chord(self):
+    async def test_no_modal_is_stackable_by_re_pressing_the_door(self):
+        # C2 retarget (named): was "re-pressing the chord" (ctrl+b); R3 freed it. The guard
+        # itself is unchanged — one modal, not two, when the door is asked twice.
         await self.open_tray()
-        await self.pilot.press("ctrl+b")
-        await self.pilot.pause()
+        await self.open_tray()
         stack = [type(s).__name__ for s in self.app.screen_stack]
         self.assertEqual(stack.count("NotificationHistoryScreen"), 1, stack)
         await self.pilot.press("escape")
@@ -230,7 +235,8 @@ class TrayDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tray_text(), "▲ 1")
 
     async def test_the_mouse_path_opens_the_same_modal(self):
-        """§7 courtesy: the click exists, and it *is* the `ctrl+b` action.
+        """§7 courtesy: the click exists, and since C2 (R3) it IS the tray's door — the click
+        calls exactly the action the freed `ctrl+b` chord used to reach.
 
         `MouseDown` alone opens the modal (the button posts on press, like `SessionButton`), so
         the matching release is landed after the close — the pilot resolves the target widget
@@ -288,7 +294,8 @@ class TrayDesktopTest(unittest.IsolatedAsyncioTestCase):
                     f"▲ {desktop.notify_service.unread_count}",
                     "the tray counted the boot notifications through the same signal",
                 )
-                await pilot.press("ctrl+b")
+                # C2 retarget (named): the tray door is the chip's click (R3 freed `ctrl+b`).
+                desktop.query_one(Taskbar).query_one(TrayButton).post_message(TrayButton.Clicked())
                 await pilot.pause()
                 self.assertIsInstance(app.screen, NotificationHistoryScreen)
                 rows = "\n".join(str(child.content) for child in app.screen.query(Static))
@@ -316,7 +323,10 @@ class TrayDesktopTest(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(79, 23)) as pilot:
             await pilot.pause()
             self.assertIsInstance(app.screen, TooSmallScreen)
-            await pilot.press("ctrl+b")
+            # C2 retarget (named): the chord pressed below the floor is `ctrl+t` — a rail that
+            # SURVIVED R1 — because the point was never ctrl+b itself but "no desktop surface
+            # mounts under the floor"; the same proof, on a key the desktop still binds.
+            await pilot.press("ctrl+t")
             await pilot.pause()
             self.assertIsInstance(app.screen, TooSmallScreen)
             self.assertNotIn(

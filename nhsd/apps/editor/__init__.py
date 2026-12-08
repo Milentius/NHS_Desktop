@@ -62,7 +62,7 @@ SPEC = AppSpec(
     # case is pinned in `tests/test_registry.py` (area 80×21: the cascaded window at y=2
     # still lands fully on screen, 2 + 19 = 21, and the tiled cell keeps content ≥ 36×16).
     default_size=(76, 19),
-    key="ctrl+l",
+    key="",  # C2 ruling R1: `ctrl+l` freed — the palette (C3), the Start menu and the tiles open it
 )
 
 __all__ = ["SPEC", "TITLE", "EditorView", "create"]

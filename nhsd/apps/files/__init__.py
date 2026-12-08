@@ -43,7 +43,8 @@ SPEC = AppSpec(
     category="tools",
     glyphs=("f", "▤"),
     factory=create,
-    key="ctrl+f",
+    key="",  # C2 ruling R1: `ctrl+f` freed (R5 re-homes it as Find inside Editor/IDE) — the
+    # palette (C3) and the Start menu are this app's doors
 )
 
 __all__ = ["DEFAULT_PATH", "SPEC", "TITLE", "FilesView", "create", "start_path"]

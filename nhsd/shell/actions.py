@@ -3,9 +3,13 @@
 One frozen list of what every desktop-wide key *is* — id, action, label, key, category, scope,
 priority, target — so a later chunk changes a key in one place (C2), lists actions in the palette
 from it (C3) and builds the Help app from it (C4). This module is the single source; it owns no
-behaviour. `shell/workspace.py` generates `WorkspaceScreen.BINDINGS` from it — same keys, same
-priorities, same order, same descriptions as the hand-written list that preceded it, pinned
-entry-for-entry by `tests/test_actions.py`. C1 changes nothing; that is the whole contract.
+behaviour. `shell/workspace.py` generates `WorkspaceScreen.BINDINGS` from it; C1 proved the
+generation against the hand-written list it replaced (pinned entry-for-entry by
+`tests/test_actions.py`), and C2 — the owner-ruled key change of the same day — is the first
+chunk to *move* keys through this one place: the seven launch rails except `ctrl+t` (terminal),
+the `alt+digit` family and the `ctrl+b` tray chord are gone from `GLOBAL` and from the matching
+`AppSpec.key` fields, every removal recorded by name (old list, new list, explicit delta) in
+`tests/test_actions.py`. Palette expansion is C3, the Help app C4.
 
 The guarded arrow (§2, enforced by `tests/test_actions.py::GuardedArrowTest` and the app-import
 guards in `tests/test_architecture.py`): this file imports `textual.binding` (+ stdlib + the
@@ -13,6 +17,11 @@ guards in `tests/test_architecture.py`): this file imports `textual.binding` (+ 
 each app carries today); the WORKSPACE generates their Bindings from `registry.APPS`, so the
 registry stays the place that knows applications (§3's two places — app subpackage plus one
 `APPS` line — unchanged, now with `AppSpec.key` as the app's half of the chord).
+
+This file stays *data* after C2 too, and deliberately holds no keymap behaviour: the `keys.map`
+override validation R7 asks for lives in `shell/keymap.py` (a pure helper the workspace calls
+before `App.set_keymap`), which can reach the terminal surface's encode oracle without bending
+the arrow above.
 
 The id rule is the keymap's hinge: every entry carries `id =` its action name *unless* it is in
 the fixed safety set (§14/§7 keys no remapping may move: `q`, `ctrl+q`, the dialog `escape`s,
@@ -49,7 +58,7 @@ class Action:
     id: str  # the action's keymap identity — its existing action name; "" for the fixed safety set
     action: str  # the Textual action string (what the binding dispatches), unchanged by C1
     label: str  # the binding description, verbatim the existing msgid
-    key: str  # today's chord, transcribed unchanged (remapping is C2)
+    key: str  # the entry's chord — C1 transcribed today's, C2 R1/R2/R3 ruled it to this list
     category: str  # grouping for the palette (C3) and Help surfaces (C4)
     scope: str  # who answers it: every GLOBAL entry is desktop-wide today
     priority: bool = False  # §0 P6 rule, carried through unchanged — a promised key outranks a child
@@ -75,85 +84,31 @@ GLOBAL_HEAD: tuple[Action, ...] = (
     Action(
         "minimise_active", "minimise_active", _("Minimise window"), "ctrl+n", "window", "global"
     ),
-    # P7 workspaces (§4). `alt+1..4` is what §4 documented, and it works over the kitty
-    # keyboard protocol; a classic xterm sends ESC + digit as *two separate keys* (no
-    # `\x1b<digit>` entry exists in 8.2.8's ANSI table — measured, §0 P6's key-wire lesson
-    # again), so `ctrl+pageup`/`ctrl+pagedown` are the classic-wire pair, sent as
-    # `\x1b[5;5~`/`\x1b[6;5~` and confirmed by the real-pty run. Both spellings documented
-    # in `widgets/keyhelp.py`. PRIORITY (the §0 P6 rule, caught here by the real-pty run on a
-    # *restored* desktop): 8.2.8's `ScrollableContainer` — and `DataTable` is one, measured —
-    # binds ctrl+pageup/pagedown as page-left/page-right, so a focused Files table silently
-    # ate the workspace chord; a key §4 promises "works whatever is focused" cannot live
-    # below a child's binding. Nothing in nhsd uses horizontal paging (Files pages on `,`/`.`).
+    # P7 workspaces (§4), as C2 keeps them: the classic-wire pair `ctrl+pageup`/`ctrl+pagedown`
+    # (sent as `\x1b[5;5~`/`\x1b[6;5~`, confirmed on the real pty) plus the taskbar's `[n]` chips.
+    # The `alt+digit` family §4 also documented — kitty-protocol only, a classic xterm sends ESC +
+    # digit as two separate keys (§0 P7's measurement) — is RETIRED by C2's owner ruling (§7's wire
+    # lesson turned into a removal: a chord the primary SSH wire cannot carry was never a door).
+    # PRIORITY (the §0 P6 rule, caught here by the real-pty run on a *restored* desktop): 8.2.8's
+    # `ScrollableContainer` — and `DataTable` is one, measured — binds ctrl+pageup/pagedown as
+    # page-left/page-right, so a focused Files table silently ate the workspace chord; a key §4
+    # promises "works whatever is focused" cannot live below a child's binding. Nothing in nhsd
+    # uses horizontal paging (Files pages on `,`/`.`).
     # FIXED SAFETY SET (§14: the classic-wire workspace pair is not remappable) — id-less.
     Action("", "prev_workspace", _("Previous workspace"), "ctrl+pageup", "workspace", "global", True),
     Action("", "next_workspace", _("Next workspace"), "ctrl+pagedown", "workspace", "global", True),
-    # The `alt+digit` family, as it exists today. (Its removal behind the switcher is C2's
-    # ruling, not this chunk's; transcription means transcription.)
-    *(
-        Action(
-            f"switch_workspace({digit - 1})",
-            f"switch_workspace({digit - 1})",
-            _("Workspace {number}").format(number=digit),
-            f"alt+{digit}",
-            "workspace",
-            "global",
-            True,
-        )
-        for digit in range(1, 10)
-    ),
 )
 
-#: P2 apps, P3 registry. The keys and the palette are two doors on the same `APPS` list (§3), and
-#: every one of them is documented in `widgets/keyhelp.py` so nothing is undiscoverable over
-#: SSH (§7). The ids here are strings on purpose: the registry is what turns them into views.
-#: Each rail's key is what the app carries today — `AppSpec.key` is the app's half of §3's two
-#: places, `tests/test_registry.py` pins that the two places say the same chord.
+#: P2 apps, P3 registry — the app-open rails, as C2 leaves them: `ctrl+t` (terminal) alone.
+#: Owner ruling R1: the desktop's launch path becomes the palette (expanded in C3), so the seven
+#: other chords are freed and the matching `AppSpec.key` fields go empty in the registry; the
+#: workspace generates rails only from specs that still carry one (§3's two places stay in
+#: agreement — C1's both-directions pin in `tests/test_registry.py` shrinks with the list, it
+#: does not weaken). Every removal is recorded by name in `tests/test_actions.py` (PRE_C2 list +
+#: explicit delta). The wire lesson the P15/search and 2026-12-03 calculator notes recorded stands
+#: for any future rail: a desktop chord must be ONE classic byte (§0 P6/P7, proven the way
+#: P8/P15/P20 proved theirs).
 APP_RAILS: tuple[Action, ...] = (
-    Action(
-        "open_app('about')",
-        "open_app('about')",
-        _("About window"),
-        "ctrl+a",
-        "apps",
-        "global",
-        target="about",
-    ),
-    Action(
-        "open_app('system')",
-        "open_app('system')",
-        _("System window"),
-        "ctrl+s",
-        "apps",
-        "global",
-        target="system",
-    ),
-    Action(
-        "open_app('files')",
-        "open_app('files')",
-        _("Files window"),
-        "ctrl+f",
-        "apps",
-        "global",
-        target="files",
-    ),
-    # §11 P15: the search window. The first candidate was `ctrl+o` — and an existing
-    # acceptance test caught it: `test_wm.KeyboardTest.test_ctrl_o_is_gone_with_the_p1_scaffolding`
-    # pins that `ctrl+o` opens *no window* (P1's demo slot stays dead), and the editor
-    # independently owns `ctrl+o` as its Open key. The chord here is therefore
-    # `ctrl+backslash`: one classic byte (0x1C, mapped by 8.2.8's own table), bound by
-    # nothing — measured against `Input`/`TextArea`/`DataTable` binding lists — and
-    # proven on the real pty, the standard P8 set for `ctrl+delete`. The gate never
-    # bends: the test stayed, the key moved.
-    Action(
-        "open_app('search')",
-        "open_app('search')",
-        _("Search window"),
-        "ctrl+backslash",
-        "apps",
-        "global",
-        target="search",
-    ),
     Action(
         "open_app('terminal')",
         "open_app('terminal')",
@@ -162,46 +117,6 @@ APP_RAILS: tuple[Action, ...] = (
         "apps",
         "global",
         target="terminal",
-    ),
-    Action(
-        "open_app('editor')",
-        "open_app('editor')",
-        _("Editor window"),
-        "ctrl+l",
-        "apps",
-        "global",
-        target="editor",
-    ),
-    Action(
-        "open_app('settings')",
-        "open_app('settings')",
-        _("Settings window"),
-        "ctrl+g",
-        "apps",
-        "global",
-        target="settings",
-    ),
-    # Post-release enhancement (2026-12-03): the calculator's chord. `ctrl+@` is the
-    # free one, measured the way P15 measured `ctrl+backslash`: Textual 8.2.8's classic
-    # table maps the NUL byte (0x00 — Ctrl+Space on every keyboard, `Keys.ControlAt`
-    # in `_ansi_sequences.py`) and no nhsd module or framework widget binds it — every
-    # other classic-safe ctrl name is claimed (`ctrl+a/b/f/g/l/n/r/s/t/w` by this file,
-    # `ctrl+o/j/_/^/]` by the editor/IDE, `ctrl+c/d/e/k/u/v/x/y/z` by Input/TextArea or
-    # the App itself) or has no distinct byte (`ctrl+h/i/j/m` arrive as
-    # backspace/tab/enter, §0 P6's key-wire lesson). No `priority` is needed and none
-    # is wanted: nothing in 8.2.8's `Input`, `TextArea`, `DataTable`, `Tree`,
-    # `ListView` or `Select` binding tables takes ctrl+@ (measured, the same list P13
-    # and P15 checked), so the screen's binding is reached whatever has focus — the
-    # `ctrl+delete` situation (P8), and the key survives a plain xterm because it is
-    # one classic byte. Derived into the key-help table automatically (2026-12-01).
-    Action(
-        "open_app('calculator')",
-        "open_app('calculator')",
-        _("Calculator window"),
-        "ctrl+@",
-        "apps",
-        "global",
-        target="calculator",
     ),
 )
 
@@ -216,18 +131,10 @@ GLOBAL_TAIL: tuple[Action, ...] = (
     # and the top panel's `⏻ session` button (moved up from the taskbar on 2026-12-03,
     # `shell/panel.py:SessionButton`) is the mouse door to the same action.
     Action("session_menu", "session_menu", _("Session menu"), "ctrl+delete", "session", "global"),
-    # §11 P13: the notification tray. `ctrl+b` is free (measured against 8.2.8's `Input`,
-    # `TextArea` and `ListView` binding tables — none takes it), the palette stays the
-    # registry's app list (§14 P3: the tray is not an application), and the taskbar's
-    # `▲ n` chip is the optional mouse door to the same action. Documented in keyhelp.
-    Action(
-        "show_notifications",
-        "show_notifications",
-        _("Notification history"),
-        "ctrl+b",
-        "notifications",
-        "global",
-    ),
+    # C2 ruling R3: the `ctrl+b` tray chord is freed (it was the open `06`-vs-`13` contradiction —
+    # §0 P6's addendum named tmux's prefix, P13 shipped the chord anyway). The taskbar's `▲ n`
+    # chip stays the door (`shell/workspace.py:on_tray_button_clicked`); a palette entry arrives
+    # with C3, and nothing here pre-empts it.
     # §11 P20: the tiling key map. Six chords, all of them the classic xterm *Ctrl+Shift*
     # encoding of a navigation key (`CSI 1;6A/B/H/F`, `CSI 5;6~`, `CSI 6;6~`) — the same family
     # the workspace pair (`5;5~`/`6;5~`) and P18's editor chords (`1;5H`/`1;5F`) ship on, and
@@ -268,12 +175,15 @@ GLOBAL_TAIL: tuple[Action, ...] = (
 
 #: Every desktop-wide action, in the order today's binding list carries them: the shell's own
 #: head, the app-open rails, the shell's tail. `tests/test_actions.py` pins this whole tuple
-#: against the pre-refactor capture, field for field and in order.
+#: against the C2-retargeted list, field for field and in order, with the pre-C2 capture kept
+#: beside it and the delta enumerated.
 GLOBAL: tuple[Action, ...] = GLOBAL_HEAD + APP_RAILS + GLOBAL_TAIL
 
 #: The registry entries an id-bearing binding may be generated from — the keymap's lookup:
-#: action id -> action. The fixed safety set is absent by construction (`id=""` entries carry no
-#: id to look up), which is exactly how `App.set_keymap` will skip it in C2.
+#: id -> action. The fixed safety set is absent by construction (`id=""` entries carry no id to
+#: look up), which is how `App.set_keymap` skips it; `shell/keymap.py` (C2 R7) refuses an
+#: override that would move a remappable action onto one of those keys all the same, so the
+#: set is protected from both directions.
 ACTION_INDEX: dict[str, Action] = {entry.id: entry for entry in GLOBAL if entry.id}
 
 

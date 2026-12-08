@@ -93,24 +93,22 @@ separate; the workspace screen is the broker between them.
 |---|---|---|
 | Open any registered app | — | `ctrl+p`, type a name, `enter` (`esc` cancels) |
 | Browse the apps by category | click `◆ start` in the taskbar, then `↑↓`/`enter`/`esc` in the menu | — (post-P23: the menu is the mouse door onto the same registry) |
-| Open About / System / Files / Terminal | — | `ctrl+a` / `ctrl+s` / `ctrl+f` / `ctrl+t` |
-| Open Editor / Control Panel | — | `ctrl+l` / `ctrl+g` |
-| Open Calculator | — | `ctrl+@` — Ctrl+Space sends the same key (post-release, 2026-12-03) |
+| Open the Terminal | — | `ctrl+t` — since the C2 key rulings (2026-12-08) the **only** launch chord left; About, System, Files, Editor, Control Panel, Search, Calculator, IDE and Packages open through `ctrl+p`, `◆ start`, or the desktop tiles |
 | Calculator: the keys, and its history | click any cell of the 4×5 grid (hover raises it) | digits and `. + - * /` type, `enter` equals, `c`/`esc` clear, `backspace` deletes the entry · `h` toggles the last-ten strip — in memory only, never written (post-release, 2026-12-03) |
 | Open NHS IDE (tree + tabs) | `◆ start` → *NHS IDE* | `ctrl+p`, type `NHS IDE` (no chord of its own — post-P23) |
 | IDE: new / open / save / save as | click the toolbar chips | `ctrl+s` / `ctrl+j` while the IDE text is focused (`Open` focuses the tree; `enter` opens) |
 | IDE: buffers in tabs | click a tab | `ctrl+w` closes the current buffer (the window, with the last one) · `f4` cycles buffers |
 | IDE: run / check / hide output | toolbar chips `Run` / `Check`, dock `x close` | `f8` run · `f9` check (python/bash) · `f10` hide the output dock (stops a live child) |
 | IDE: the key list | click `Shortcuts` in the window's bottom row (again, or anywhere outside the panel, closes it) | — (the panel's entries run the same actions as their chords) |
-| IDE: find · replace · goto · wrap | — | `ctrl+/` find · `f3` or `ctrl+]` next · `ctrl+^` previous · `ctrl+end` replace · `ctrl+home` goto · `f2` wrap (literal, case-sensitive, no regex — same as the editor) |
-| Editor: open / save / save as | — | `ctrl+o` / `ctrl+s` / `ctrl+j` (all while the editor is focused; elsewhere these are desktop keys) |
+| IDE: find · replace · goto · wrap | — | `ctrl+f` find (or `ctrl+/` — C2 R5 reclaimed the conventional Find key) · `f3` or `ctrl+]` next · `ctrl+^` previous · `ctrl+end` replace · `ctrl+home` goto · `f2` wrap (literal, case-sensitive, no regex — same as the editor) |
+| Editor: open / save / save as | — | `ctrl+o` / `ctrl+s` / `ctrl+j` (all while the editor is focused; since C2 R1 `ctrl+s` is the editor's alone — the System rail is gone, so nothing outside the window answers it) |
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
-| Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+/` · `ctrl+]` next · `ctrl+^` prev · `ctrl+end` (classic control bytes; literal search, no regex) |
+| Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+f` or `ctrl+/` (C2 R5: Find reclaimed) · `ctrl+]` next · `ctrl+^` prev · `ctrl+end` (classic control bytes; literal search, no regex) |
 | Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → Editor; dictionaries from the machine); `f8` on an underlined word asks suggestions |
 | Editor: AI region | — | `f9` toggles the chat mode of the **right-docked** region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); local Ollama only, off until Control Panel → AI enables it; windows below the dock floor decline with a note and the layout never moves; every close lands the keyboard back on the text — no click needed to type |
 | Editor: AI inline edit | select text (or park the cursor), press `f5` | the same right-docked region switches to **inline** mode: the instruction field sends on `enter` (`esc` closes; typing while it thinks asks nothing); the answer returns in-region as a unified diff — real `Apply`/`Reject` buttons (Apply wears the same primary variant as chat's `Insert`) plus `a`/`r` keys — while the editor keeps every row. One `ctrl+z` reverses an apply; a document change since sending refuses the apply outright; markdown fences are stripped from small-model answers; after `Apply` the caret sits at the END of the applied edit with the keyboard in the text, and `Reject`/a plain close return it exactly where the send captured it. Both keys are editor-local (the IDE binds neither f5 nor this f9 shape) |
 | Editor: menu bar | click `File` / `Edit` / `View` / `AI` in the strip below the title (outside the open sheet, or the open title again, closes it) | `f12` opens/closes — `↑`/`↓` walk entries, `←`/`→` walk menus, `enter` runs, `esc` closes (post-release, 2026-12-06; every entry runs the same action its listed chord runs — the sheet's chords are read from the app's own binding tables, never retyped; narrow windows collapse the strip to a single `Menu` chip, never a cut label; after any close the keyboard is back in the text, no click needed) |
-| Switch workspace | click a `[n]` chip in the taskbar's bottom-right cluster | `ctrl+pageup` / `ctrl+pagedown` (the classic-wire pair); `alt+1..9` on kitty-protocol clients |
+| Switch workspace | click a `[n]` chip in the taskbar's bottom-right cluster | `ctrl+pageup` / `ctrl+pagedown` (the classic-wire pair; C2 R2 retired the kitty-only `alt+1..9` family — the chips are the jump door now) |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
 | Terminal: run a line (line face) | — | type, `enter`; `ctrl+d`/`exit` ends the shell and the window |
 | Terminal: keys to the child (screen face) | — | everything the wire can carry — `tab` completes, arrows obey the child's DECCKM mode |
@@ -120,13 +118,13 @@ separate; the workspace screen is the broker between them.
 | Focus / raise | click anywhere in the window | `tab` / `shift+tab` |
 | Move | drag the title bar | — |
 | Resize | drag the bottom-right corner (2-cell zone) | — |
-| Close | click `x` in the title bar | `ctrl+w` |
+| Close | click `x` in the title bar | `ctrl+w` (C2 R4: also reclaimed *inside* the Files, Search, Packages, Settings, Editor, IDE and Terminal windows, so it closes from a focused text field too) |
 | Minimise | click the taskbar button to restore | `ctrl+n` |
 | Tile or float this workspace | — | `ctrl+shift+home` (P20; the arrangement is per workspace) |
 | Tiling shape: one more / fewer columns | — | `ctrl+shift+pageup` / `ctrl+shift+pagedown` |
 | Tiling: swap this window back / forward one cell | — | `ctrl+shift+up` / `ctrl+shift+down` |
 | Tiling: cycle every window's cell | — | `ctrl+shift+end` |
-| Notification tray: read the history | click `▲ n` in the taskbar | `ctrl+b` to open, `esc` to close |
+| Notification tray: read the history | click `▲ n` in the taskbar | the mouse chip is the door (C2 R3 freed `ctrl+b`; a palette entry arrives with C3), `esc` to close |
 | Tray: mark row read / all read / clear | `enter` on the row | `enter` row · `a` all · `c` clear |
 | Help overlay | — | `?` to open, `esc` to close |
 

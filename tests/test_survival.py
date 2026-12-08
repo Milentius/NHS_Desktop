@@ -535,10 +535,16 @@ class DesktopSurvivalTest(unittest.IsolatedAsyncioTestCase):
         logged = self.log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(logged, ["reboot"], "argv arrived as a list: one argument, verbatim")
         # Desktop up, keys live, no retry: the very next keystroke opens a window.
+        # C2 retarget (named): the About rail is freed (R1); the surviving terminal chord is
+        # the desktop's window door, and the claim — keys reach the desktop after the refusal —
+        # is asserted on it unchanged.
         self.assertTrue(app.is_running)
-        await pilot.press("ctrl+a")
+        await pilot.press("ctrl+t")
         await pilot.pause()
-        self.assertTrue(any(r.title == "About nhsd" for r in app.screen.window_manager.records))
+        self.assertTrue(
+            any(r.app_id == "terminal" for r in app.screen.window_manager.records),
+            "the desktop still opens windows from the keyboard after the refusal",
+        )
 
     async def test_an_unfindable_command_still_prints_the_command(self):
         # The §9 "not on PATH" branch, forced deterministically: glibc keeps searching PATH
