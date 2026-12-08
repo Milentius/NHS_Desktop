@@ -49,6 +49,7 @@ SPEC = AppSpec(
     # WM's clamp still has the last word: an 80×24 desktop gives 48×21, the grid still fits, and the
     # view folds to the text pad below `GRID_ROWS` and to keyboard-only below `COMPACT_ROWS`
     # (measured in `tests/test_calculator.py`).
+    key="ctrl+@",
 )
 
 __all__ = ["SPEC", "TITLE", "CalculatorModel", "CalculatorView", "create"]

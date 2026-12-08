@@ -44,6 +44,7 @@ SPEC = AppSpec(
     glyphs=("s", "▂▄▆"),
     factory=create,
     default_size=DEFAULT_SIZE,
+    key="ctrl+s",
 )
 
 __all__ = ["DEFAULT_SIZE", "SPEC", "TITLE", "SystemView", "create", "format_metrics"]

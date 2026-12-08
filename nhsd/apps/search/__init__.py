@@ -29,6 +29,7 @@ SPEC = AppSpec(
     category="tools",
     glyphs=("s", "🔍"),
     factory=create,
+    key="ctrl+backslash",
 )
 
 __all__ = ["SPEC", "TITLE", "SearchView", "build_service", "create"]

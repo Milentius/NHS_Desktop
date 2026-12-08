@@ -49,6 +49,7 @@ SPEC = AppSpec(
     # geometry pin; measured in `tests/test_ide.py`.
     default_size=(76, 22),
     accepts_path=True,  # §11 P14: "Open with…" lists this IDE; the window answers request_path()
+    key="",  # C1: no chord — the palette and the Start menu are its doors (§3's two places)
 )
 
 __all__ = ["SPEC", "TITLE", "IdeView", "create"]

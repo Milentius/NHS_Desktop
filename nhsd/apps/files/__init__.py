@@ -43,6 +43,7 @@ SPEC = AppSpec(
     category="tools",
     glyphs=("f", "▤"),
     factory=create,
+    key="ctrl+f",
 )
 
 __all__ = ["DEFAULT_PATH", "SPEC", "TITLE", "FilesView", "create", "start_path"]

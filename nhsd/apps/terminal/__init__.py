@@ -64,6 +64,7 @@ SPEC = AppSpec(
     # every spec that has no opinion, and the WM clamp keeps both numbers inside small terminals
     # (tests/test_registry.py's geometry audit; nothing here measures the screen, §7).
     default_size=(72, 20),
+    key="ctrl+t",
 )
 
 __all__ = ["SPEC", "TITLE", "TerminalView", "create", "create_with_argv"]

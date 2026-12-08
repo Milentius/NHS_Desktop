@@ -35,7 +35,6 @@ import json
 import logging
 from typing import TYPE_CHECKING, Optional
 
-from textual.binding import Binding
 from textual.screen import Screen
 from textual.timer import Timer
 
@@ -55,6 +54,7 @@ from nhsd.services.session import SCHEMA_VERSION, SessionService
 from nhsd.services.system import SystemService
 from nhsd.services.theme import ThemeService
 from nhsd.settings import Config, tile_shortcuts
+from nhsd.shell import actions
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.panel import DesktopPanel, SessionButton
 from nhsd.shell.taskbar import (
@@ -166,97 +166,27 @@ class WorkspaceScreen(Screen):
     # service's cache lives, and appear wherever the desktop itself is the calling screen.
     COMMANDS = {ApplicationsCommandProvider}
 
+    # C1 (keybind rethink, 2026-12-08): the desktop-wide keys live in `shell/actions.py` — one
+    # registry of (id, action, label, key, category, scope, priority, target) entries. The list
+    # below is GENERATED from it and equals the hand-written one this replaces entry for entry,
+    # in order: same keys, same priorities, same descriptions (the §0 P6 / P7 / P8 / P13 / P15 /
+    # P20 / post-release measurement notes travel with the data, into that file). The equality
+    # is pinned by `tests/test_actions.py`; `widgets/keyhelp.py` still derives its overlay from
+    # this class attribute, and §1's rule is unchanged — the shell owns the global keys, and it
+    # owns them through this registry, the one door C2's remapping will open.
+    #
+    # The app-open rails are the §3 two-places rule made mechanical: their *keys* arrive from
+    # `registry.APPS` (each app's `AppSpec.key`, the same comprehension idiom the old hand-lit
+    # digit family used), spliced at the position the hand-written list carried them, and their
+    # labels/ids from the registry entries — `tests/test_registry.py` pins both directions.
     BINDINGS = [
-        Binding("tab", "cycle_windows(1)", _("Next window")),
-        Binding("shift+tab", "cycle_windows(-1)", _("Previous window")),
-        Binding("ctrl+w", "close_active", _("Close window")),
-        Binding("ctrl+n", "minimise_active", _("Minimise window")),
-        # P7 workspaces (§4). `alt+1..4` is what §4 documented, and it works over the kitty
-        # keyboard protocol; a classic xterm sends ESC + digit as *two separate keys* (no
-        # `\x1b<digit>` entry exists in 8.2.8's ANSI table — measured, §0 P6's key-wire lesson
-        # again), so `ctrl+pageup`/`ctrl+pagedown` are the classic-wire pair, sent as
-        # `\x1b[5;5~`/`\x1b[6;5~` and confirmed by the real-pty run. Both spellings documented
-        # in `widgets/keyhelp.py`. PRIORITY (the §0 P6 rule, caught here by the real-pty run on a
-        # *restored* desktop): 8.2.8's `ScrollableContainer` — and `DataTable` is one, measured —
-        # binds ctrl+pageup/pagedown as page-left/page-right, so a focused Files table silently
-        # ate the workspace chord; a key §4 promises "works whatever is focused" cannot live
-        # below a child's binding. Nothing in nhsd uses horizontal paging (Files pages on `,`/`.`).
-        Binding("ctrl+pageup", "prev_workspace", _("Previous workspace"), priority=True),
-        Binding("ctrl+pagedown", "next_workspace", _("Next workspace"), priority=True),
+        *actions.to_bindings(actions.GLOBAL_HEAD),
         *(
-            Binding(
-                f"alt+{digit}",
-                f"switch_workspace({digit - 1})",
-                _("Workspace {number}").format(number=digit),
-                priority=True,
-            )
-            for digit in range(1, 10)
+            actions.app_open_binding(app.id, app.key)
+            for app in registry.APPS
+            if app.key
         ),
-        # P2 apps, P3 registry. The keys and the palette are two doors on the same `APPS` list (§3), and
-        # every one of them is documented in `widgets/keyhelp.py` so nothing is undiscoverable over
-        # SSH (§7). The ids here are strings on purpose: the registry is what turns them into views.
-        Binding("ctrl+a", "open_app('about')", _("About window")),
-        Binding("ctrl+s", "open_app('system')", _("System window")),
-        Binding("ctrl+f", "open_app('files')", _("Files window")),
-        # §11 P15: the search window. The first candidate was `ctrl+o` — and an existing
-        # acceptance test caught it: `test_wm.KeyboardTest.test_ctrl_o_is_gone_with_the_p1_scaffolding`
-        # pins that `ctrl+o` opens *no window* (P1's demo slot stays dead), and the editor
-        # independently owns `ctrl+o` as its Open key. The chord here is therefore
-        # `ctrl+backslash`: one classic byte (0x1C, mapped by 8.2.8's own table), bound by
-        # nothing — measured against `Input`/`TextArea`/`DataTable` binding lists — and
-        # proven on the real pty, the standard P8 set for `ctrl+delete`. The gate never
-        # bends: the test stayed, the key moved.
-        Binding("ctrl+backslash", "open_app('search')", _("Search window")),
-        Binding("ctrl+t", "open_app('terminal')", _("Terminal window")),
-        Binding("ctrl+l", "open_app('editor')", _("Editor window")),
-        Binding("ctrl+g", "open_app('settings')", _("Settings window")),
-        # Post-release enhancement (2026-12-03): the calculator's chord. `ctrl+@` is the
-        # free one, measured the way P15 measured `ctrl+backslash`: Textual 8.2.8's classic
-        # table maps the NUL byte (0x00 — Ctrl+Space on every keyboard, `Keys.ControlAt`
-        # in `_ansi_sequences.py`) and no nhsd module or framework widget binds it — every
-        # other classic-safe ctrl name is claimed (`ctrl+a/b/f/g/l/n/r/s/t/w` by this file,
-        # `ctrl+o/j/_/^/]` by the editor/IDE, `ctrl+c/d/e/k/u/v/x/y/z` by Input/TextArea or
-        # the App itself) or has no distinct byte (`ctrl+h/i/j/m` arrive as
-        # backspace/tab/enter, §0 P6's key-wire lesson). No `priority` is needed and none
-        # is wanted: nothing in 8.2.8's `Input`, `TextArea`, `DataTable`, `Tree`,
-        # `ListView` or `Select` binding tables takes ctrl+@ (measured, the same list P13
-        # and P15 checked), so the screen's binding is reached whatever has focus — the
-        # `ctrl+delete` situation (P8), and the key survives a plain xterm because it is
-        # one classic byte. Derived into the key-help table automatically (2026-12-01).
-        Binding("ctrl+@", "open_app('calculator')", _("Calculator window")),
-        Binding("ctrl+r", "run_command", _("Run a command")),
-        # §11 P8: the session menu (restart / suspend / reboot / power off). Not `priority`:
-        # no focusable widget in 8.2.8 binds ctrl+delete (measured — TextArea has `delete,
-        # ctrl+d`, Input has neither), so the screen's own binding is reached whatever has
-        # focus, without shadowing a child's future chord. It is deliberately *not* a palette
-        # entry either (§14 P3: the palette is the app launcher; a restart is not an app),
-        # and the top panel's `⏻ session` button (moved up from the taskbar on 2026-12-03,
-        # `shell/panel.py:SessionButton`) is the mouse door to the same action.
-        Binding("ctrl+delete", "session_menu", _("Session menu")),
-        # §11 P13: the notification tray. `ctrl+b` is free (measured against 8.2.8's `Input`,
-        # `TextArea` and `ListView` binding tables — none takes it), the palette stays the
-        # registry's app list (§14 P3: the tray is not an application), and the taskbar's
-        # `▲ n` chip is the optional mouse door to the same action. Documented in keyhelp.
-        Binding("ctrl+b", "show_notifications", _("Notification history")),
-        # §11 P20: the tiling key map. Six chords, all of them the classic xterm *Ctrl+Shift*
-        # encoding of a navigation key (`CSI 1;6A/B/H/F`, `CSI 5;6~`, `CSI 6;6~`) — the same family
-        # the workspace pair (`5;5~`/`6;5~`) and P18's editor chords (`1;5H`/`1;5F`) ship on, and
-        # proven the same way: raw bytes on a real pty (`.qwen/tmp/pty_p20.py`), because
-        # `pilot.press` is not evidence that a key works on the wire (§0 P6/P7's rule).
-        # Nothing in 8.2.8 binds Ctrl+Shift with up/down/home/end/pageup/pagedown — measured against
-        # the `Input`, `TextArea`, `DataTable`, `Tree`, `ListView`, `DirectoryTree`, `Select` and
-        # `ScrollableContainer` binding tables, which stop at `ctrl+shift+left/right/a/k` — and no
-        # nhsd app binds them either, so the family is free without moving anything that exists.
-        # PRIORITY for §0's rule: a tiled desktop is driven from the keyboard whatever has focus, so
-        # a key the desktop promises cannot live below a child's binding. The cost is named in the
-        # delivered note: while nhsd runs, a terminal *child* does not receive these six chords.
-        Binding("ctrl+shift+home", "toggle_layout", _("Tile / float this workspace"), priority=True),
-        Binding("ctrl+shift+pageup", "tile_columns(1)", _("Grid: one more column"), priority=True),
-        Binding("ctrl+shift+pagedown", "tile_columns(-1)", _("Grid: one fewer column"), priority=True),
-        Binding("ctrl+shift+up", "tile_swap(-1)", _("Grid: swap window back"), priority=True),
-        Binding("ctrl+shift+down", "tile_swap(1)", _("Grid: swap window forward"), priority=True),
-        Binding("ctrl+shift+end", "tile_cycle(1)", _("Grid: cycle every window's tile"), priority=True),
-        Binding("question_mark", "show_key_help", _("Help")),
+        *actions.to_bindings(actions.GLOBAL_TAIL),
     ]
 
     def __init__(
@@ -387,6 +317,12 @@ class WorkspaceScreen(Screen):
     # -- wiring --------------------------------------------------------------------
 
     def on_mount(self) -> None:
+        # C1 keymap plumbing: the persisted remaps (`keys.map`, action id -> key) reach Textual's
+        # binding machinery once, here, through the ids `shell/actions.py` put on the generated
+        # bindings (the fixed safety set carries none, so it cannot be remapped — by design).
+        # The shipped default is an empty dict and `set_keymap({})` is a documented no-op; the
+        # semantic half (wire-safety, collisions, unknown ids) is C2/C3, not this mount.
+        self.app.set_keymap(self._config.keys.map)
         self._manager = WindowManager(
             self.query_one(WindowLayer),
             workspaces=self._config.shell.workspaces,

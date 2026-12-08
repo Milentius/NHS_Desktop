@@ -111,10 +111,11 @@ class SchemaDrivenRowsTest(unittest.TestCase):
 
     def test_categories_partition_the_schema_exactly_once(self):
         """The coverage invariant: one category per setting, no orphans, no doubles — plus the
-        panel's ONE declared exemption: a reserved schema field that is named in
-        `RESERVED_PANEL_FIELDS` with a reason is persisted but not shown (§11 B1 `ai.api_key`:
-        §10 refuses a row for a knob nobody reads yet). The three sets are checked against each
-        other so neither a silently-vanishing setting nor a growing exemption list is possible.
+        panel's declared exemptions, each named in `RESERVED_PANEL_FIELDS` with a reason: a
+        reserved schema field is persisted but not shown (§10 refuses a row for a knob with no
+        row-worthy consumer UI — §11 B1's `ai.api_key`, and C1's `keys.map`, file-only until
+        the keymap chunks). The three sets are checked against each other so neither a
+        silently-vanishing setting nor a growing exemption list is possible.
         """
         cfg = default_config()
         fields = {
@@ -162,8 +163,10 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         # The reserved key is real in the schema and deliberately invisible in the panel.
         self.assertIn("api_key", {f.name for f in dataclasses.fields(cfg.ai)})
         self.assertEqual(
-            set(RESERVED_PANEL_FIELDS), {"ai.api_key"},
-            "the exemption list is exactly the one B1 reserved field, no more (§10)",
+            set(RESERVED_PANEL_FIELDS), {"ai.api_key", "keys.map"},
+            "the exemption list is exactly the reserved fields — B1's api key and C1's "
+            "file-only keymap — no more (§10; the list grew by ONE named member in C1, "
+            "pinned by equality exactly as before)",
         )
         for ref in ("ai.enabled", "ai.base_url", "ai.model"):
             self.assertNotIn(ref, RESERVED_PANEL_FIELDS)
@@ -178,6 +181,20 @@ class SchemaDrivenRowsTest(unittest.TestCase):
             ),
             "the Editor category carries the spelling pair, last, nothing else",
         )
+
+    def test_the_keys_category_is_the_file_only_reserve_it_claims(self) -> None:
+        """C1 (keybind rethink): the "keys" category exists so the rail and the coverage
+        invariant both stay honest, and it carries NO rows — the field rides the same
+        reserved-exemption pattern as `ai.api_key`, the pane states where the edit happens,
+        and the schema default is the empty map `App.set_keymap` no-ops through."""
+        keys = next(c for c in CATEGORIES if c.id == "keys")
+        self.assertEqual(tuple(ref for g in keys.groups for ref in g.refs), (),
+                         "C1 ships the plumbing, not a fake row (§10)")
+        self.assertEqual(keys.renders, ())
+        self.assertTrue(keys.placeholder, "the pane says where the remaps live today")
+        self.assertIn("keys.map", RESERVED_PANEL_FIELDS)
+        cfg = default_config()
+        self.assertEqual(cfg.keys.map, {})
 
     def test_general_is_the_first_category(self):
         """The panel opens on General — the brief, pinned in data as well as on screen."""

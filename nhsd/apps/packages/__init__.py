@@ -38,6 +38,7 @@ SPEC = AppSpec(
     category="system",
     glyphs=("p", "▦"),
     factory=create,
+    key="",  # C1: no chord — the palette is its door (§3's two places; P17's read-mostly view)
 )
 
 __all__ = ["SPEC", "TITLE", "PackagesView", "build_service", "create"]

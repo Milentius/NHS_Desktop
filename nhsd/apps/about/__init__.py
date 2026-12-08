@@ -28,6 +28,7 @@ SPEC = AppSpec(
     category="system",
     glyphs=("i", "▣"),
     factory=create,
+    key="ctrl+a",
 )
 
 __all__ = ["SPEC", "TITLE", "AboutView", "build_report", "create"]

@@ -217,16 +217,24 @@ class RegistryShapeTest(unittest.TestCase):
     def test_app_keys_only_name_registered_apps(self):
         """The direction §3 allows: keys may name fewer apps than exist, never more.
 
-        Requiring a key per app would contradict the gate ("a new app added by registry line only"),
-        which `PaletteTest.test_a_registry_line_alone_is_enough` proves the other way. What must not
-        happen is a binding pointing at an id the registry does not know — that is a key that only ever
-        notifies "not installed".
+        Requiring a key per app would contradict the gate ("a new app added by registry line
+        only"), which `PaletteTest.test_a_registry_line_alone_is_enough` proves the other way.
+        What must not happen is a binding pointing at an id the registry does not know — that
+        is a key that only ever notifies "not installed".
+
+        C1 (action registry + keymap plumbing) EXTENDS this pin, never replaces it: the chords
+        are now generated from `AppSpec.key`, so the same two places are asserted BOTH ways —
+        every non-empty `AppSpec.key` appears as that app's `open_app` chord at exactly that
+        key, and every `open_app` chord names a registered app carrying that key (the dict
+        equality is both directions in one). Same strength as the hand-written pair of
+        lists it grew out of, plus the key/value agreement the generation makes testable.
         """
-        keyed = {
-            match.group(1)
+        chords = {
+            match.group(1): binding.key
             for binding in WorkspaceScreen.BINDINGS
             if (match := re.fullmatch(r"open_app\('([^']+)'\)", binding.action))
         }
+        keyed = set(chords)
         self.assertTrue(keyed, "the P2 app keys vanished")
         registered = {app_spec.id for app_spec in registry.APPS}
         self.assertLessEqual(
@@ -234,6 +242,15 @@ class RegistryShapeTest(unittest.TestCase):
         )
         for shipped in ("about", "system", "files"):
             self.assertIn(shipped, keyed, f"{shipped} lost its documented key (§7)")
+        spec_chords = {app_spec.id: app_spec.key for app_spec in registry.APPS if app_spec.key}
+        self.assertEqual(
+            spec_chords, chords,
+            "AppSpec.key and the generated open_app chords must say the same set of "
+            "app→key pairs (§3's two places, both directions)",
+        )
+        self.assertEqual(
+            len(set(chords.values())), len(chords), "two apps generated one chord"
+        )
 
 
 class DesktopContextTest(DesktopAppTest):

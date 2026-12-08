@@ -2636,3 +2636,54 @@ NOT a known flake until now; standalone rerun idle+alone
 perf flake, first firing; budget-miss magnitude not captured (full log
 retains it). Added to known-flake list with test_wm mount race and
 RegionInlineFlowTest double-Enter. 2269 = 2265 + exactly 4.
+
+## 2026-12-08 — C1: action registry + keymap plumbing (provably no-op)
+
+**Delivered:** NEW nhsd/shell/actions.py (326): frozen Action dataclass
+(id/action/label/key/category/scope/priority/target), GLOBAL = faithful
+33-entry transcription of WorkspaceScreen.BINDINGS incl. app-open rails
+and measurement comments, HEAD/APP_RAILS/TAIL splice, ACTION_INDEX,
+to_bindings(). Imports textual.binding + util.i18n._ only; no nhsd.apps
+(guarded). AppSpec.key: str = "" added; 11 SPEC lines carry key= verified
+against live BINDINGS (ide/packages/dashboard key=""). workspace.py
+1431→1367: BINDINGS generated (HEAD + registry rails + TAIL — rails sit
+mid-list, so the design formula was spliced to preserve order; GLOBAL
+alone also reproduces the list, asserted). on_mount calls
+app.set_keymap(config.keys.map) — default {} = no-op. settings.py
+1004→1061: KeymapSettings map dict[str,str], shape-validated (non-dict/
+non-str refused loudly). categories.py 290→315: keys category file-only;
+RESERVED_PANEL_FIELDS = {ai.api_key, keys.map} (exemption pattern cited).
+app.py UNTOUCHED at 190 (guard ceiling).
+
+**Golden contract:** EXPECTED_WORKSPACE_BINDINGS / EXPECTED_APP_BINDINGS
+captured from the LIVE pre-refactor classes (.venv, msgid descriptions),
+pasted as literals into tests/test_actions.py, AST-compared equal to the
+live classes BEFORE generation was wired; post-refactor zero-tolerance
+equality passes (owner grep-verified the literals exist in the test).
+Ids are full action strings (cycle_windows(1) etc.) — one id per chord,
+uniqueness asserted. Fixed safety keys carry no Binding.id (keymap skips
+id-less by design). q/ctrl+q stay in NhsdApp.BINDINGS, unchanged, id-less.
+
+**Guard retargets (4, named, none weakened):** shallow-shape guard gains
+(keys,map) exemption asserted dict[str,str], all other refusals unchanged;
+RESERVED_PANEL_FIELDS equality pin grows to two named members; partition
+test assertions unchanged (docstring corrected); two-places pin extended
+both directions + chord uniqueness, provider pin untouched.
+
+**Suite of record:** Ran 2286 tests in 4139.458s OK (skipped=1), venv
+interpreter, idle+alone. 2286 = 2269 + exactly 17 (9 actions + 7 keymap
+shape + 1 keys category). Log: ~/logs/nhsd-c1-suite-<timestamp>.log.
+Touched-file runs during development: 340 tests 0 failures.
+
+**Noticed, deliberately NOT touched (tracked debt):**
+- PRE-EXISTING validator hole: a string section value ({"keys": "x"})
+  passes _coerce via _resolve_scalar's str fallback and is stored —
+  breaks §6 degrade-never-brick downstream. Predates C1 for every
+  section; keys.map itself refused loudly at entry level (tested).
+  Own chunk.
+- architecture/README.md line-citations drift (workspace.py 1431→1367);
+  pass-pinned caveat exists; correction via later-rulings route, C5.
+- keys is the 10th Control Panel category: no digit shortcut
+  (goto_category covers 1-9); rail click/arrows reach it. Keymap-UI chunk.
+- on_mount set_keymap per workspace mount: remount/override semantics
+  belong to C2.

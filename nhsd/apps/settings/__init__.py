@@ -38,6 +38,7 @@ SPEC = AppSpec(
     factory=create,
     default_size=(64, 18),  # rail (17) + pane, with room for a heading, the group headers and
     min_size=(40, 12),      # the longest rows together — the WM clamps both on a smaller box
+    key="ctrl+g",
 )
 
 __all__ = ["SPEC", "TITLE", "SettingsView", "create"]

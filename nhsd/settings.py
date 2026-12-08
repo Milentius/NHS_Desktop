@@ -430,6 +430,30 @@ AI_API_KEY_MAX_CHARS = 256
 
 
 @dataclass
+class KeymapSettings:
+    """Persisted key remaps (C1 of the keybind rethink, 2026-12-08).
+
+    One field, one shape: ``keys.map`` is a plain dict of **action id -> key string** — the
+    ids `shell/actions.py` carries (``"close_active"``, ``"open_app('files')"`` …). The schema
+    validates *shape only*, the settings convention for every structured field: the map must be
+    an object and every entry a string-to-string pair, or the bad part is refused with a
+    warning (§6: degrade, never brick). The semantic questions — is the id known (the fixed
+    safety set carries no id and can never be named), is the key wire-safe on a classic xterm
+    (§0's key-wire lessons), do two ids collide — belong to the keymap consumer, and C2/C3 are
+    those chunks; C1 wires the plumbing and ships an empty map.
+
+    *v1 is file-only.* `apps/settings/categories.py` carries the "keys" category as a declared
+    placeholder and the field rides the panel's reserved exemption (`RESERVED_PANEL_FIELDS`,
+    the `ai.api_key` pattern, pinned by `tests/test_settings_app.py`): §10 refuses a row for a
+    knob no consumer UI reads yet, so no row is invented. The consumer that DOES read it is
+    Textual: `WorkspaceScreen.on_mount` hands the map to `App.set_keymap` once — with the
+    default empty dict that call is a no-op, which is C1's whole behaviour story.
+    """
+
+    map: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class Config:
     terminal: TerminalSettings = field(default_factory=TerminalSettings)
     shell: ShellSettings = field(default_factory=ShellSettings)
@@ -443,6 +467,7 @@ class Config:
     editor: EditorSettings = field(default_factory=EditorSettings)
     ide: IdeSettings = field(default_factory=IdeSettings)
     ai: AiSettings = field(default_factory=AiSettings)
+    keys: KeymapSettings = field(default_factory=KeymapSettings)
 
 
 def default_config() -> Config:
@@ -465,6 +490,7 @@ SECTIONS: tuple[type, ...] = (
     EditorSettings,
     IdeSettings,
     AiSettings,
+    KeymapSettings,
 )
 
 
@@ -515,7 +541,30 @@ def _build(cls: type, data: dict, prefix: str, warnings: list[str]):
             warnings.append(f"{prefix}{key}: unknown setting (ignored)")
             continue
         expected = field_types[key]
-        if dataclasses.is_dataclass(value) or isinstance(value, dict):
+        if _is_str_dict_type(expected):
+            # C1: the schema's one mapping field (`keys.map`). Shape only, per the settings
+            # conventions: the value must be an object, and every entry a `"action id": "key"`
+            # pair of strings; anything else is refused with a named warning and the default
+            # stands (§6: degrade, never brick — and never silently, unlike a dropped scalar).
+            # What a *well-shaped* map means — known ids, wire-safe keys, no collisions — is
+            # the consumer's question, and C2/C3 own it.
+            if not isinstance(value, dict):
+                warnings.append(
+                    f"{prefix}{key}: expected an object of \"action id\": \"key\" entries "
+                    f"(got {type(value).__name__}); ignored"
+                )
+                continue
+            entries: dict[str, str] = {}
+            for map_key, map_value in value.items():
+                if isinstance(map_key, str) and isinstance(map_value, str):
+                    entries[map_key] = map_value
+                else:
+                    warnings.append(
+                        f"{prefix}{key}: entries must be \"action id\": \"key\" strings; "
+                        f"entry {map_key!r} ignored"
+                    )
+            kwargs[key] = entries
+        elif dataclasses.is_dataclass(value) or isinstance(value, dict):
             nested_cls = _resolve_type(expected)
             if nested_cls is None:
                 warnings.append(f"{prefix}{key}: not a section (ignored)")
@@ -547,6 +596,14 @@ def _resolve_type(annotation):
 def _resolve_scalar(annotation) -> type:
     name = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
     return {"int": int, "float": float, "bool": bool, "str": str}.get(name, str)
+
+
+def _is_str_dict_type(annotation) -> bool:
+    """True for the schema's mapping shape, `dict[str, str]` (C1's `keys.map`). Annotations are
+    strings under ``from __future__ import annotations``, the same reading `_resolve_type` does;
+    nothing else matches, so every existing scalar/section field keeps its current path."""
+    name = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
+    return name.replace(" ", "") == "dict[str,str]"
 
 
 def validate(raw: dict) -> tuple[Config, list[str]]:

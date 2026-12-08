@@ -46,6 +46,7 @@ SPEC = AppSpec(
     category="system",
     glyphs=("d", "▦"),
     factory=create,
+    key="",  # C1: no chord — §11 P19 deliberately added none; the palette and Start menu are its doors
 )
 
 __all__ = ["SPEC", "TILES", "TITLE", "DashboardView", "create"]

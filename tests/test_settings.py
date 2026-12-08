@@ -28,9 +28,15 @@ class DefaultsTest(unittest.TestCase):
         self.assertEqual(default_config().shell.clock_seconds, 1.0)
 
     def test_default_map_shape_is_shallow(self):
-        # §6: two nesting levels max, and arrays only for enumerations of scalars. The section names
-        # come from the schema rather than a literal list, so P2's service settings do not read as a
-        # violation — the invariant is the *shape*, not the P0 key set.
+        # §6: two nesting levels max, and arrays only for enumerations of scalars. The section
+        # names come from the schema rather than a literal list, so P2's service settings do not
+        # read as a violation — the invariant is the *shape*, not the P0 key set.
+        # C1 retarget (named in the chunk report, strength kept): `keys.map` is the schema's ONE
+        # declared mapping field — a dict[str, str] by design (action id -> key), so the
+        # "never a dict" rule holds for every other field and this single slot is instead
+        # asserted to BE such a map of strings. The invariant "no accidental nesting grows"
+        # is exactly as tight: the exemption names its field, checks its shape, and nothing
+        # else may be a dict or a list.
         mapped = default_map()
         self.assertEqual(
             sorted(mapped), sorted(field.name for field in dataclasses.fields(Config))
@@ -38,6 +44,13 @@ class DefaultsTest(unittest.TestCase):
         for name, section in mapped.items():
             self.assertIsInstance(section, dict, f"{name} must be a flat section, not a bare value")
             for key, value in section.items():
+                if (name, key) == ("keys", "map"):
+                    self.assertIsInstance(value, dict, "keys.map is the declared mapping field")
+                    self.assertTrue(
+                        all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()),
+                        "keys.map ships empty; entries are id -> key strings",
+                    )
+                    continue
                 self.assertNotIsInstance(
                     value, dict, f"{name}.{key} is a third nesting level (§6 keeps the file legible)"
                 )
@@ -540,6 +553,77 @@ class WorkspaceSectionTest(unittest.TestCase):
         self.assertEqual(warnings, [])
         for value in dataclasses.asdict(restored.workspace).values():
             self.assertNotIsInstance(value, (list, dict), "§6: scalars only")
+
+
+class KeymapShapeTest(unittest.TestCase):
+    """C1 (keybind rethink): `keys.map` is shape-validated, nothing more. The map must be an
+    object of `"action id": "key"` string pairs — a well-shaped map is KEPT whole (it is what
+    `WorkspaceScreen.on_mount` hands to `App.set_keymap`), anything else is refused LOUDLY by
+    name and the default stands (§6: degrade, never brick, never silently). Whether an id is
+    known, whether a key is wire-safe, whether two ids collide — semantic questions — are
+    C2/C3 territory and this schema deliberately does not answer them yet."""
+
+    def test_defaults_to_an_empty_map_and_ships_no_override(self):
+        config = default_config()
+        self.assertEqual(config.keys.map, {})
+        self.assertEqual(overrides_of(config), {}, "an untouched keymap writes nothing (§6)")
+
+    def test_valid_map_is_kept_whole_and_warns_nothing(self):
+        config, warnings = validate({"keys": {"map": {
+            "close_active": "ctrl+x",
+            "open_app('files')": "ctrl+j",
+            "switch_workspace(0)": "alt+4",
+        }}})
+        self.assertEqual(
+            config.keys.map,
+            {"close_active": "ctrl+x", "open_app('files')": "ctrl+j",
+             "switch_workspace(0)": "alt+4"},
+        )
+        self.assertEqual(warnings, [])
+
+    def test_map_that_is_not_an_object_is_refused_loudly(self):
+        for bad in ("ctrl+x", 5, ["close_active"], True):
+            with self.subTest(bad=bad):
+                config, warnings = validate({"keys": {"map": bad}})
+                self.assertEqual(config.keys.map, {}, "a refused shape keeps the default")
+                self.assertTrue(
+                    any(w.startswith("keys.map: expected an object") for w in warnings),
+                    f"refused without a word: {warnings}",
+                )
+
+    def test_section_that_is_not_an_object_is_refused(self):
+        # `keys: 5` reaches the section machinery like any other bad section value (§6: the
+        # warning names it, the defaults stand). A *string* `keys` is the validator's known
+        # scalar-fallback hole, unchanged by C1 and named in the chunk report.
+        config, warnings = validate({"keys": 5})
+        self.assertEqual(config.keys.map, {})
+        self.assertTrue(any(w.startswith("keys:") for w in warnings), warnings)
+
+    def test_non_string_entries_are_refused_entry_by_entry(self):
+        config, warnings = validate({"keys": {"map": {
+            "good": "ctrl+x", "numeric": 5, "nested": {"a": "b"}, "listy": ["q"],
+        }}})
+        self.assertEqual(config.keys.map, {"good": "ctrl+x"}, "only well-shaped pairs survive")
+        named = " ".join(warnings)
+        self.assertIn("keys.map", named, warnings)
+        self.assertTrue(len([w for w in warnings if w.startswith("keys.map:")]) >= 3, warnings)
+
+    def test_map_round_trips_through_the_override_file(self):
+        config, _ = validate({"keys": {"map": {"close_active": "ctrl+x"}}})
+        saved = overrides_of(config)
+        self.assertEqual(saved, {"keys": {"map": {"close_active": "ctrl+x"}}})
+        restored, warnings = validate(saved)
+        self.assertEqual(restored.keys.map, config.keys.map)
+        self.assertEqual(warnings, [])
+
+    def test_keys_registered_in_sections_and_config(self):
+        # The same registration pin `ai` carries (§6: `SECTIONS` is the migration door, the
+        # tree is `Config`; a section either file names that neither knows is dropped).
+        from nhsd.settings import SECTIONS, KeymapSettings
+
+        self.assertIn(KeymapSettings, SECTIONS)
+        self.assertIn("keys", {f.name for f in dataclasses.fields(Config)})
+        self.assertIn("keys", default_map())
 
 
 if __name__ == "__main__":
