@@ -91,11 +91,17 @@ def main(argv: list[str] | None = None) -> int:
     # Imported here so --version/--help never load the framework.
     from nhsd.services.logging import setup_logging
     from nhsd.services.config import ConfigService
+    from nhsd.services.presets import apply_pending
     from nhsd.services.session import SessionService
 
     logger = setup_logging(debug=args.debug)
     service = ConfigService(args.config)
     config = service.load()
+    # P1 installer-wizard groundwork: a pending presets batch lives in nhsd's own state root and
+    # is consumed exactly once HERE — after the load, before the app — so a RESTART-tagged knob is
+    # honoured from boot, the changed-signal is None pre-mount (what save() was built for), and the
+    # named lines fold into the same config_warnings tuple the desktop already shows (§6: one door).
+    service.warnings.extend(apply_pending(service))
     for warning in service.warnings:
         logger.warning("configuration: %s", warning)
 

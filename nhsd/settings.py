@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 
 @dataclass
@@ -619,6 +619,33 @@ def validate(raw: dict) -> tuple[Config, list[str]]:
     config = _build(Config, merged, "", warnings)
     _sanitise(config, warnings)
     return config, warnings
+
+
+def validate_pair(section: str, key: str, value: Any) -> tuple[bool, Any, Optional[str]]:
+    """The one-pair reject-on-warning rule — the Control Panel's door, shared (§6).
+
+    Factored verbatim out of ``apps/settings/view.py::_validate`` for the P1 presets chunk
+    (owner ruling R1: ONE validator, never two — the panel and the presets applier call this
+    and nothing else). The candidate goes through ``validate({section: {key: value}})``, the
+    same function that guards boot, and a warning naming this key's prefix REFUSES the pair:
+    no clamp-and-accept, the default stays. Returns ``(accepted, coerced, reason)``; the
+    coerced value is what to store (the validator's normalised form — colours lower-case,
+    strings strip, and so on), the reason is the validator's warning *verbatim*.
+
+    ``section`` must be a ``Config`` field. The presets reader enforces that at parse time
+    (R8 — which is what makes C1's tracked string-section ``_coerce`` hole unreachable from
+    that side); the guard lives here too so no caller ever ``getattr``-s a section the schema
+    does not have. Panel rows come from the schema, so for the panel this check is inert and
+    the behaviour is byte-for-byte what ``_validate`` did before the factoring.
+    """
+    if section not in {f.name for f in dataclasses.fields(Config)}:
+        return False, None, f"{section}.{key}: {section} is not a config section"
+    candidate, warnings = validate({section: {key: value}})
+    prefix = f"{section}.{key}"
+    for warning in warnings:
+        if warning.startswith(prefix) or f"{prefix}:" in warning or f"{prefix} " in warning:
+            return False, None, warning
+    return True, getattr(getattr(candidate, section), key), None
 
 
 #: §11 Phase A relocation: spellcheck settings moved from the (AI-category-era) `ai` section

@@ -25,6 +25,19 @@ class DefaultResolutionTest(XDGTestCase):
         self.assertEqual(paths.config_file(), paths.user_config_dir() / "config.json")
         self.assertEqual(paths.session_file(), paths.user_state_dir() / "session.json")
         self.assertEqual(paths.log_file(), paths.user_cache_dir() / "logs" / "nhsd.log")
+        # P1 installer-wizard groundwork: the whole presets quartet lives in the STATE root
+        # (§6 transient — safe to delete; installer-plan D7 keeps the installer out of it, and
+        # the desktop reads its own state). Names are the consume-once contract (R7).
+        self.assertEqual(paths.presets_file(), paths.user_state_dir() / "presets.json")
+        self.assertEqual(
+            paths.presets_applied_file(), paths.user_state_dir() / "presets.applied.json"
+        )
+        self.assertEqual(
+            paths.presets_report_file(), paths.user_state_dir() / "presets-report.json"
+        )
+        self.assertEqual(
+            paths.presets_corrupt_file(), paths.user_state_dir() / "presets.corrupt.json"
+        )
 
     def test_falls_back_to_home_when_env_unset(self):
         self.clear_env(

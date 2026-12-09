@@ -26,6 +26,17 @@ SESSION_FILE_NAME = "session.json"
 # §7 post-P23 containment: the startup identity record for the bounded orphan reap
 # (services/instance.py) — state, like the session: safe to delete, never user data.
 INSTANCE_FILE_NAME = "instance.json"
+# P1 installer-wizard groundwork (2026-12-09): a preset batch the wizard leaves in nhsd's OWN
+# state root (§6: transient, safe to delete) and the desktop consumes exactly once at boot —
+# `presets.json` is atomically renamed to `presets.applied.json` BEFORE any pair is applied,
+# the outcome lands in `presets-report.json`, and an unparsable batch keeps its bytes under
+# `presets.corrupt.json` (never applied, never silently dropped). installer-plan.md D7 keeps
+# the *installer* out of this directory; the desktop reading its own state root is normal.
+# The whole discipline lives in services/presets.py.
+PRESETS_FILE_NAME = "presets.json"
+PRESETS_APPLIED_FILE_NAME = "presets.applied.json"
+PRESETS_REPORT_FILE_NAME = "presets-report.json"
+PRESETS_CORRUPT_FILE_NAME = "presets.corrupt.json"
 LOG_FILE_NAME = "nhsd.log"
 TRASH_DIR_NAME = "trash"
 # §11 P15: the path index is cache (§6: disposable, wiping loses nothing user-visible), so it
@@ -116,6 +127,26 @@ def session_file() -> Path:
 def instance_file() -> Path:
     """§7 post-P23: the private startup identity record (see services/instance.py)."""
     return user_state_dir() / INSTANCE_FILE_NAME
+
+
+def presets_file() -> Path:
+    """P1: the pending installer-wizard preset batch — present means "apply once, at boot"."""
+    return user_state_dir() / PRESETS_FILE_NAME
+
+
+def presets_applied_file() -> Path:
+    """The consumed marker: the pending batch is renamed here *before* applying (consume-once)."""
+    return user_state_dir() / PRESETS_APPLIED_FILE_NAME
+
+
+def presets_report_file() -> Path:
+    """Per-pair outcome of the last consumed batch — the summary notification names this path."""
+    return user_state_dir() / PRESETS_REPORT_FILE_NAME
+
+
+def presets_corrupt_file() -> Path:
+    """An unparsable batch, kept whole for a human to read; never applied, never deleted."""
+    return user_state_dir() / PRESETS_CORRUPT_FILE_NAME
 
 
 def log_dir() -> Path:

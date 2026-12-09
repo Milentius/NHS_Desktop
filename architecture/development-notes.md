@@ -2928,3 +2928,83 @@ three stale SVG retakes (owner order); actions.py:271 docstring cites
 'architecture/CHANGELOG.md' — actually root CHANGELOG.md (next code
 chunk); deb release pass; tiles ragged-grid harness note; keys.map
 Control-Panel UI; bare-printable remap gap ruling.
+
+## 2026-12-10 — P1: presets mechanism (installer-wizard groundwork 1/4)
+
+Baseline 6919e71 (C5, rethink complete). Desktop-only chunk: no
+install.sh, no D7 amendment (wizard chunk carries it via later-rulings),
+no new CLI flags, app.py UNTOUCHED at 210/210. Suite of record:
+2394 + 26 − 0 − 0 renames = 2420 predicted, CONFIRMED by idle+alone
+full run: Ran 2420 tests in 4196.962s, OK (skipped=2, both named
+conditionals in untouched files). Explicit .venv/bin/python; no known
+flake fired (all 4 quiet). Gate lines in-budget: search cold 19.43s/30,
+term throughput 1.04 MB/s (floor 0.5), loop-overshoot p95 ~25 ms/500.
+
+Delivered (seven paths + this entry):
+- nhsd/services/presets.py NEW (410): apply_pending() — consume-once by
+  FILE EXISTENCE (not first-run): pending ~/.local/state/nhsd/presets.json
+  → atomic rename presets.applied.json BEFORE apply → validate+apply
+  in-memory → ONE ConfigService.save() (skipped when zero applied) →
+  presets-report.json (atomic, 0600). Crash before rename = pending next
+  boot; after = never re-applied; applied-no-report → one named
+  notification next boot (report file is the handled-marker).
+  Corrupt/oversize/bad-UTF-8/NaN → presets.corrupt.json bytes KEPT,
+  named warning, never fatal. Envelope {"version":1,"presets":[{key,
+  value}]} native JSON, version-1-only, unknown top-level keys
+  warn-and-ignore, _-slots silent. Strict section.key parse (first dot,
+  both parts non-empty, section must be a Config field) — C1 _coerce
+  string-section hole UNREACHABLE through this door; hole itself
+  untouched (own chunk). Rule refusals: ai.api_key (§9 keyring never
+  arms silently), launcher.terminal_mode (mirror), legacy ai.spellcheck_*
+  (report names editor.spellcheck* spelling). ai.enabled=true applied
+  WITH named armed-door line showing the EFFECTIVE post-batch base_url.
+  keys.map carried as structured dict: shape at apply, semantics stay
+  at MOUNT (keymap.load_keymap) unchanged. Services UI-free (§2);
+  ConfigService TYPE_CHECKING-only.
+- nhsd/settings.py (+27): validate_pair() — the panel's one-pair
+  reject-on-warning rule lifted VERBATIM from view.py:_validate; ONE
+  validator, panel + presets both call it. Panel's 70 tests green
+  UNTOUCHED = the refactor proof (re-confirmed standalone).
+- nhsd/apps/settings/view.py (+2): call site swap only.
+- nhsd/__main__.py (+6): seam between service.load() and app
+  construction; report lines fold into config_warnings → notifications.
+- nhsd/util/paths.py (+31): PRESETS constants + 4 accessors (applied/
+  report/corrupt included); dir 0700, files 0600, size cap.
+- tests/test_presets.py NEW (541): 26 tests, 7 classes (Envelope 6,
+  ApplyOnce 5, RefusalSkip 5, ReservedFieldRefusal 2, KeysMapRoundTrip 3,
+  CrashMidApply 3, MainSeam 2). tests/test_paths.py (+13): filename pins
+  inside existing test, count stays 19.
+- Targeted runs: 26 OK + 333 OK (70+61+38+14+33+32+19+66 exactly) +
+  103 OK adjacent. One dev failure (strict-name vs missing-value refusal
+  ordering) fixed in PRODUCT code, verbatim preserved in chat.
+
+Owner rulings R1–R11 inlined in the build prompt (chat 9 Dec; recon +
+rulings record in Helios notes). Deviations accepted: read-only git
+baseline check (once), 4th accessor, _retire chmod 0600, NaN/Infinity
+refused at parse, R5 effective-base_url, all-refused batch consumed
+without config write, duplicate keys last-wins both reported. Guards:
+none retargeted, none weakened (architecture 66/66, CLI four-flag pin,
+RESERVED_PANEL_FIELDS, shallow-shape all green untouched).
+
+Hand-verify (owner, live): valid batch applied + relaunch = no
+notification, no re-apply; state dir 0700/files 0600; pending consumed;
+panel unchanged and working. Typo theme 'nhs-night' exposed a
+PRE-EXISTING gap (not a P1 regression): validator checks theme.name
+SHAPE only, never membership — panel dropdown (view.py theme_names)
+hid it; services/theme.py:364 fallback is display-only, phantom name
+stays in config.json; report truthfully showed "1 applied". OWNER
+RULING: P1 lands as-is; dedicated theme-membership validation chunk
+BEFORE P2 (data-at-source list into validate_pair; loader fallback
+stays as degrade-never-brick; empty-discovery policy owner's call).
+
+Parked follow-ups: theme-membership chunk (next); notifications panel
+gaps (no history retention, no close button, click-outside doesn't
+close, Esc only — owner: note for later); _coerce hole own chunk;
+WindowSettings.sizes own chunk; actions.py:271 docstring path fix
+(carried from C5).
+
+Next: theme-membership fix chunk → P2 curses wizard (stdlib-only,
+Tab/Shift+Tab, config.json-only, skippable, D7 amendment via
+later-rulings, ai.enabled warn-user) → P3 export/import → window-size
+schema → .bashrc/PS1 editor.
+
