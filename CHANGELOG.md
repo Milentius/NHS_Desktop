@@ -7,6 +7,68 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release rework — the keybind & palette rethink: one action spine, the palette as the action surface, the Help app (2026-12-08/09)
+
+* **What landed.** Five owner-ruled chunks (C0–C4, 2026-12-08/09) plus this documentation landing (C5,
+  2026-12-09), on the single mechanism §1 asks for: **one registry of desktop-wide actions** now decides
+  every chord, every palette shell row and every help line. C0 (`d184e8a`) was the pre-merge menubar
+  hotfix — mouse row activation (press posts `Pressed` before the blur-close; `on_click` removed so a
+  real-terminal click can never double-fire; bubbling left byte-identical, deviation from the sketch
+  measured and named). C1 (`78b6f72`) added `nhsd/shell/actions.py`: frozen `Action` records (`id`,
+  `action`, `label`, `key`, `category`, `scope`, `priority`, `target`), `GLOBAL` as a faithful
+  transcription of `WorkspaceScreen.BINDINGS`, and the generation wired **provably no-op** — the golden
+  lists (`EXPECTED_WORKSPACE_BINDINGS`/`EXPECTED_APP_BINDINGS`) were captured from the live
+  pre-refactor classes and AST-compared before the hand-written list was replaced, so C1 changed no
+  behaviour, and it left `app.py` untouched at its 190-line cap. C2 (`e831579`) is the owner-ruled key
+  change through that one place: **seven launch chords freed** (`ctrl+a/s/f/l/g/backslash/@`; `AppSpec.key=""`),
+  `ctrl+t` kept by name, the `alt+1..9` family **retired** (the §0 P7 wire lesson — kitty-only bytes —
+  turned into a removal), `ctrl+b` freed (the `▲ n` chip stays the door; the `06`-vs-`13` tmux-prefix
+  contradiction resolved by ruling), `ctrl+w` reclaimed with priority inside Files/Search/Packages/
+  Settings (+15 each, the Editor pattern), and `ctrl+f` **re-homed app-local** as Editor/IDE Find (R5).
+  C2 also added the `keys.map` route: `nhsd/shell/keymap.py` (405 lines) validates every override —
+  unknown ids warned per entry, the fixed safety set refused (alias-folded, wire-checked against the
+  terminal surface's own encoder), framework-table collisions refused — with `handle_bindings_clash`
+  bounded (cap 32, one notify per probe) and the app.py guard raised 190→210 as the named, owner-approved
+  third step. C3 (`eb081d0`) amended §14's "palette = app launcher only": `nhsd/shell/palette.py`
+  (315 lines) adds `ShellActionProvider` (every desktop-wide door, derived from `GLOBAL`; rails excluded
+  — the launcher already lists them) and `ContextActionProvider` (the focused window's own rows via the
+  `palette_actions()` duck hook), with targets **captured at discovery** and refused loudly if the window
+  closed — never "whatever is focused now" — and **one executor** (`actions.run()` → `App.run_action`
+  with a caller-handed `default_namespace`), through which chords, menu rows, chips and palette commands
+  now dispatch identically (`SkipAction` verified as a clean no-op where the hand-rolled `getattr` path
+  used to raise). C4 (`a83d176`) retired the `?` overlay: the registered `apps/help` app (2
+  files, six derived tabs — Desktop / This window / Apps / Terminal / Remap / Mouse) opens on the
+  **same key, new destination**; `widgets/keyhelp.py` is deleted and its derivation moved onto the
+  spine (`actions.table()`/`EXTRA_HELP`/`chord_display()`), so the post-P23 rule — the help table is
+  DERIVED, never hand-typed — survives the surface it was written for.
+* **The keyboard today (derived, not retyped).** `actions.GLOBAL` is 16 entries: the window four
+  (`tab`/`shift+tab`/`ctrl+w`/`ctrl+n`), the fixed classic-wire workspace pair, the two rails
+  (`ctrl+t` terminal — C2's named exception — and `?` help — C4's re-point), `ctrl+r` run,
+  `ctrl+delete` session, and the six priority `Ctrl+Shift` tiling chords. Every README table, the palette's
+  shell block and the Help sheet are generated from this list plus `registry.APPS`; the golden deltas are
+  enumerated by name at each step (`tests/test_actions.py`, `PRE_C2`/`PRE_C3`/C4 captures), none weakened.
+* **Docs landing (C5, owner ruling R1: incremental, never big-bang).** Root `README.md`: every keys
+  table checked or regenerated against the live derivation, and the prose the rethink made stale is
+  corrected at the named sites (panel hint sentence, `?`-overlay wording, freed-rail openers, palette
+  scope, IDE `ctrl+w`, Layout inventory); `architecture/README.md` carries the §2 inventory row C3/C4
+  deferred plus the C4 row's landed note; `docs/img/keyhelp.svg` is gone — `help.svg`, captured from the
+  real app by `tools/make_screenshots.py` (its `frame_keyhelp` became `frame_help` at C4), replaces it;
+  frozen records `00`–`23` and the topic mirrors are untouched, as always.
+* **Tests, measured.** Suites of record on the owner's box, idle+alone, explicit `.venv/bin/python`:
+  C0 **Ran 2269** (`failures=1` — the `test_editor` 5 MB perf envelope test, first firing, now the named
+  known flake; standalone idle rerun OK 19.543 s), C1 **Ran 2286 OK (skipped=1)** (= 2269 + 9 actions +
+  7 keymap-shape + 1 keys-category), C2 **Ran 2326 OK (skipped=1)** (+37 keymap, +2 actions, +1
+  term_widget; 0 removed, 6 renamed), C3 **Ran 2350 OK (skipped=1)** (+8 `test_actions`, +14 new
+  `test_palette`, +1 `test_menubar`, +1 `test_keymap`; 0 removed, 3 renamed), C4 **Ran 2394 OK
+  (skipped=2)** (+5 `GoldenEvolutionC4Test`, +3 `PanelHintTest`, +36 new `tests/test_help.py`; 0 removed,
+  4 renamed; the two skips named: the source-tree condition and the tiles exact-rectangle precondition
+  that 12 apps now satisfy). C5 changed no code: 2394 is the arithmetic expectation, 0 added, 0 removed.
+* **Not done here (named).** `debian/changelog` gets **no** entry: a deb-version bump is a release
+  decision, and the rethink is untagged work on `testing` — the release pass owns it (see
+  `architecture/versioning.md`). The keymap **UI** in the Control Panel (`keys` is the 10th category,
+  reachable by rail/arrows, no digit shortcut) stays C1's tracked debt. The tiles ragged-row test's
+  synthetic-list upgrade stays in the harness lane.
+
 ## Post-release feature — the editor menu bar: one-row strip, overlay sheets, `f12` door, the layout re-derivation (2026-12-06)
 
 * **What shipped.** The editor window gained a one-row menu strip — `File / Edit / View / AI`

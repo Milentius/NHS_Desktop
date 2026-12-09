@@ -2881,3 +2881,50 @@ the rails-exclusion consequence.
 Next: C5 — docs + rulings landing (README keys table from actions.table(),
 stale prose lines, CHANGELOG, §2 inventory rows, keyhelp.svg artifact).
 
+## 2026-12-09 — C5: docs + rulings landing (keybind/palette rethink 5/5 — REWORK COMPLETE)
+
+Baseline a83d176 (C4). Docs-only chunk: zero nhsd/ code edits, zero test
+additions/removals/renames — suite prediction 2394 OK (skipped=2) unchanged.
+NO full suite run (owner ruling: proportionate for docs-only); the
+content-pinned tests ran green against the final tree:
+test_survival.test_readme_keeps_the_survival_docs +
+test_help_documents_the_session_chord (2 tests OK, explicit venv).
+
+Delivered (six paths):
+- README.md (+88/−55): keys tables verified row-for-row against a live
+  generation dump (actions.table(), registry.APPS, binding_lines(),
+  _SCROLL_KEYS — throwaway script, deliberately uncommitted; a committed
+  generator + guard is a future owner decision). Every living claim the
+  rethink falsified corrected: intro chords, freed-rail openers, Help
+  overlay→app row, P3 palette state, P13 history door, IDE ctrl+w, tray,
+  known-limits palette scope, hint sentence byte-matching panel.py:61,
+  layout section (shell modules, 12 apps, keyhelp gone). App-local '?'
+  rows kept (C4 R2). Historical prose kept as history.
+- architecture/README.md: ONE new §2-inventory row (shell/actions+keymap+
+  palette, apps/help added; keyhelp retired; evidence cites all five
+  commit hashes); living row 209 amended; C4 row forward-pointer marked
+  landed. Uniform 4-cell shape verified. Frozen records untouched.
+- CHANGELOG.md: one entry in the file's style — per-chunk bullets with
+  hashes + measured suites from development-notes, derived keyboard-today
+  list, not-done-here bullet. No invented dates/numbers.
+- debian/changelog NOT touched — release decision pending: owner picks
+  version (feature-class: 0.2.0 candidate), tilde rule for pre-releases,
+  __version__ bump + pins + annotated tag + .deb rebuild per versioning.md.
+- docs/img: help.svg GENERATED headless (make_screenshots --app help,
+  1.1s, 0 leaked children); privacy grep 0 hits (demo-host as designed);
+  keyhelp.svg deleted; img/README updated. desktop/tiling/about.svg still
+  show the pre-C4 hint — retake is the owner's call, flagged not done.
+
+Rethink closing record: C0 d184e8a (menu-mouse hotfix, 2269) → C1 78b6f72
+(registry+keymap spine, 2286) → C2 e831579 (key surface, 2326) → C3
+eb081d0 (palette+executor, 2350) → C4 a83d176 (Help app, 2394 skipped=2)
+→ C5 (this entry). All suites idle, alone, explicit .venv/bin/python.
+Known flakes now 4 (wm mount race, RegionInlineFlow double-Enter,
+SearchReplacePerf 5mb, calculator GridLayout). Search cold gate series
+closed as variance (6.3/10.5/19.8/11.4/6.3 vs 30 budget).
+
+Parked follow-ups (none blocking): committed README generator + guard;
+three stale SVG retakes (owner order); actions.py:271 docstring cites
+'architecture/CHANGELOG.md' — actually root CHANGELOG.md (next code
+chunk); deb release pass; tiles ragged-grid harness note; keys.map
+Control-Panel UI; bare-printable remap gap ruling.

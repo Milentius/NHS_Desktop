@@ -21,7 +21,7 @@ from these files rather than re-running the app.
 | `settings-desktop.svg` | The Control Panel: numbered category rail, the Desktop pane's `Setting │ Value │ State` table, the `f6 panels` hint | |
 | `settings-appearance.svg` | The theme list with the installed marker (`●` on `nhsd-night`) and the `terminal: 256-colour` tier line | Good reference for §6's theme roles |
 | `about.svg` | Version, interpreter, the two declared dependencies, "This machine", and what nhsd reads and writes (§9) | Shows `no sample taken yet` — the unsampled metrics state, see below |
-| `keyhelp.svg` | The `?` overlay, generated from the real bindings | The authoritative key list, as rendered |
+| `help.svg` | The Help **app** window — `?`'s destination since C4 R1 retired the overlay — with the derived tab rail and the Desktop tab's key table | Captured 2026-12-09: the sheet is `shell/actions.py:table()`, rendered — the authoritative key list, as shown |
 | `tiling.svg` | §20 tiling: Editor / Files / About side by side in a three-cell grid, plus the Dashboard window | Best single frame for the layout; the Dashboard cell and About's metrics show the unsampled state |
 
 ## Excluded frames (2) — pending retake, deliberately not committed
@@ -50,7 +50,10 @@ are **not** part of this directory; they exist only in the off-`/tmp` backup unt
   windows' own subjects (the About report, the tiled grid) are intact — they retire with §2.4 item 1.1.
 
 **Retake order, when the owner's hand-verify comes back:** `dashboard`, `startmenu`, then any frame the
-owner marks. Nothing else needs regenerating: no UI change has landed since this run.
+owner marks. One drift the rethink (C0–C4) did introduce: `desktop.svg`, `tiling.svg` and `about.svg`
+still carry the pre-C4 panel hint (`ctrl+p apps`) their 2026-12-03 capture ran under — the shipped hint
+is `ctrl+p apps+actions` now, as `help.svg` shows. Retaking those three is the owner's call, same rule
+as always; nothing else needs regenerating.
 
 ## Regenerating
 
@@ -99,5 +102,6 @@ is run on the committed files, not assumed from the pipeline's intent.)*
   **rendering only**: the screen content is embedded as real `<text>`, so reading a frame never needs
   the network or a font.
 * Each frame carries the wall clock from its capture run (visible in the taskbar). Every frame here is
-  from the **2026-12-03** run, which is also the date to re-check against if the shell's strips or the
-  theme have since moved.
+  from the **2026-12-03** run except `help.svg`, retaken **2026-12-09** with the Help app (C5); 2026-12-03
+  is still the date to re-check against if the shell's strips or the theme have since moved (see the
+  hint-line drift named under the retake order).
