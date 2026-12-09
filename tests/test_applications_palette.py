@@ -404,11 +404,20 @@ class ApplicationsPaletteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.apps, ())
         hits = await self._provider_hits()
         self.assertEqual(hits, [])
-        # And the palette still lists exactly the first-party apps.
+        # C3 retarget (named): with discovery empty the palette still lists the first-party
+        # apps *plus* the shell block — the P16 sentence pinned `== len(APPS)` while the palette
+        # was only a launcher; §14's amendment (C3 ruling R1) adds the derived doors, and this
+        # pin keeps counting everything the palette actually owns, from live data.
+        from nhsd.shell import palette as palette_module
+
         palette = await open_palette(self.pilot)
         listing = palette.query_one(OptionList)
+        expected = len(registry.APPS) + len(
+            palette_module.shell_entries(self.workspace.window_manager.workspace_count)
+        )
         self.assertTrue(
-            await wait_until(lambda: listing.option_count == len(registry.APPS), self.pilot)
+            await wait_until(lambda: listing.option_count == expected, self.pilot),
+            f"the palette showed {listing.option_count}, expected {expected}",
         )
 
     async def test_garbage_entry_does_not_prevent_boot_or_valid_apps(self):
@@ -537,15 +546,25 @@ class ApplicationsPaletteTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ProviderRegistrationTest(unittest.TestCase):
-    """§11 P16 keeps the app-level provider set at first-party only (§3's pin)."""
+    """§11 P16 keeps the app-level provider set at first-party only (§3's pin).
+
+    C3 retarget (named, ruling R1/R8): `NhsdApp.COMMANDS` is asserted EXACTLY as before — the
+    app-level launcher pin is unchanged. What moves is the *screen* pin: `WorkspaceScreen.COMMANDS`
+    was `== {ApplicationsCommandProvider}` while §14 still read "palette = launcher"; with the
+    amendment the workspace registers the shell and context providers beside it, and the pin
+    grows to the exact three — no silent fourth may join, and the old one must not leave."""
 
     def test_app_level_commands_are_unchanged(self):
         self.assertEqual(NhsdApp.COMMANDS, {registry.AppCommandProvider})
 
     def test_discovered_provider_is_screen_level(self):
+        from nhsd.shell.palette import ContextActionProvider, ShellActionProvider
         from nhsd.shell.workspace import WorkspaceScreen
 
-        self.assertEqual(WorkspaceScreen.COMMANDS, {ApplicationsCommandProvider})
+        self.assertEqual(
+            WorkspaceScreen.COMMANDS,
+            {ApplicationsCommandProvider, ShellActionProvider, ContextActionProvider},
+        )
 
 
 if __name__ == "__main__":

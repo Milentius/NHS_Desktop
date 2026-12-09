@@ -15,8 +15,9 @@ The post-P23 "make it an IDE" pass grew the pinned contracts:
 * **Buffers in tabs** — a file opens into a tab; the same file activates (and clean-reloads);
   the starter buffer is filled, not stacked; the cap refuses loudly.
 * **Dirty honesty, per buffer** — a load starts clean, an edit marks its own buffer (and its
-  tab label), `ctrl+w` closes a buffer (asking first), the *window* close door asks once about
-  every dirty buffer, Cancel changes nothing, Save-then-close lands bytes on disk first.
+  tab label), `ctrl+w` closes the *window* (C3 R4 — asking once about every dirty buffer), and
+  the buffer close lives on the popup chip and the palette row (asking first), Cancel changes
+  nothing, Save-then-close lands bytes on disk first.
 * **Highlighting is Textual's own door** — `LANGUAGE_BY_SUFFIX` names only languages Textual
   8.2.8 bundles tree-sitter queries for (python and bash lead); `apply_language` hands the name
   to `TextArea.language` and falls back to plain when the environment has no grammar (§6, §10).
@@ -211,25 +212,46 @@ class ExecVerdictTest(unittest.TestCase):
 
 
 class ShortcutTableTest(unittest.TestCase):
-    """The popup's data: one table, the window's real actions, and columns that fit its words."""
+    """The popup's data: one table, the window's real actions, and columns that fit its words.
+
+    C3 ruling R4 retargets (by name, none weakened): the `close_buffer` row lost its chord and
+    became the popup-chip/palette door, so `test_every_entry_names_an_action_the_view_has`
+    asserts a NON-EMPTY name for every row with exactly the one ruled chord-less row, and
+    `test_every_advertised_chord_is_a_binding_the_window_answers` skips empty chords — then
+    positively pins that `ctrl+w` is gone from the popup AND that the view now binds it to the
+    window close. Everything else in the table still advertises a live chord.
+    """
 
     def test_every_entry_names_an_action_the_view_has(self):
         for action, name, chord in SHORTCUTS:
             self.assertTrue(callable(getattr(IdeView, f"action_{action}", None)), action)
-            self.assertTrue(name and chord, f"{action} needs both words and a key")
+            self.assertTrue(name, f"{action} needs words")
+            self.assertIsInstance(chord, str, f"{action} needs a chord column (may be empty)")
+        chordless = [action for action, _name, chord in SHORTCUTS if not chord]
+        self.assertEqual(chordless, ["close_buffer"],
+                         "C3 R4 ruled exactly one chord-less row: the buffer close")
 
     def test_every_advertised_chord_is_a_binding_the_window_answers(self):
         """The popup is a promise about the keyboard: it may not advertise an unbound key.
 
         The display spellings the hint line always used map back onto the binding keys here —
         `ctrl+/` is Textual's `ctrl+underscore`, `ctrl+^` is `ctrl+circumflex_accent` — and the
-        plain function keys need no translation at all.
+        plain function keys need no translation at all. C3 R4: the chord-less `close_buffer`
+        row advertises no key and is skipped by this promise — while `ctrl+w` itself must NOT
+        appear in any row (it belongs to the window close now) and must answer
+        `close_window_request` in the binding table.
         """
         shown = {binding.key: binding for binding in IdeView.BINDINGS}
         spelling = {"ctrl+/": "ctrl+underscore", "ctrl+^": "ctrl+circumflex_accent",
                     "ctrl+]": "ctrl+right_square_bracket"}
         for _action, _name, chord in SHORTCUTS:
+            if not chord:
+                continue  # the R4 row: chip and palette doors, no chord — pinned above
             self.assertIn(spelling.get(chord, chord), shown, f"{chord} is not bound")
+        self.assertNotIn("ctrl+w", {chord for _a, _n, chord in SHORTCUTS},
+                         "R4: the popup may not keep advertising the freed chord")
+        self.assertEqual(shown["ctrl+w"].action, "close_window_request")
+        self.assertTrue(shown["ctrl+w"].priority, "the reclaim needs priority (§0 P6)")
 
     def test_the_entry_ids_are_unique_and_derived_from_the_table(self):
         ids = [shortcut_chip_id(index) for index in range(len(SHORTCUTS))]
@@ -677,30 +699,66 @@ class IdeDesktopTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(gone)
 
-    async def test_ctrl_w_on_the_last_dirty_buffer_asks_and_cancel_changes_nothing(self) -> None:
+    async def test_ctrl_w_closes_the_window_asking_once_about_dirty_buffers(self):
+        """C3 ruling R4 retarget (named): this was `test_ctrl_w_on_the_last_dirty_buffer_asks_
+        and_cancel_changes_nothing`, pinning ctrl+w = *close-buffer* asking its own tab's
+        question. R4 moves the chord to the WINDOW close; the same gesture now raises the
+        window's all-dirty-buffers question (the dialog is still the existing `ChoiceScreen`,
+        no new dialog per R3), and Cancel still changes nothing — the guard strengthens: the
+        question text is now asserted to be the window's, not a tab's."""
         view = await self._open_ide()
         await self._wait_tree(view)
         await self._open_file(view, "demo.py")
         view.area.insert("doomed bytes\n")
         await wait_until(lambda: view.dirty, self.pilot)
+        buffers_before = len(view.buffers)
         await self.pilot.press("ctrl+w")
         asked = await wait_until(lambda: isinstance(self.app.screen, ChoiceScreen), self.pilot)
         self.assertTrue(asked, "a dirty buffer may not be closed quietly (§11 P6)")
+        self.assertIn("buffer has changes that are not saved", self.app.screen._question,
+                      "R4: ctrl+w opens the WINDOW question, not the old per-tab one")
         await self.pilot.press("c")  # the dialog's Cancel letter
         await self.pilot.pause(0.2)
         self.assertIsInstance(self.app.screen, WorkspaceScreen)
         self.assertIsNotNone(self.workspace.window_manager.record_for_app("ide"),
                              "Cancel leaves the window exactly as it was")
+        self.assertEqual(len(view.buffers), buffers_before, "and no tab closed either")
 
-    async def test_ctrl_w_closes_a_clean_buffer_and_keeps_the_window(self) -> None:
+    async def test_ctrl_w_closes_the_window_and_the_chip_still_closes_a_buffer(self):
+        """C3 ruling R4 retarget (named): this was `test_ctrl_w_closes_a_clean_buffer_and_keeps_
+        the_window`, the direct pin of the old chord semantics. Now: `ctrl+w` closes the WINDOW
+        even with two clean buffers standing (the old behaviour would have removed one tab);
+        the buffer close keeps its doors — this test drives the shortcut-popup chip, and
+        `tests/test_palette.py` drives the palette row. The surviving-buffer keyboard hand-back
+        assertion travels to the chip half unchanged."""
         view = await self._open_ide()
         await self._wait_tree(view)
         await self._open_file(view, "demo.py")
         await self._open_file(view, "run.sh")
         self.assertEqual(len(view.buffers), 2)
-        await self.pilot.press("ctrl+w")  # run.sh is clean: its tab goes, the window stands
-        closed = await wait_until(lambda: len(view.buffers) == 1, self.pilot, timeout=10.0)
-        self.assertTrue(closed)
+        await self.pilot.press("ctrl+w")  # R4: the window closes; no tab dies first
+        gone = await wait_until(
+            lambda: self.workspace.window_manager.record_for_app("ide") is None,
+            self.pilot, timeout=10.0,
+        )
+        self.assertTrue(gone, "ctrl+w must close the window, not a buffer, from C3 on")
+        # The chip door R4 kept: reopen, add a second buffer, close one via the popup entry.
+        window = await self.workspace.context.open_app("ide")
+        self.assertIsNotNone(window)
+        await self.pilot.pause()
+        view = window.record.content
+        await self._wait_tree(view)
+        await self._open_file(view, "demo.py")
+        await self._open_file(view, "run.sh")
+        self.assertEqual(len(view.buffers), 2)
+        index = next(i for i, (action, _n, _k) in enumerate(SHORTCUTS) if action == "close_buffer")
+        view.action_show_shortcuts()
+        await self.pilot.pause(0.2)
+        view.query_one(f"#{shortcut_chip_id(index)}", BarChip).press()
+        closed = await wait_until(
+            lambda: len(view.buffers) == 1 and view.path is not None, self.pilot, timeout=10.0
+        )
+        self.assertTrue(closed, "the chord-less popup row must still close a buffer")
         self.assertEqual(view.path.name, "demo.py")
         self.assertIsNotNone(self.workspace.window_manager.record_for_app("ide"))
         self.assertIs(self.app.focused, view.area, "the surviving buffer takes the keyboard")

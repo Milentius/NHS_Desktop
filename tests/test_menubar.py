@@ -571,6 +571,36 @@ class MenuBarMouseActivationTest(MenuCaseBase):
         self.assertEqual(calls, ["undo"], "the Undo row click never reached the TextArea's door")
         self.assertEqual(view.area.text, SAMPLE, "the area action did not revert the buffer")
 
+    async def test_clicking_the_copy_row_with_an_empty_selection_is_a_clean_noop(self) -> None:
+        """C3 §C defect pin (added): Edit ▸ Copy by MOUSE with nothing selected.
+
+        Pre-C3 this crashed the desktop: `_run_menu_item` reached past the framework
+        (`getattr(area, f"action_{action}")()`), and the TextArea's `action_copy` RAISES
+        `SkipAction` on an empty selection (`_text_area.py:2659`, measured) — raw-`getattr`
+        doors never catch it, so the exception escaped the message handler. Through the one
+        executor (`shell/actions.run` → `App.run_action`, whose `_dispatch_action` catches
+        `SkipAction`) the row behaves exactly like the chord: nothing written to the
+        clipboard seam, sheet closed, app alive. The palette twin lives in
+        `tests/test_palette.py::ExecutorParityTest`; together they pin the parity claim."""
+        view = await self._open_editor()
+        row = await self._open_view_menu_row(view, 1, 1)  # Edit ▸ Copy
+        self.assertEqual((row.item[0], row.item[3]), ("copy", "area"))
+        self.assertEqual(view.area.selected_text, "", "the fixture must start unselected")
+        driver = self.app._driver
+        original_write = driver.write
+        writes: list[str] = []
+        driver.write = lambda data: writes.append(data)
+        self.addCleanup(lambda: setattr(driver, "write", original_write))
+        landed = await self.pilot.click(row)
+        await self.pilot.pause()
+        await self.pilot.pause()
+        self.assertTrue(landed, "the harness click did not land on the row")
+        self.assertFalse(any("\x1b]52;" in chunk for chunk in writes),
+                         "an empty copy must put nothing on the clipboard seam (§P9 EMPTY)")
+        self.assertTrue(self.app.is_running, "SkipAction escaped the menu door — the C3 defect")
+        self.assertFalse(view._menubar.is_open, "the sheet still closes like any row")
+        self.assertIs(self.app.focused, view.area, "and the keyboard still hands back")
+
     async def test_the_press_activates_before_the_blur_close_can_swallow_it(self) -> None:
         """THE ordering proof, measured event by event:
 

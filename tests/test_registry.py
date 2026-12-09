@@ -480,10 +480,30 @@ class SingletonTest(DesktopAppTest):
 
 
 class PaletteTest(DesktopAppTest):
-    """§11 P3 gate: `ctrl-p` finds apps by fuzzy name, and opens them."""
+    """§11 P3 gate: `ctrl-p` finds apps by fuzzy name, and opens them.
 
-    def test_the_registry_is_the_only_provider(self):
-        """§3's "one Provider": the palette lists the apps and nothing else."""
+    C3 retargets this class's *exact-count* pins (named, none weakened): the palette is no
+    longer "the apps and nothing else" (§14 amended by ruling R1 — see the `architecture/README.md`
+    ruling row), so on the bare desktop the listing is the registry block **plus** the shell
+    block derived from `shell/actions.py`, and the pin asserts that whole number, computed from
+    live data — never a hand-typed constant. The app half is asserted unchanged entry for entry."""
+
+    def _expected_bare_count(self, extra_apps: int = 0) -> int:
+        """Registry apps (+`extra_apps`) + the shell block at the live workspace count; zero
+        context rows because the bare desktop has no focused window (guard-tested in
+        `tests/test_palette.py`)."""
+        from nhsd.shell import palette
+
+        return (
+            len(registry.APPS) + extra_apps
+            + len(palette.shell_entries(self.workspace.window_manager.workspace_count))
+        )
+
+    def test_the_app_level_provider_pin_is_unchanged(self):
+        """C3 rename (named retarget of `test_the_registry_is_the_only_provider`): §14 item 4's
+        app-level pin still holds exactly (`NhsdApp.COMMANDS == {AppCommandProvider}`, ruling
+        R8); what C3 amended is the *screen* half, asserted in `tests/test_palette.py` and
+        `tests/test_applications_palette.py::ProviderRegistrationTest`."""
         from nhsd.apps.registry import AppCommandProvider
 
         self.assertTrue(NhsdApp.ENABLE_COMMAND_PALETTE, "P3 enables the palette (§11)")
@@ -492,9 +512,10 @@ class PaletteTest(DesktopAppTest):
     async def test_ctrl_p_lists_every_registered_app(self):
         palette = await open_palette(self.pilot)
         listing = palette.query_one(OptionList)
+        expected = self._expected_bare_count()
         self.assertTrue(
-            await wait_until(lambda: listing.option_count == len(registry.APPS), self.pilot),
-            f"the palette showed {listing.option_count}, expected {len(registry.APPS)}",
+            await wait_until(lambda: listing.option_count == expected, self.pilot),
+            f"the palette showed {listing.option_count}, expected {expected}",
         )
         options = "\n".join(palette_options(palette))
         for app_spec in registry.APPS:
@@ -541,7 +562,13 @@ class PaletteTest(DesktopAppTest):
         `APPS` must be all it takes for the palette to list it and for `open_app` to build and reuse it.
         """
         with mock.patch.object(registry, "APPS", registry.APPS + (probe_spec(),)):
-            expected = len(registry.APPS)
+            # C3 retarget (named): apps + the shell block (registry.APPS here already counts the
+            # probe — `registry.APPS` is read inside the patch, as the old line did).
+            from nhsd.shell import palette
+
+            expected = len(registry.APPS) + len(
+                palette.shell_entries(self.workspace.window_manager.workspace_count)
+            )
             palette = await open_palette(self.pilot)
             listing = palette.query_one(OptionList)
             self.assertTrue(
@@ -582,10 +609,20 @@ class PaletteSizeGateTest(unittest.IsolatedAsyncioTestCase):
             await resize(pilot, 100, 30)
             self.assertIsInstance(app.screen, WorkspaceScreen)
             self.assertTrue(app.use_command_palette)
+            workspace = app.screen  # captured BEFORE the palette opens (screen changes)
             palette = await open_palette(pilot)
             listing = palette.query_one(OptionList)
+            # C3 retarget (named): the returned palette is the apps block *and* the shell block
+            # (bare desktop — no focused window, so no context rows, guard-tested in
+            # `tests/test_palette.py`).
+            from nhsd.shell import palette as palette_module
+
+            expected = len(registry.APPS) + len(
+                palette_module.shell_entries(workspace.window_manager.workspace_count)
+            )
             self.assertTrue(
-                await wait_until(lambda: listing.option_count == len(registry.APPS), pilot)
+                await wait_until(lambda: listing.option_count == expected, pilot),
+                f"the palette showed {listing.option_count}, expected {expected}",
             )
             await pilot.press("escape")
             await pilot.pause()

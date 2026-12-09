@@ -2730,3 +2730,72 @@ idle+alone. 2326 = 2286 + exactly 40 (37 keymap + 2 actions + 1
 term_widget child-ctrl+f); 0 removed, 6 renamed. Watch item: search cold
 gate 6.3→10.5→19.8s across three runs (budget 30s) — flagged for the
 measurement run; SD wear candidate.
+
+## 2026-12-08 — C3: palette expansion + one executor (keybind/palette rethink, chunk 3 of 5)
+
+Baseline e831579 (C2). Suite of record: **Ran 2350 tests in 4171.152s, OK
+(skipped=1)** — idle, alone, explicit .venv/bin/python (venv confirmed in the
+throughput line). Arithmetic: 2326 + 24 (test_actions +8, test_palette +14 new,
+test_menubar +1, test_keymap +1), 0 removed, 3 renamed. No known flakes fired.
+
+Delivered:
+- NEW nhsd/shell/palette.py (315): ShellActionProvider + ContextActionProvider
+  at SCREEN level; app-level COMMANDS pin unchanged (AppCommandProvider only).
+  Taxonomy: apps glyph+title, shell "⌗ ", context "<Window> ▸ action", system
+  apps unchanged, workspaces numbered. Shell rows derived from actions.GLOBAL
+  (rails named-excluded: already listed by AppCommandProvider); supplements
+  (workspace 1..n, notification history, quit) pinned as an exact set, NOT in
+  GLOBAL — generated desktop bindings proven unchanged.
+- One executor: shell/actions.py run() → App.run_action(default_namespace=…).
+  editor _run_menu_item + IDE chip/shortcut handlers are thin callers; the
+  hand-rolled getattr path (bypassed SkipAction — empty-selection Copy would
+  raise) is gone. Parity proven: menu Copy with empty selection = clean no-op.
+- Context routing: capture record.id at discovery, resolve at run, refuse a
+  closed window with one bounded notification. No branch reads focus at run
+  time. Guards: TooSmall floor, closed-window refusal (live rival window),
+  bare-desktop zero context rows, registry drift pin (patched-GLOBAL probe).
+- IDE ctrl+w → close_window_request (priority, Files pattern); close_buffer
+  keeps chip door (honest empty chord) + gains palette row. Golden evolution:
+  PRE_C3_IDE_BINDINGS (15) re-captured pre-edit; delta exactly the ctrl+w line,
+  13 survivors in order; desktop tuples unchanged.
+- app.py stale palette comments corrected; file at 210/210 (guard ceiling
+  approved at C2 — zero headroom remains; next chunk needing app.py lines
+  must seek a named guard step first).
+- Later-rulings row: §14 "palette = app launcher only" amended — palette is
+  the primary context-aware action surface. Frozen records 00–23 untouched.
+
+Owner rulings this chunk:
+- Quit = q-parity (8 Dec): owner hand-measured q on a clean desktop — exits
+  immediately, no dialog. Palette Quit routes the same action_quit_desktop
+  path: instant when clean, existing dirty-veto dialog when unsaved. The
+  design wording "opens the existing confirm dialog" is settled as: the
+  dialog exists when there is something to lose. No new confirmation added.
+- Hand-verify (owner, real wire): cut/copy/paste etc. from the palette PASS.
+
+pty proof (real openpty, isolated HOME, raw wire): ctrl+p over focused Editor
+and over a live terminal child (priority steal); "Editor ▸ Copy" row rendered;
+OSC-52 payload byte-matched the live selection; esc handed keys back to the
+child. Paste-back through OSC-52 NOT claimed.
+
+Disclosed weaknesses / parked findings:
+- Several palette count pins are live-computed via the production
+  shell_entries() (circular shape); mitigated by the exact supplements pin
+  and the patched-GLOBAL drift guard. First place to look on any future
+  palette drift bug.
+- Pre-existing Textual behaviour (not changed): with a modal dialog open,
+  ctrl+p builds providers from the modal screen — app commands only, no
+  shell block. C4/C5 consideration.
+- widgets/keyhelp.py "command palette — open any app" and the "ctrl+p apps"
+  hint now under-describe the palette; corrected in C4/C5 (keyhelp untouched
+  this chunk by ruling).
+- Builder development failures (transient test-code errors, fixed before
+  final state) disclosed in the report; final targeted runs all green
+  (11 files, incl. test_architecture 66, test_wm 94).
+
+Watch item update: search cold gate 11.40s vs 30s budget — series now
+6.3 → 10.5 → 19.8 → 11.4 across four suite runs. Non-monotonic: variance,
+not a climb; SD-wear hypothesis weakened. UFS remains a candidate, not a
+plan; proper characterisation stays with the measurement run.
+
+Next: C4 (Help app + keyhelp retirement), then C5 (docs + rulings landing).
+

@@ -368,7 +368,11 @@ class TitleTest(unittest.TestCase):
         self.assertIn("P8", NhsdApp.SUB_TITLE)
 
     def test_palette_is_enabled_from_p3(self):
-        """§11 P3: the palette *is* the launcher, and the registry is its only provider."""
+        """§11 P3: the palette *is* enabled from P3 and the app-level provider set stays exactly
+        the registry's (`tests/test_applications_palette.py::ProviderRegistrationTest`). C3 named
+        retarget (docstring only, the assertion unchanged): "its only provider" was true at app
+        level before C3 and is still true there (R8); what changed is the screen level — see the
+        §14 amendment row in `architecture/README.md`."""
         self.assertTrue(NhsdApp.ENABLE_COMMAND_PALETTE)
 
     def test_default_config_is_used_when_none_passed(self):

@@ -28,8 +28,11 @@ class NhsdApp(App[None]):
     TITLE = "nhsd"  # the product name: never marked, never translated
     SUB_TITLE = "P8 desktop"
 
-    ENABLE_COMMAND_PALETTE = True  # P3: the palette is the launcher (§11)
-    COMMANDS = {AppCommandProvider}  # one provider, so keys and palette read the same list (§3)
+    ENABLE_COMMAND_PALETTE = True  # P3: the palette is the launcher; C3: the action surface too
+    # §14 item 4's pin, unchanged by C3 (ruling R8): this stays the ONE app-level provider —
+    # keys and launcher read the same `APPS` list (§3). The palette's *action* half lives on the
+    # workspace screen (`WorkspaceScreen.COMMANDS`), per the C3 row in `architecture/README.md`.
+    COMMANDS = {AppCommandProvider}
 
     # §11 P8: the one restart flag. `main()` re-execs nhsd after a run that ends with this set
     # True; every other exit route leaves it False, so restart is the same single shutdown

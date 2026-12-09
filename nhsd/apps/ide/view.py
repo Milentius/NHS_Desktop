@@ -8,9 +8,10 @@ desktop window:
 
 * **Buffers in tabs.** One `TabbedContent` holds one pane per open file; the tree activates an
   existing tab, fills the starter buffer on first open, or adds a pane, up to
-  `editing.MAX_BUFFERS`. `ctrl+w` closes the current buffer — and closes the *window* when it
-  is the last one, which is exactly the old single-buffer promise. A tab's label carries the
-  one house dirty marker.
+  `editing.MAX_BUFFERS`. A tab closes through the Shortcuts popup's chip or the palette's
+  `▸ Close buffer` door — and the last tab closing is the window closing, exactly the old
+  single-buffer promise. `ctrl+w` is the *window* close (C3 ruling R4: the desktop's one close
+  key, the same everywhere). A tab's label carries the one house dirty marker.
 * **Language is highlighting now, not just a declaration.** `TextArea` colors through
   *tree-sitter*, not Rich/Pygments: Textual 8.2.8's optional `syntax` extra
   (`textual[syntax]`, declared in `pyproject.toml` but never a runtime dependency, §10) ships
@@ -52,7 +53,8 @@ desktop window:
   to each `TextArea` is chunked at the P6-measured figure — opening a large file stays
   responsive in every tab.
 * **A dirty buffer is never silently lost** (§6, the P6 promise, now per buffer): the window
-  close door asks once about *all* dirty buffers; `ctrl+w` asks about its own tab; a save that
+  close door — every door, since `ctrl+w` answers it too (C3 R4) — asks once about *all* dirty
+  buffers; a buffer close asks about its own tab; a save that
   fails leaves everything standing (§11 P14's rule). Opening a new file over a dirty buffer no
   longer needs a question — nothing is being overwritten any more.
 * **One door to disk** (§1/§5/§9): every read still goes through `FileService.read_document`
@@ -91,6 +93,7 @@ from nhsd.services.files import DocumentSave, FileService
 from nhsd.services.launcher import Launch, ProcessState
 from nhsd.services.notify import Severity
 from nhsd.settings import IdeSettings
+from nhsd.shell import actions
 from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit, strip_control
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
@@ -133,7 +136,10 @@ RUN_CHOICES: tuple[tuple[str, str, str], ...] = (
 SHORTCUTS: tuple[tuple[str, str, str], ...] = (
     ("save", _("Save"), "ctrl+s"),
     ("save_as", _("Save as"), "ctrl+j"),
-    ("close_buffer", _("Close"), "ctrl+w"),
+    # C3 ruling R4: the buffer close lost its chord — `ctrl+w` is the window close everywhere,
+    # including here. The chip row *is* its mouse door now (and the palette lists the same
+    # action as `NHS IDE ▸ Close buffer`), so it honestly advertises no key.
+    ("close_buffer", _("Close buffer"), ""),
     ("find_prompt", _("Find"), "ctrl+/"),
     ("find_next", _("Next"), "f3"),
     ("find_next", _("Next"), "ctrl+]"),
@@ -631,14 +637,13 @@ class IdeView(Vertical):
     }
     """
 
-    # `ctrl+w` is the WM's close key, and `TextArea` binds the same chord to cut-word-left — the
-    # priority binding on the view wins the focused child exactly like the Editor's does (§0 P6
-    # measurement, restated here because the same trap is live). Here it closes *the current
-    # buffer*, and with it the window when one buffer stands — the grown-up form of the old
-    # single-buffer promise. Everything else is a chip, a tree key, or a plain function key
-    # that bubbles from the text area; no global chord is invented (§14).
+    # C3 ruling R4: `ctrl+w` is the WM's close key HERE too — the Files/Search/Packages/Settings
+    # reclaim pattern verbatim (priority, because the focused `TextArea` binds the chord to
+    # cut-word-left and wins the normal chain without it; §0 P6's measurement). Close-buffer lost
+    # the chord and kept its doors: the shortcut popup chip and the palette's `▸ Close buffer`
+    # row. The label matches the other five windows exactly (`_("Close")`).
     BINDINGS = [
-        Binding("ctrl+w", "close_buffer", _("Close buffer"), priority=True),
+        Binding("ctrl+w", "close_window_request", _("Close"), priority=True),
         Binding("ctrl+s", "save", _("Save")),
         Binding("ctrl+j", "save_as", _("Save As")),
         # The §11 P18 search family, on the editor's wire-verified classic control bytes
@@ -859,32 +864,61 @@ class IdeView(Vertical):
         """One handler for every chip in the window (§1: the widgets report, this view decides).
 
         Both doors read the same tables — `BAR_ACTIONS` for the toolbar, the dock's close chip and
-        the toggle, `SHORTCUTS` for the popup's entries — and both call the *existing* `action_*`
-        methods. Nothing here implements anything: a chip is another way to press a key that
-        already works, so the popup can never disagree with its own keyboard chord.
+        the toggle, `SHORTCUTS` for the popup's entries — and since C3 ruling C both dispatch
+        through the desktop's ONE executor (`shell/actions.run`), the thin caller the editor's
+        menu rows became. Nothing here implements anything: a chip is another way to press a key
+        that already works — or, for the chord-less Close buffer row (R4), the door it does have.
+        The returned coroutine is awaited by Textual's dispatcher, the same hand the C0 menu
+        activation uses.
         """
         chip_id = event.chip.id or ""
         if chip_id in BAR_ACTIONS:
-            getattr(self, f"action_{BAR_ACTIONS[chip_id]}")()
-            return
+            return actions.run(self.app, BAR_ACTIONS[chip_id], self)
         if chip_id.startswith(f"{SHORTCUT_ID}-"):
             try:
                 index = int(chip_id[len(SHORTCUT_ID) + 1:])
             except ValueError:
                 return  # an id that is not a numbered entry is not this view's business
-            self._run_shortcut(index)
+            return self._run_shortcut(index)
 
     def _run_shortcut(self, index: int) -> None:
         """Press a popup entry: put the panel away, then run the action it names."""
         if not 0 <= index < len(SHORTCUTS):
             return  # a stale or invented index does nothing (§6: a bad click is not a crash)
-        action = getattr(self, f"action_{SHORTCUTS[index][0]}", None)
-        if action is None:  # pragma: no cover - the table names this view's own actions
-            return
         # Close first, act second: several of these actions move focus (Open hands the keyboard to
-        # the tree, a dialog pushes a screen), and the panel must already be out of that way.
+        # the tree, a dialog pushes a screen), and the panel must already be out of that way. The
+        # executor call is returned for Textual to await — no raw `getattr` survives (§C).
         self.action_hide_shortcuts()
-        action()
+        return actions.run(self.app, SHORTCUTS[index][0], self)
+
+    def palette_actions(self) -> tuple[tuple[str, str, str], ...]:
+        """C3 ruling B — the IDE's `palette_actions()` duck rows for `shell/palette.py`.
+
+        One table again, the house way: the popup's own `SHORTCUTS` (deduplicated by action —
+        `find_next` has two chords and one meaning), plus the two toolbar doors the popup never
+        listed (`New`, `Open`), plus the text widget's edit keys — the same rows the Editor's
+        hook mirrors, on the `area` target, where an empty selection stays the framework's
+        clean `SkipAction` no-op (§C). `close_buffer` is *in*, which is R4's palette door for
+        the action that lost its chord. Deliberately out: `cut` (the IDE owns no guarded cut
+        door — §11 P9's size question is the Editor's, and inventing an unguarded palette cut
+        is not this chunk) and `toggle_shortcuts` (a palette row should run the app's actions,
+        not raise its overlays).
+        """
+        entries: list[tuple[str, str, str]] = [
+            ("new", _("New"), "view"),
+            ("open", _("Open"), "view"),
+            ("copy", _("Copy"), "area"),
+            ("paste", _("Paste"), "area"),
+            ("undo", _("Undo"), "area"),
+            ("redo", _("Redo"), "area"),
+        ]
+        seen = {action for action, _label, _scope in entries}
+        for action, label, _chord in SHORTCUTS:
+            if action in seen or action == "toggle_shortcuts":
+                continue
+            seen.add(action)
+            entries.append((action, label, "view"))
+        return tuple(entries)
 
     # -- the shortcut popup -------------------------------------------------------------
 
@@ -1760,7 +1794,11 @@ class IdeView(Vertical):
     # -- close (§1: every door runs through the window's own message) --------------------
 
     def action_close_buffer(self) -> None:
-        """ctrl+w — close the current tab; the last tab closing is the window closing."""
+        """Close the current tab; the last tab closing is the window closing.
+
+        C3 ruling R4: no chord any more — this action runs from the shortcut popup chip and
+        the palette row; `ctrl+w` is the window close (`action_close_window_request`).
+        """
         buffers = list(self.buffers.values())
         if len(buffers) <= 1:
             if not self.close_requested():

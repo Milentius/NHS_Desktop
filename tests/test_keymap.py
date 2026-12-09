@@ -11,7 +11,9 @@ Three test families live here, mirroring the ruling:
   agree on the shipped names — the "one list, not a hand-wave" pin (the surface forwards exactly
   what the classic wire can also *deliver* to a screen binding).
 * the **reclaims**: `ctrl+w` closes Files/Search/Packages/Settings windows with a focused `Input`
-  inside (R4), and `ctrl+f` opens Find in the Editor and the IDE with a focused `TextArea` (R5).
+  inside (R4) — and, since C3 ruling R4 moved the IDE's chord, the IDE window with a focused
+  `TextArea` (the same mechanism, §0 P6); `ctrl+f` opens Find in the Editor and the IDE with a
+  focused `TextArea` (R5).
 
 The clash-bounded probe (`ClashEdgeTest`) verifies the ruling's exact words: a clashing keymap
 and two presses cost at most ONE notification, and the app keeps working.
@@ -36,6 +38,7 @@ from nhsd.app import NhsdApp
 from nhsd.apps import registry
 from nhsd.shell import actions, keymap
 from nhsd.shell.workspace import WorkspaceScreen
+from nhsd.widgets.dialog import ChoiceScreen
 from tests.helpers import wait_until
 
 
@@ -429,13 +432,43 @@ class CloseReclaimTest(unittest.IsolatedAsyncioTestCase):
     async def test_ctrl_w_closes_the_settings_window(self) -> None:
         await self._reclaim("settings", None)
 
+    async def test_ctrl_w_closes_the_ide_window_over_its_text_area(self) -> None:
+        """C3 ruling R4 (added, not a retarget): the IDE joins the reclaim set. With the focused
+        `TextArea` holding the keyboard — the widget that binds ctrl+w as cut-word-left — the
+        view's priority binding closes the WINDOW, exactly the Files pattern one storey deeper."""
+        window = await self.workspace.context.open_app("ide")
+        self.assertIsNotNone(window, "the IDE did not open")
+        view = window.record.content
+        self.assertTrue(
+            await wait_until(lambda: view.area is not None, self.pilot, timeout=10.0),
+            "the starter buffer never mounted",
+        )
+        await self.pilot.pause()
+        view.area.focus()
+        await self.pilot.pause()
+        self.assertIs(self.app.focused, view.area, "the reclaim test means a focused TextArea")
+        await self.pilot.press("ctrl+w")
+        closed = await wait_until(
+            lambda: self.workspace.window_manager.record_for_app("ide") is None,
+            self.pilot, timeout=8.0,
+        )
+        self.assertTrue(closed, "ctrl+w did not close the IDE window over its TextArea")
+        self.assertFalse(isinstance(self.app.screen, ChoiceScreen),
+                         "a clean IDE window closes without a dialog (R4)")
+
     def test_the_views_bind_ctrl_w_as_priority_close(self) -> None:
+        from nhsd.apps.editor.view import EditorView
         from nhsd.apps.files.view import FilesView
+        from nhsd.apps.ide.view import IdeView
         from nhsd.apps.packages.view import PackagesView
         from nhsd.apps.search.view import SearchView
         from nhsd.apps.settings.view import SettingsView
 
-        for view_class in (FilesView, SearchView, PackagesView, SettingsView):
+        # C3 R4 retarget (named, strengthened): `IdeView` joins the pinned set — its `ctrl+w`
+        # moved from `close_buffer` to this exact pattern — and so does `EditorView`, which
+        # already shipped it (§0 P6); the assertion per view is unchanged, the set grew.
+        for view_class in (FilesView, SearchView, PackagesView, SettingsView, EditorView,
+                           IdeView):
             with self.subTest(view=view_class.__name__):
                 chords = [b for b in view_class.BINDINGS if b.key == "ctrl+w"]
                 self.assertEqual([b.action for b in chords], ["close_window_request"])

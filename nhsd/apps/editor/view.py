@@ -164,6 +164,7 @@ from nhsd.services.ai import (
 from nhsd.services.files import DocumentSave, FileService
 from nhsd.services.notify import Severity
 from nhsd.settings import AiSettings, EditorSettings
+from nhsd.shell import actions
 from nhsd.util import osc52
 from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit, strip_control
@@ -2045,27 +2046,46 @@ class EditorView(Vertical):
         self._close_menu(restore=True)
 
     def on_menu_bar_activated(self, event: MenuBar.Activated) -> None:
-        self._run_menu_item(event.item)
+        # Returns the coroutine to Textual's dispatcher (`_callback.invoke` awaits it): one door,
+        # one executor, and the C0 ordering proof stays intact.
+        return self._run_menu_item(event.item)
 
     def on_menu_row_pressed(self, event: MenuRow.Pressed) -> None:
-        self._run_menu_item(event.item)
+        return self._run_menu_item(event.item)
 
     def _run_menu_item(self, item: tuple) -> None:
-        """Run a menu entry through the SAME door its chord runs — no second implementation.
+        """Run a menu entry through the desktop's ONE executor (C3 ruling C) — no second door.
 
-        Close first, act second (the IDE's rule, carried across whole): several of these
-        doors move focus or push a modal (Open's prompt, the region), and the sheet must
-        already be out of the way when they do.
+        Close first, act second (the chunk's rule, kept whole): several of these doors move
+        focus or push a modal (Open's prompt, the region), and the sheet must already be out of
+        the way when they do. The dispatch itself is `shell/actions.run` — the same
+        `App.run_action` a chord reaches — so `check_action`/`SkipAction` behave identically for
+        mouse, key and palette: an Edit ▸ Copy over an empty selection is the framework's clean
+        no-op, not the raw-`getattr` call's raised `SkipAction` (the flaw C2 left named and this
+        chunk fixes; proven in `tests/test_menubar.py` beside its live-selection twin).
         """
         action, _label, _chord, target = item
         self._close_menu(restore=True)
-        if target == "area":
-            area = self.area
-            run = getattr(area, f"action_{action}", None) if area is not None else None
-        else:
-            run = getattr(self, f"action_{action}", None)
-        if run is not None:
-            run()
+        namespace = self.area if target == "area" else self
+        if namespace is None:
+            return  # the area is gone with the window it lived in; nothing to run on
+        return actions.run(self.app, action, namespace)
+
+    def palette_actions(self) -> tuple[tuple[str, str, str], ...]:
+        """C3 ruling B — the Editor's half of the duck hook `shell/palette.py` asks.
+
+        Rows are `(action, label, target)`, and the table is `MENU_MENUS` itself — the menu's
+        single source (one action, one door, no second hand-written list): if the menu bar can
+        run it, the palette can, with the same labels. `close_window_request` is the one
+        omission: the window close is the shell's row ("⌗ Close window"), not an Editor action
+        (ruling R4 keeps window close a desktop-wide concept).
+        """
+        return tuple(
+            (action, label, target)
+            for _title, items in MENU_MENUS
+            for action, label, target in items
+            if action != "close_window_request"
+        )
 
     def _probe_ai(self) -> None:
         """Ask the endpoint for its status (off the loop) to set the panel's one-line why."""

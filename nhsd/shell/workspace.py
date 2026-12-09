@@ -54,7 +54,7 @@ from nhsd.services.session import SCHEMA_VERSION, SessionService
 from nhsd.services.system import SystemService
 from nhsd.services.theme import ThemeService
 from nhsd.settings import Config, tile_shortcuts
-from nhsd.shell import actions, keymap
+from nhsd.shell import actions, keymap, palette
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.panel import DesktopPanel, SessionButton
 from nhsd.shell.taskbar import (
@@ -160,11 +160,20 @@ class WorkspaceScreen(Screen):
     }
     """
 
-    # §11 P16: the second palette provider, registered at *screen* level — the desktop's own.
-    # `NhsdApp.COMMANDS` stays the registry's single first-party provider (§3's pin, and the
-    # standing palette test); discovered applications belong to the workspace, where their
-    # service's cache lives, and appear wherever the desktop itself is the calling screen.
-    COMMANDS = {ApplicationsCommandProvider}
+    # §11 P16 + C3: the palette's screen-level providers, registered *here* — the app-level pin
+    # is untouched (`NhsdApp.COMMANDS` stays the registry's single first-party provider, §3's pin
+    # and R8 of the C3 rulings; the standing palette tests assert exactly that).
+    # * `ApplicationsCommandProvider` — discovered `.desktop` entries (§11 P16).
+    # * `ShellActionProvider` — every desktop-wide action, derived from `shell/actions.py`
+    #   (C3 ruling A; §14's "palette = app launcher only" amended by the C3 R1 ruling row in
+    #   `architecture/README.md`).
+    # * `ContextActionProvider` — the focused window's own actions via the `palette_actions()`
+    #   duck hook (C3 ruling B; R2's capture-at-discovery discipline lives in `shell/palette.py`).
+    COMMANDS = {
+        ApplicationsCommandProvider,
+        palette.ShellActionProvider,
+        palette.ContextActionProvider,
+    }
 
     # C1 (keybind rethink, 2026-12-08): the desktop-wide keys live in `shell/actions.py` — one
     # registry of (id, action, label, key, category, scope, priority, target) entries. The list
@@ -1012,7 +1021,8 @@ class WorkspaceScreen(Screen):
 
     def on_tray_button_clicked(self, event: TrayButton.Clicked) -> None:
         # The taskbar's `▲ n` is the tray's door since C2 ruling R3 freed the `ctrl+b` chord
-        # (§7: every tray function keeps a route; the palette entry arrives with C3).
+        # (§7: every tray function keeps a route; C3 ruling R6 added the palette entry —
+        # `shell/palette.py`, derived outside the key registry by design).
         self.action_show_notifications()
 
     def on_workspace_switcher_switched(self, event: WorkspaceSwitcher.Switched) -> None:
@@ -1179,10 +1189,13 @@ class WorkspaceScreen(Screen):
 
     def action_show_notifications(self) -> None:
         """§11 P13: the tray's history view — one `ModalScreen` over the whole desktop (§4),
-        reading the one `NotifyService` history (§5). Not a palette entry: the palette is the
-        app list (§14 P3), and this is the shell's own surface, like the key help and the
-        session menu before it. Its doors: the taskbar `▲ n` click today; C2 ruling R3 freed the
-        `ctrl+b` chord (the recorded 06-vs-13 contradiction), and a palette entry arrives with C3."""
+        reading the one `NotifyService` history (§5). Its doors: the taskbar `▲ n` click, and —
+        since C3 ruling R6 — the `⌗ Notification history` palette row. C2 ruling R3 had freed
+        the `ctrl+b` chord (the recorded 06-vs-13 contradiction); the palette row was always
+        C3's place for it, and it lives in `shell/palette.py` outside the key registry by
+        design — a freed chord must not sneak back into the keymap through the palette's
+        derivation. The old "not a palette entry: the palette is the app list" reading of §14
+        P3 was amended by C3 ruling R1 — see the ruling row in `architecture/README.md`."""
         if isinstance(self.app.screen, NotificationHistoryScreen):
             return
         self.app.push_screen(NotificationHistoryScreen(self.notify_service))

@@ -2,8 +2,10 @@
 
 One frozen list of what every desktop-wide key *is* — id, action, label, key, category, scope,
 priority, target — so a later chunk changes a key in one place (C2), lists actions in the palette
-from it (C3) and builds the Help app from it (C4). This module is the single source; it owns no
-behaviour. `shell/workspace.py` generates `WorkspaceScreen.BINDINGS` from it; C1 proved the
+from it (C3) and builds the Help app from it (C4). This module is the single source; it owns one
+mechanism and no policy: since C3 the `run()` executor below is the desktop's ONE way any door
+(chord, menu row, chip, palette entry) dispatches an action, so `check_action`/`SkipAction`
+behave identically everywhere. `shell/workspace.py` generates `WorkspaceScreen.BINDINGS` from it; C1 proved the
 generation against the hand-written list it replaced (pinned entry-for-entry by
 `tests/test_actions.py`), and C2 — the owner-ruled key change of the same day — is the first
 chunk to *move* keys through this one place: the seven launch rails except `ctrl+t` (terminal),
@@ -21,7 +23,9 @@ registry stays the place that knows applications (§3's two places — app subpa
 This file stays *data* after C2 too, and deliberately holds no keymap behaviour: the `keys.map`
 override validation R7 asks for lives in `shell/keymap.py` (a pure helper the workspace calls
 before `App.set_keymap`), which can reach the terminal surface's encode oracle without bending
-the arrow above.
+the arrow above. C3 added exactly one function here — `run()`, the shared action executor — which
+needs no application and no keymap machinery, only the Textual types of the two objects it hands
+an action between.
 
 The id rule is the keymap's hinge: every entry carries `id =` its action name *unless* it is in
 the fixed safety set (§14/§7 keys no remapping may move: `q`, `ctrl+q`, the dialog `escape`s,
@@ -31,19 +35,23 @@ id-less binding is skipped by design. Labels reuse the existing description msgi
 new strings are invented here (§11 P21's surface). `ctrl+p` is Textual-injected on the app
 instance, not a class binding, and gets no entry.
 
-`Action.category`, `Action.scope` and `Action.target` are declared-but-unconsumed today: they are
-the shape C3/C4 read (palette groups, help sections, the app a rail opens). C1 assigns honest
-values and nothing more.
+`Action.category` and `Action.scope` are read by C3's palette (the group/help column and the
+namespace the executor runs on); `Action.target` names the app an open-rail opens and is read by
+the Help app (C4) — C1 assigned all three honest values and nothing more.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 
 from textual.binding import Binding
 
 from nhsd.util.i18n import _
+
+if TYPE_CHECKING:  # pragma: no cover - typing only, never imported at runtime
+    from textual.app import App
+    from textual.dom import DOMNode
 
 
 @dataclass(frozen=True)
@@ -126,15 +134,17 @@ GLOBAL_TAIL: tuple[Action, ...] = (
     # §11 P8: the session menu (restart / suspend / reboot / power off). Not `priority`:
     # no focusable widget in 8.2.8 binds ctrl+delete (measured — TextArea has `delete,
     # ctrl+d`, Input has neither), so the screen's own binding is reached whatever has
-    # focus, without shadowing a child's future chord. It is deliberately *not* a palette
-    # entry either (§14 P3: the palette is the app launcher; a restart is not an app),
-    # and the top panel's `⏻ session` button (moved up from the taskbar on 2026-12-03,
+    # focus. C3 ruling R1 amended §14's "palette = app launcher only": since C3 this is a
+    # palette door too, and an honest one under R3 — the entry opens the EXISTING session
+    # dialog (whose power verbs keep their own confirmations), it never performs an act.
+    # The top panel's `⏻ session` button (moved up from the taskbar on 2026-12-03,
     # `shell/panel.py:SessionButton`) is the mouse door to the same action.
     Action("session_menu", "session_menu", _("Session menu"), "ctrl+delete", "session", "global"),
     # C2 ruling R3: the `ctrl+b` tray chord is freed (it was the open `06`-vs-`13` contradiction —
     # §0 P6's addendum named tmux's prefix, P13 shipped the chord anyway). The taskbar's `▲ n`
-    # chip stays the door (`shell/workspace.py:on_tray_button_clicked`); a palette entry arrives
-    # with C3, and nothing here pre-empts it.
+    # chip stays the door (`shell/workspace.py:on_tray_button_clicked`); the palette entry landed
+    # with C3 (ruling R6) — as a supplement in `shell/palette.py`, not a registry row, because a
+    # freed chord must not sneak back into the keymap through the palette's derivation.
     # §11 P20: the tiling key map. Six chords, all of them the classic xterm *Ctrl+Shift*
     # encoding of a navigation key (`CSI 1;6A/B/H/F`, `CSI 5;6~`, `CSI 6;6~`) — the same family
     # the workspace pair (`5;5~`/`6;5~`) and P18's editor chords (`1;5H`/`1;5F`) ship on, and
@@ -224,6 +234,31 @@ def app_open_binding(app_id: str, key: str) -> Binding:
     )
 
 
+async def run(app: "App", action: str, namespace: "DOMNode") -> bool:
+    """C3 — the desktop's ONE action executor: every door dispatches through here.
+
+    A chord, a menu row, a bar chip and a palette command all end at the same
+    `App.run_action(action, default_namespace=namespace)` call, and *that* is what makes them
+    behave alike — §1's one-mechanism rule applied at the action layer, where C0 left its
+    known `SkipAction` defect named for exactly this chunk:
+
+    * a `check_action_<name>` hook still gates the action exactly as the key binding does;
+    * `SkipAction` — the framework's "this action declines to run" signal — is caught inside
+      `App._dispatch_action` (measured on 8.2.8, `textual/app.py:4285`), so a menu/palette
+      `copy` over an empty selection is a clean no-op, not an exception. The hand-rolled
+      `getattr(view, f"action_{name}")()` calls this replaced raised straight through;
+    * a missing action method is a logged no-op, never a crash.
+
+    The `namespace` is always handed in by the *caller* — the node the action was discovered
+    on — and this function never consults focus, so no door can drift onto whatever widget
+    holds the keyboard by the time the command runs (§14 as amended by C3 R2: capture at
+    discovery, act on the captured target). `default_namespace` is exactly the parameter
+    Textual's own key dispatch uses, which is what keeps the parity claim structural rather
+    than aspirational.
+    """
+    return await app.run_action(action, default_namespace=namespace)
+
+
 __all__ = [
     "ACTION_INDEX",
     "APP_RAILS",
@@ -232,5 +267,6 @@ __all__ = [
     "GLOBAL_HEAD",
     "GLOBAL_TAIL",
     "app_open_binding",
+    "run",
     "to_bindings",
 ]
