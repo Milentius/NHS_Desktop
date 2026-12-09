@@ -18,7 +18,8 @@ Four surfaces, in the order the owner spec names them:
   start-menu bucket, the tiles, and the chord's ABSENCE since C2 ruling R1 (`ctrl+@` freed;
   the derived key-help row left with it).
   Every one of these reads an existing derivation (`APPS`, `group_apps`,
-  `tile_entries`, `WorkspaceScreen.BINDINGS` → `KEY_HELP`); nothing is
+  `tile_entries`, `WorkspaceScreen.BINDINGS` → `shell/actions.py:table()` (C4 moved the derivation
+  out of the retired overlay)); nothing is
   hardcoded, and the pre-existing guards in `test_registry.py` /
   `test_architecture.py` / `test_wm.py` pass unmodified over the new rows.
 * `DesktopHarnessTest` — the contract's own gate: open the app *through the
@@ -60,9 +61,10 @@ from nhsd.apps.calculator.view import (
     feed,
     press,
 )
+from nhsd.apps.help.view import HelpView
 from nhsd.settings import tile_shortcuts
+from nhsd.shell import actions
 from nhsd.shell.workspace import WorkspaceScreen
-from nhsd.widgets.keyhelp import KEY_HELP
 from nhsd.widgets.startmenu import CATEGORY_LABELS, group_apps
 from nhsd.widgets.tiles import tile_entries
 from nhsd.util.i18n import _
@@ -379,11 +381,16 @@ class RegistryContractTest(unittest.TestCase):
         self.assertEqual(registry.spec("calculator").key, "")
 
     def test_the_key_help_row_left_by_derivation(self):
-        """The 2026-12-01 rule, run in reverse: the overlay lists real BINDINGS — deleting the
-        binding deleted the row, with no edit to `widgets/keyhelp.py` for the key itself."""
-        self.assertNotIn("ctrl+@", dict(KEY_HELP))
-        self.assertTrue(any("ctrl+t" == key for key, _ in KEY_HELP),
-                        "the overlay still derives the rail that survived")
+        """The 2026-12-01 rule, run in reverse: the help table lists real BINDINGS — deleting the
+        binding deleted the row, with no edit to the derivation for the key itself.
+
+        C4 retarget (named): the table is `shell/actions.py:table()`, read exactly as the Help
+        window reads it; the same two assertions, the same strength."""
+        table = dict(actions.table(NhsdApp, WorkspaceScreen))
+        self.assertNotIn("ctrl+@", table)
+        self.assertIn("ctrl+t", table, "the table still derives the rail that survived")
+        self.assertIn("question_mark", table, "the re-pointed ? is still documented (§4)")
+        self.assertEqual(table["question_mark"], "Help")
 
 
 class DesktopHarnessTest(unittest.IsolatedAsyncioTestCase):
@@ -486,13 +493,20 @@ class DesktopHarnessTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._display(view)[0], "39")  # 78 ÷ 2, clicked end to end
 
     async def test_desktop_keys_stay_desktop_keys_while_the_calculator_is_focused(self):
-        """The choke rejects `?` without stopping it — the screen's Help still opens (§7)."""
+        """The choke rejects `?` without stopping it — the desktop's Help still opens (§7).
+
+        C4 retarget (named): the destination is the Help *window*, not the retired overlay, so the
+        assertion moves from the screen stack to the window manager. What is being proved is
+        unchanged — a keystroke the calculator refuses still reaches the desktop's chord.
+        """
         await self._open()
         await self._type("question_mark")
-        from nhsd.widgets.keyhelp import KeyHelpScreen
+        record = self.manager.record_for_app("help")
 
-        self.assertIsInstance(self.app.screen, KeyHelpScreen)
-        await self._type("escape")
+        self.assertIsNotNone(record, "? stopped reaching Help from inside the calculator")
+        self.assertIsInstance(record.content, HelpView)
+        self.assertIsInstance(self.app.screen, WorkspaceScreen, "help pushed a screen again")
+        await self._type("ctrl+w")
 
     async def test_typing_letters_leaves_the_calculator_untouched(self):
         """§9 live: unaccepted keys pass through the choke and change no state.

@@ -2,7 +2,7 @@
 
 The phase's own words (§13, P21 gate 1-2): the identity gate is the primary test — with no
 catalogue installed every marked string behaves exactly as it did before it was marked — and a
-test-built `.mo` proves the end-to-end path for a marked key-help string and a settings label.
+test-built `.mo` proves the end-to-end path for a marked help string and a settings label.
 Everything else here is the supporting honesty: missing/corrupt catalogues degrade to identity,
 resolution follows the documented locale + XDG rules, and dynamic data is only ever *inserted*
 into a translated template, never used as a lookup key.
@@ -13,8 +13,9 @@ Two execution shapes, both deliberate:
   environment — call-time lookups (`_()`, `ngettext()`, `locale_dirs()`) re-resolve, which is
   what a running widget's method-body marks do on every repaint;
 * one **fresh-interpreter** test sets the environment *before* Python starts and renders the
-  real `KeyHelpScreen` headless — because marks bound at import/class-definition time (every
-  `Binding` description, `KEY_HELP`, `SettingsView.NOTE`/`LIVE`) resolve once, at startup,
+  real Help window headless — because marks bound at import/class-definition time (every
+  `Binding` description, the `shell/actions.py` help table, `SettingsView.NOTE`/`LIVE`) resolve
+  once, at startup,
   against the launched process's environment, which is exactly how a real translated desktop
   comes up. `architecture/21` records the freeze.
 
@@ -584,12 +585,13 @@ class RenderedSurfaceTest(CatalogueTestCase):
 
 
 class FreshProcessEndToEndTest(unittest.TestCase):
-    """The launch-time path: env + catalogue *before* import, real overlay rendered headless.
+    """The launch-time path: env + catalogue *before* import, real Help window rendered headless.
 
-    Import-time marks (Binding descriptions, `KEY_HELP`, `SettingsView.NOTE`/`LIVE`) resolve when
+    Import-time marks (Binding descriptions, the `shell/actions.py` help table,
+    `SettingsView.NOTE`/`LIVE`) resolve when
     the module is first imported — which, for the desktop, is startup under the user's own
     environment. A fresh interpreter with `LANGUAGE=fr` and a `.mo` on the XDG path is therefore
-    the honest end-to-end proof that a marked key-help string and a settings label come out
+    the honest end-to-end proof that a marked help string and a settings label come out
     translated on a real render, and that the same render still carries the machine-facing keys.
     """
 
@@ -606,7 +608,7 @@ class FreshProcessEndToEndTest(unittest.TestCase):
                     # The window-title msgid: the redesigned panel renamed the *display* string
                     # ("Control Panel") while id/keys stayed `settings`; the catalogue follows.
                     "Control Panel": FR_SETTINGS,
-                    "close this help or a prompt": "fermer cette aide ou une invite",
+                    "close a prompt, a dialog or a menu": "fermer une invite, une boite ou un menu",
                     # §11 P23 item H: the whole-sentence msgids the sweep introduced — the
                     # catalogue answer is keyed by the FULL sentence, which is the point.
                     "Copy done — {files}, {bytes} bytes": "Copie terminee — {files}, {bytes} octets",
@@ -630,16 +632,24 @@ class FreshProcessEndToEndTest(unittest.TestCase):
             import gettext, sys
             sys.path.insert(0, {root!r})
             from nhsd.util import i18n
-            from nhsd.widgets.keyhelp import HELP_BODY, KEY_HELP
+            from nhsd.app import NhsdApp
+            from nhsd.shell import actions
+            from nhsd.shell.workspace import WorkspaceScreen
+            from nhsd.apps.help.view import render_sheet
             from nhsd.apps.settings import view as settings_view
             from nhsd.shell.workspace import SESSION_CHOICES
 
             # The domain resolved at startup is the catalogue, not the identity.
             assert isinstance(i18n._domain, gettext.GNUTranslations), i18n._domain
 
-            # (1) key-help: the marked string in the real rendered body, translated at startup.
-            assert {quit_fr!r} in HELP_BODY, HELP_BODY
-            assert {quit_en!r} not in HELP_BODY, "english survived next to the catalogue answer"
+            # (1) the help table: the marked string in the real rendered sheet, translated at
+            # startup. C4 retarget (named): the overlay is retired, so the import-time surface is
+            # `shell/actions.py:table()` plus the Help view's renderer — the same two objects the
+            # window composes from, and the same msgid (`nhsd/app.py`'s own binding description).
+            table = actions.table(NhsdApp, WorkspaceScreen)
+            body = render_sheet("desktop", 60, sources=(NhsdApp, WorkspaceScreen))
+            assert {quit_fr!r} in body, body
+            assert {quit_en!r} not in body, "english survived next to the catalogue answer"
 
             # (2) settings labels: an import-time tag constant and the class-level window title.
             assert settings_view.LIVE == {live_fr!r}, settings_view.LIVE
@@ -649,7 +659,8 @@ class FreshProcessEndToEndTest(unittest.TestCase):
             assert {{value for value, _key, _label in SESSION_CHOICES}} == {{
                 "restart", "suspend", "reboot", "poweroff",
             }}
-            assert KEY_HELP[0][0] == "q"
+            assert table[0][0] == "q"
+            assert all(isinstance(key, str) for key, _label in table)
 
             print("E2E_OK")
             """
@@ -667,33 +678,43 @@ class FreshProcessEndToEndTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("E2E_OK", result.stdout)
 
-    def test_startup_renders_the_key_help_overlay_translated(self):
+    def test_startup_renders_the_help_window_translated(self):
+        """The real surface, the real launch environment, the real widget.
+
+        C4 retarget (named, same strength): this used to push `KeyHelpScreen` into a throwaway app.
+        It now opens the Help **app** through the registry on a live `NhsdApp` and reads the pane the
+        window itself painted — a strictly bigger proof (the whole window path: registry, factory,
+        WM, rail, pane), and the only path a user has left to this content.
+        """
         script = textwrap.dedent(
             """
             import asyncio, sys
             sys.path.insert(0, {root!r})
-            from textual.app import App
-            from nhsd.widgets.keyhelp import KeyHelpScreen
-
-            class Quiet(App[None]):
-                ENABLE_COMMAND_PALETTE = False
+            from textual.widgets import Static
+            from nhsd.app import NhsdApp
 
             async def main():
-                app = Quiet()
+                app = NhsdApp()
                 async with app.run_test(size=(100, 40)) as pilot:
-                    app.push_screen(KeyHelpScreen())
-                    for _ in range(50):
+                    await pilot.pause()
+                    record = await app.screen.context.open_app("help")
+                    assert record is not None, "the registry did not open the help window"
+                    text = ""
+                    for _ in range(60):
                         await pilot.pause()
-                        if isinstance(app.screen, KeyHelpScreen):
+                        node = app.screen.query_one("#help-body", Static)
+                        content = node.content
+                        text = getattr(content, "plain", None) or str(content)
+                        if text.strip():
                             break
-                    node = app.screen.query_one("#key-help")
-                    content = node.content
-                    return getattr(content, "plain", None) or str(content)
+                    return text, type(app.screen).__name__
 
-            text = asyncio.run(main())
+            text, screen = asyncio.run(main())
+            assert screen == "WorkspaceScreen", screen
             assert {quit_fr!r} in text, text
             assert {quit_en!r} not in text, text
             assert "ctrl+shift+home" in text, "delivered keys must survive translation"
+            assert "maximise" in text, "the keyless §14 row must reach the rendered sheet"
             print("RENDER_OK")
             """
         ).format(root=str(PROJECT_ROOT), quit_fr=FR_QUIT, quit_en=MARKED_QUIT)

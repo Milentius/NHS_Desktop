@@ -12,6 +12,7 @@ make the expected delta drift. Layer-relative coordinates stay fixed.
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from textual.containers import Vertical
@@ -20,16 +21,23 @@ from textual.screen import ModalScreen
 from textual.widgets import Static
 
 from nhsd.app import NhsdApp
+from nhsd.apps.help.view import HelpView
 from nhsd.settings import default_config
-from nhsd.shell.panel import DesktopPanel, PanelHints, SessionButton
+from nhsd.shell import actions
+from nhsd.shell.panel import HINTS, DesktopPanel, PanelHints, SessionButton
 from nhsd.shell.taskbar import Taskbar, WindowButton
 from nhsd.shell.toosmall import TooSmallScreen
 from nhsd.shell.workspace import WorkspaceScreen
 from nhsd.wm import geometry
 from nhsd.wm.record import WindowRecord, WindowState
 from nhsd.wm.window import CloseButton, TitleBar, Window, WindowLayer
-from nhsd.widgets.keyhelp import KEY_HELP, KeyHelpScreen
+from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
+from nhsd.widgets.notifications import NotificationHistoryScreen
+from nhsd.widgets.startmenu import StartMenuScreen
 from tests.helpers import PlaceholderBody
+
+#: The package root, for the source-text pins (the same anchor `tests/test_architecture.py` uses).
+PACKAGE_ROOT = Path(__file__).resolve().parent.parent / "nhsd"
 
 
 def shell_config():
@@ -1342,38 +1350,75 @@ class KeyboardTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.is_running)
 
 
-class KeyHelpTest(unittest.IsolatedAsyncioTestCase):
-    async def test_help_opens_as_a_modal_and_closes_on_escape(self):
+class HelpAppTest(unittest.IsolatedAsyncioTestCase):
+    """C4 ruling R1: `?` opens the Help **app**, and the derived key table is the shell's.
+
+    Retarget, not removal, named line by line:
+
+    * `test_help_opens_as_a_modal_and_closes_on_escape` → `test_the_help_chord_opens_the_app_
+      window`: the destination changed from a `ModalScreen` push to a WM window on the same layer
+      as every other app, closed by the desktop's own `ctrl+w` through the WM's one close path. The
+      focus claim survives in its new form: closing the sheet must return the keyboard to a window,
+      not to the bare desktop.
+    * `test_help_does_not_stack` → `test_the_help_window_does_not_stack`: "one sheet on screen" was
+      a screen-stack depth; it is now §3's singleton — `?` twice is one window, refocused.
+    * the two table guards keep their bodies and lose their dead import: they read
+      `shell/actions.py:table()`, the derivation the retired overlay owned (R3).
+    """
+
+    async def test_the_help_chord_opens_the_app_window(self):
         app = make_app()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             record = await open_window(app, pilot, "a")
             await pilot.press("?")
             await pilot.pause()
-            self.assertIsInstance(app.screen, KeyHelpScreen)
-            self.assertIsInstance(app.screen, ModalScreen)
-            await pilot.press("escape")
+            manager = app.screen.window_manager
+            help_record = manager.record_for_app("help")
+            self.assertIsNotNone(help_record, "? did not open the Help app")
+            self.assertIsInstance(help_record.content, HelpView)
+            self.assertIs(manager.active, help_record, "the sheet did not take the keyboard")
+            self.assertIsInstance(app.screen, WorkspaceScreen, "a screen was pushed; help is a window")
+            # §4's focus rule, restated for a window instead of a modal: closing the sheet leaves a
+            # focused window behind, and the other one is still on the layer.
+            await pilot.press("ctrl+w")
             await pilot.pause()
-            self.assertIsInstance(app.screen, WorkspaceScreen)
-            # §4: focus must survive a modal pop.
-            self.assertIs(app.screen.focused, record.widget)
+            self.assertIsNone(manager.record_for_app("help"), "ctrl+w did not close the sheet")
+            self.assertEqual(manager.count, 1)
+            self.assertIsNotNone(manager.active, "closing the sheet parked the keyboard nowhere")
 
-    async def test_help_does_not_stack(self):
+    async def test_the_help_window_does_not_stack(self):
+        """§3's singleton is the new "one sheet on screen": the chord twice is one window."""
         app = make_app()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             await pilot.press("?")
             await pilot.pause()
-            stack_depth = len(app.screen_stack)
+            first = app.screen.window_manager.record_for_app("help")
+            depth = len(app.screen_stack)
             await pilot.press("?")
             await pilot.pause()
-            self.assertEqual(len(app.screen_stack), stack_depth)
+            self.assertEqual(len(app.screen_stack), depth, "a screen was stacked")
+            self.assertEqual(app.screen.window_manager.count, 1, "? opened a second window")
+            self.assertIs(app.screen.window_manager.record_for_app("help"), first)
 
     def test_every_documented_key_is_actually_bound(self):
-        """The help table cannot drift from the real bindings (§4)."""
+        """The help table cannot drift from the real bindings (§4).
+
+        C4 retarget (named, and strengthened on the way): the table is `shell/actions.py:table()`,
+        and the class list loses the retired overlay and gains the five surfaces that really answer
+        the documented `escape` — the chord used to be covered by `KeyHelpScreen`'s own binding, so
+        dropping the overlay alone would have turned a true line into a drift failure. The
+        keyless row the table now carries (§14's maximise) is asserted from the other side: it must
+        name a feature that has NO trigger anywhere, which is the same pin the overlay gave by
+        never containing a key it had no binding for.
+        """
         bound = {
             binding.key
-            for screen in (NhsdApp, WorkspaceScreen, KeyHelpScreen)
+            for screen in (
+                NhsdApp, WorkspaceScreen, PromptScreen, ConfirmScreen, ChoiceScreen,
+                StartMenuScreen, NotificationHistoryScreen,
+            )
             for binding in screen.BINDINGS
         }
         # `ctrl+p` is not a class binding: textual adds it to the *instance* when the command palette
@@ -1386,36 +1431,146 @@ class KeyHelpTest(unittest.IsolatedAsyncioTestCase):
         from nhsd.apps.terminal.surface import _SCROLL_KEYS
 
         bound |= set(_SCROLL_KEYS)
+        documented = actions.table(NhsdApp, WorkspaceScreen)
         unbound = {
             key
-            for key, _ in KEY_HELP
-            if not key.startswith(("drag", "click")) and key not in bound
+            for key, _what in documented
+            if key and not key.startswith(("drag", "click")) and key not in bound
         }
         self.assertEqual(unbound, set())
+        # The keyless half: exactly one row states "nothing is bound", it is the §14 maximise
+        # statement, and no binding anywhere on the desktop answers a maximise action.
+        keyless = [what for key, what in documented if not key]
+        self.assertEqual(len(keyless), 1, f"the keyless row is not unique: {keyless}")
+        self.assertIn("maximise", keyless[0].lower(), "the keyless row must be §14's maximise pin")
+        self.assertEqual(
+            [
+                binding.key
+                for binding in list(NhsdApp.BINDINGS) + list(WorkspaceScreen.BINDINGS)
+                if "maximis" in binding.action
+            ],
+            [],
+            "the sheet says nothing is bound to maximise — and something is",
+        )
+        # And every documented mouse/chord key that IS a desktop binding is still reachable:
+        # `NOT_FORWARDED` is asserted against the same table by `tests/test_help.py`.
+        self.assertIn("ctrl+t", {key for key, _what in documented}, "the surviving rail left the sheet")
 
     def test_the_help_table_is_derived_from_the_real_bindings(self):
         """2026-12-01, the structural half of the drift fix: every class binding with a
-        description lands in KEY_HELP automatically, with *its own* description text — a hand-
+        description lands in the table automatically, with *its own* description text — a hand-
         kept list is exactly how `alt+2` once read as a workspace binding the classic SSH wire
         cannot even send. C2 ruling R2 retired that family outright, and with it the derivation's
         one grouping policy — the old `alt+digit` assertions (family-truthiness, the grouped
-        single line, the span wording) are deleted HERE by name, not silently: the general
+        single line, the span wording) are deleted there by name, not silently: the general
         documented⇔bound pass and the confirmed `ctrl+pageup`/`ctrl+pagedown` pins below are
         exactly what that test asserted on every other binding, unchanged, and
         `test_every_documented_key_is_actually_bound` stays the backstop.
+
+        C4 retarget (named): `KEY_HELP` is `actions.table(NhsdApp, WorkspaceScreen)` — the same
+        function, moved onto the spine it derives from (R3), read the same way by the Help window
+        it feeds. Nothing about the assertion changed: bound-with-a-description ⇒ in the table,
+        with the binding's own words.
         """
-        documented = dict(KEY_HELP)
+        documented = dict(actions.table(NhsdApp, WorkspaceScreen))
         for screen in (NhsdApp, WorkspaceScreen):
             for binding in screen.BINDINGS:
                 if not binding.description:
                     continue
-                self.assertIn(binding.key, documented, f"{binding.key} is bound but the overlay lost it")
+                self.assertIn(binding.key, documented, f"{binding.key} is bound but the table lost it")
                 self.assertEqual(documented[binding.key], binding.description)
         # The confirmed defect, pinned as a sentence: the pair the owner verified on solaris is
         # documented with the bindings' own words, whatever the file's prose later says.
         described = {b.key: b.description for b in WorkspaceScreen.BINDINGS}
         self.assertEqual(documented["ctrl+pageup"], described["ctrl+pageup"])
         self.assertEqual(documented["ctrl+pagedown"], described["ctrl+pagedown"])
+        # C4's own half of the same claim: the re-pointed chord keeps the label the bindings carry,
+        # so the sheet cannot advertise a destination the registry does not name.
+        self.assertEqual(documented["question_mark"], described["question_mark"])
+
+
+class PanelHintTest(unittest.TestCase):
+    """C4 (reusing `test_menubar.py::MenuBarHintConsistencyTest`'s pattern, as the design asks).
+
+    The top bar's hint line is one marked literal (§11 P21: it must not be composed from
+    variables), so its agreement with the real key tables is guarded by test rather than by
+    construction — exactly the posture the menu sheet's hint took on 2026-12-06 when the hand-typed
+    line had drifted onto the wrong chords. C4 is the chunk that proves the pin bites: it changed
+    the `ctrl+p` claim ("apps" → "apps+actions", ruling E) and re-pointed `?` at a new destination,
+    and both edits are only safe because this test reads the hint against the shipped bindings.
+    """
+
+    #: hint word -> the action the panel promises that key reaches. `q` is §14's shutdown door
+    #: (`NhsdApp.action_quit_desktop`), `?` is C4's rail, `ctrl+r` the run prompt; `ctrl+p` is
+    #: Textual's injected palette key, which has no nhsd action to name — its proof is the
+    #: instance-binding check below, the same route `test_every_documented_key_is_actually_bound`
+    #: uses for the identical fact.
+    _WORDS = {
+        "q": "quit_desktop",
+        "?": "open_app('help')",
+        "ctrl+r": "run_command",
+    }
+
+    def _tokens(self, text: str) -> list[tuple[str, str]]:
+        """The `key word` pairs of the hint, markup stripped, in the order a user reads them."""
+        body = text.replace("[b]", "").replace("[/]", "")
+        pairs = []
+        for token in body.split(" · "):
+            key, _, word = token.partition(" ")
+            if key:
+                pairs.append((key, word))
+        return pairs
+
+    def test_the_hint_is_one_marked_literal(self):
+        """§21's rule, pinned on the string the chunk edited: no f-string, no concatenation."""
+        source = (PACKAGE_ROOT / "shell" / "panel.py").read_text(encoding="utf-8")
+        line = next(
+            line for line in source.splitlines() if line.startswith("HINTS = ")
+        )
+        self.assertTrue(line.startswith('HINTS = _("') and line.rstrip().endswith('")'),
+                        f"the hint stopped being one marked literal: {line}")
+
+    def test_every_advertised_key_is_real(self):
+        # The table stores binding IDENTIFIERS (`question_mark`); the hint shows what a human reads
+        # (`?`), so the comparison runs through the moved display map — the same one the Help sheet
+        # renders with. That indirection is the point of the pin: an advertised key must exist on
+        # both sides of it.
+        documented = {
+            actions.chord_display(key): what
+            for key, what in actions.table(NhsdApp, WorkspaceScreen)
+        }
+        palette_keys = {binding.key for _key, binding in NhsdApp()._bindings}
+        pairs = self._tokens(HINTS)
+        self.assertEqual(
+            [key for key, _word in pairs], ["q", "?", "ctrl+p", "ctrl+r"],
+            "the hint's key column drifted from the doors it advertises",
+        )
+        for key, word in pairs:
+            if key == "ctrl+p":
+                self.assertIn("ctrl+p", palette_keys, f"{key} {word}: the palette key is not live")
+                continue
+            self.assertIn(key, documented, f"{key} {word}: the panel advertises an unbound key")
+        # And each word still names the action the desktop answers with.
+        answers = {
+            binding.action
+            for binding in list(NhsdApp.BINDINGS) + list(WorkspaceScreen.BINDINGS)
+        }
+        for key, action in self._WORDS.items():
+            self.assertIn(action, answers, f"{key} no longer reaches {action}")
+        shown = {chord: action for chord, action in (
+            (actions.chord_display(binding.key), binding.action)
+            for binding in list(NhsdApp.BINDINGS) + list(WorkspaceScreen.BINDINGS)
+        )}
+        for key, action in self._WORDS.items():
+            self.assertEqual(shown.get(key), action, f"the hint puts {action} on the wrong key")
+
+    def test_the_hint_names_the_palette_as_apps_and_actions(self):
+        """Ruling E, pinned as a word: after C3 the palette answers apps *and* actions, and a hint
+        that says only "apps" under-describes the desktop's main door."""
+        pairs = dict(self._tokens(HINTS))
+        self.assertEqual(pairs.get("ctrl+p"), "apps+actions",
+                         f"the ctrl+p hint says {pairs.get('ctrl+p')!r}")
+        self.assertEqual(pairs.get("?"), "help", "the ? chord still leads to the help surface")
 
 
 class TerminalSizeTest(unittest.IsolatedAsyncioTestCase):

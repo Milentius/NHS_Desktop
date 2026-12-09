@@ -35,12 +35,14 @@ from textual.geometry import Size
 from textual.widgets import DataTable
 
 from nhsd.app import NhsdApp
+from nhsd.apps.help.view import HelpView
 from nhsd.services.session import SCHEMA_VERSION, SessionService
 from nhsd.settings import LAYOUT_MODES as SETTINGS_LAYOUTS
 from nhsd.settings import default_config, validate
+from nhsd.shell import actions
 from nhsd.shell.panel import PanelHints
 from nhsd.shell.taskbar import Taskbar
-from nhsd.widgets.keyhelp import KEY_HELP, KeyHelpScreen
+from nhsd.shell.workspace import WorkspaceScreen
 from nhsd.wm import geometry
 from nhsd.wm.geometry import FLOATING, LAYOUT_MODES, TILED
 from nhsd.wm.record import WindowRecord, WindowState
@@ -926,7 +928,12 @@ class TiledKeysTest(unittest.IsolatedAsyncioTestCase):
         # `WorkspaceScreen` is the binder — the thing being excluded is every *other* claimant, so a
         # child widget or app view cannot quietly start owning one of these chords.
         for cls in (
-            TextualApp, Screen, NhsdApp, KeyHelpScreen, PromptScreen, ConfirmScreen,
+            # C4 retarget (named): `KeyHelpScreen` left the tree with the overlay, and the class that
+            # replaced it takes its place in the claimant list — the Help window is the one new
+            # surface that could have quietly claimed a tiling chord, so it is checked by name. The
+            # rest of the list is unchanged, and the assertion is unchanged: nobody but the
+            # workspace binds this family.
+            TextualApp, Screen, NhsdApp, HelpView, PromptScreen, ConfirmScreen,
             ChoiceScreen, NotificationHistoryScreen, Input, TextArea, DataTable, Tree, ListView,
             DirectoryTree, Select, ScrollableContainer, EditorView, TerminalView, FilesView,
             SearchView, ProcessOutput,
@@ -940,13 +947,14 @@ class TiledKeysTest(unittest.IsolatedAsyncioTestCase):
     def test_every_tiling_chord_is_documented(self):
         """§7: the UI is self-describing over SSH, so no chord may be undiscoverable.
 
-        The overlay already overflows the 80×24 floor at ~40 entries, so P20's six chords are grouped
-        onto three lines instead of six. Every chord still has to *appear* — as a key or inside the line
-        describing its family — which is what this asserts, in the table and not by eye.
+        C4 retarget (named, same strength): the documented surface is `shell/actions.py:table()` —
+        the derivation the retired `widgets/keyhelp.py` owned, read the way the Help window reads it.
+        Six chords, six lines (C2 R2 deleted the overlay's one grouping case, so the old
+        "grouped onto three lines" wording is history: every chord is now its own key in the table).
         """
-        text = " ".join(f"{key} {what}" for key, what in KEY_HELP)
-        for chord in self.chords:
-            self.assertIn(chord, text, f"{chord} is not documented anywhere in the help overlay")
+        text = " ".join(f"{key} {what}" for key, what in actions.table(NhsdApp, WorkspaceScreen))
+        for key in self.chords:
+            self.assertIn(key, text, f"{key} is not documented anywhere in the help table")
 
 
 class TiledResizeTest(unittest.IsolatedAsyncioTestCase):

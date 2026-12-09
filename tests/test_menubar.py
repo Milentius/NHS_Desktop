@@ -844,7 +844,7 @@ class MenuBarHintConsistencyTest(unittest.TestCase):
     fixed; THIS pin is the durable half: every `key word` claim the hint makes must match
     an actual EditorView binding whose DERIVED display equals the advertised key. (The
     hint must stay one marked literal — §21's rule forbids composing it from variables —
-    so the consistency is guarded by test, exactly like keyhelp's table.)"""
+    so the consistency is guarded by test, exactly like the help table's derivation.)"""
 
     #: hint word -> the view action it claims. `ctrl+c copy` is excluded on purpose:
     #: copy is the TextArea's own chord (no EditorView binding advertises it), outside

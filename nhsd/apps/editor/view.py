@@ -393,7 +393,7 @@ def _first_chord(bindings, action: str) -> str:
     Two selectors, both principled: a `shift` sibling loses while a plain match exists
     (classic control bytes cannot carry Ctrl+Shift+letter — §0 P6; the menu only ever
     shows what plain SSH can send), and the first table match wins otherwise, the same
-    deterministic rule keyhelp's derivation uses for repeated keys.
+    deterministic rule `shell/actions.py:binding_lines()` uses for repeated keys.
     """
     matches = [b.key for b in bindings if getattr(b, "action", "") == action]
     if not matches:

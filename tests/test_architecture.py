@@ -900,17 +900,36 @@ class ConfirmedDecisionTest(unittest.TestCase):
     """
 
     def _all_bindings(self):
+        """Every class binding the desktop ships.
+
+        C4 retarget (named): `KeyHelpScreen` left the tree with the overlay, so the helper is the
+        two classes that remain — and it stays a *helper*, not a weaker question: the pins below
+        still check the full union, and the help surface's own table is asserted against the real
+        bindings in `tests/test_wm.py::HelpAppTest` and `tests/test_help.py`.
+        """
         from nhsd.app import NhsdApp
         from nhsd.shell.workspace import WorkspaceScreen
-        from nhsd.widgets.keyhelp import KeyHelpScreen
 
         return [
             binding
-            for screen in (NhsdApp, WorkspaceScreen, KeyHelpScreen)
+            for screen in (NhsdApp, WorkspaceScreen)
             for binding in screen.BINDINGS
         ]
 
     def test_maximise_is_implemented_but_deliberately_unbound(self):
+        """§14: maximise exists and has no trigger. C4 keeps the pin AT STRENGTH and adds the
+        visibility half the retired overlay used to carry by construction.
+
+        Old: the absence check alone (the overlay could not document a key that was not bound, so
+        "unbound" was also "invisible"). New: the same absence check, PLUS the help table's keyless
+        row — the sheet now states the ruling out loud, with an empty key column, and the row must
+        be unique and must stay the only keyless claim. A future chunk that binds maximise breaks
+        the first assertion; one that drops the sentence breaks the second; one that invents a
+        second keyless row breaks the count.
+        """
+        from nhsd.app import NhsdApp
+        from nhsd.shell import actions
+        from nhsd.shell.workspace import WorkspaceScreen
         from nhsd.wm.manager import WindowManager
 
         self.assertTrue(hasattr(WindowManager, "maximise"))
@@ -918,6 +937,11 @@ class ConfirmedDecisionTest(unittest.TestCase):
         self.assertEqual(
             triggered, [], "maximise has no documented trigger — do not invent one (§14)"
         )
+        table = actions.table(NhsdApp, WorkspaceScreen)
+        keyless = [what for key, what in table if not key]
+        self.assertEqual(len(keyless), 1, f"the table carries {len(keyless)} keyless claims: {keyless}")
+        self.assertIn("maximise", keyless[0].lower(), "the keyless row is no longer §14's maximise")
+        self.assertIn("unbound", keyless[0].lower(), "the row stopped stating that nothing triggers it")
 
     def test_p1_demo_scaffolding_is_gone(self):
         """P2 replaced the `ctrl+o` demo window with real apps (architecture.md §14 amended in P2)."""
@@ -931,17 +955,24 @@ class ConfirmedDecisionTest(unittest.TestCase):
         help overlay (§7). C2 ruling R1 retargets this pin by name: it once proved ctrl+a/s/f/r
         bound; the launch chords are freed (only the terminal rail stays), so the proof is now
         `ctrl+r` + `ctrl+t` bound+documented — PLUS the positive absence of every freed chord,
-        which is the same strength seen from the other side (a rail creeping back fails here)."""
+        which is the same strength seen from the other side (a rail creeping back fails here).
+
+        C4 retarget (named): "documented in the help overlay" is now "documented in the help
+        table", read from `shell/actions.py:table()` — the surface moved, the sentence did not.
+        `?` is asserted too: it is still bound and still documented, only at a new destination.
+        """
+        from nhsd.app import NhsdApp
+        from nhsd.shell import actions
+        from nhsd.shell.workspace import WorkspaceScreen
+
         bound = {binding.key for binding in self._all_bindings()}
         for key, action in (
             ("ctrl+r", "run_command"),
             ("ctrl+t", "open_app"),
         ):
             self.assertIn(key, bound, f"{key} ({action}) is not bound")
-        from nhsd.widgets.keyhelp import KEY_HELP
-
-        documented = {key for key, _ in KEY_HELP}
-        for key in ("ctrl+r", "ctrl+t"):
+        documented = {key for key, _ in actions.table(NhsdApp, WorkspaceScreen)}
+        for key in ("ctrl+r", "ctrl+t", "question_mark"):
             self.assertIn(key, documented, f"{key} is bound but not documented (§4)")
         for freed in ("ctrl+a", "ctrl+s", "ctrl+f", "ctrl+l", "ctrl+g",
                       "ctrl+backslash", "ctrl+@", "ctrl+b"):
@@ -1273,24 +1304,34 @@ class NotificationLayeringTest(unittest.TestCase):
         self.assertEqual(names, ["nhsd-clock", "nhsd-system"])
 
     def test_the_notification_view_is_a_modal_screen_and_the_modal_family_is_named(self):
-        """§4: true overlays are `ModalScreen`s. The tray view joins the dialog/keyhelp family
+        """§4: true overlays are `ModalScreen`s. The tray view joins the dialog family
         (the test asserts against the real classes so the list cannot rot), and the post-P23
-        start menu joins it the same way."""
+        start menu joins it the same way.
+
+        C4 retarget (named): `KeyHelpScreen` left the family with the overlay — the help surface is
+        now a WM window (`apps/help`), so the list drops it and the pin gains the *other* half of
+        the same fact: the help view must NOT be a modal screen, because ruling R1 moved help from
+        an overlay above the desktop to an ordinary window in the layer. One member out, one
+        opposite claim in; the family assertion itself is unchanged.
+        """
         import importlib
 
         from textual.screen import ModalScreen
+        from nhsd.apps.help.view import HelpView
         from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
-        from nhsd.widgets.keyhelp import KeyHelpScreen
         from nhsd.widgets.notifications import NotificationHistoryScreen
         from nhsd.widgets.startmenu import StartMenuScreen
 
         self.assertTrue(issubclass(NotificationHistoryScreen, ModalScreen))
-        self.assertTrue(issubclass(KeyHelpScreen, ModalScreen))
         self.assertTrue(issubclass(StartMenuScreen, ModalScreen))
-        family = [PromptScreen, ConfirmScreen, ChoiceScreen, KeyHelpScreen,
+        family = [PromptScreen, ConfirmScreen, ChoiceScreen,
                   NotificationHistoryScreen, StartMenuScreen]
         for screen in family:
             self.assertTrue(issubclass(screen, ModalScreen), f"{screen.__name__} left the modal family")
+        self.assertFalse(issubclass(HelpView, ModalScreen),
+                         "help became a screen again; C4 R1 shipped it as a window")
+        self.assertFalse(hasattr(importlib.import_module("nhsd.widgets"), "keyhelp"),
+                         "widgets/keyhelp.py came back")
 
     def test_the_notification_view_reaches_the_desktop_through_the_shell_only(self):
         """§3's boundary: only the shell imports the history view; no app, service or the

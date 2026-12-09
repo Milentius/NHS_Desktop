@@ -101,9 +101,10 @@ class NotificationHistoryScreen(ModalScreen[None]):
     }
     """
 
-    # Not `priority` — the convention of the family this joins (`KeyHelpScreen`): the app's own
-    # priority `q` still quits with the tray open, exactly as it does over the help overlay, and
-    # no key on this screen collides with anything a `ListView` row or the desktop binds. `a`
+    # Not `priority` — the convention of the family this joins (`StartMenuScreen`, the dialog
+    # trio): the app's own priority `q` still quits with the tray open, exactly as it does over
+    # every other surface, and no key on this screen collides with anything a `ListView` row or
+    # the desktop binds. `a`
     # and `c` are safe because 8.2.8's `ListView`/`ListItem` bind no letters (measured against
     # its BINDINGS: enter/up/down only).
     BINDINGS = [

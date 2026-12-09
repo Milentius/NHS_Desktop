@@ -71,11 +71,12 @@ def chip_width(label: str) -> int:
 
 
 #: Renames a binding IDENTIFIER's last segment to what the shipped hint line and
-#: the classic wire actually call it (the same shape and role as `widgets/keyhelp.py`'s
-#: `KEY_DISPLAY` map, kept local so this widget never pulls the app layer at import —
-#: keyhelp imports `nhsd.app` at module import and the editor sits under it).
+#: the classic wire actually call it (the same shape and role as the `KEY_DISPLAY` map that
+#: moved to `shell/actions.py` when C4 retired the overlay — kept local here so this widget
+#: never pulls the shell layer at import; a widget is presentation, the shell composes it, §1).
 #: These are display renames of the derived key, never a second key table: the key
-#: itself always comes from the real `Binding.key` (`tests/test_menubar.py` pins it).
+#: itself always comes from the real `Binding.key` (`tests/test_menubar.py` pins it, and
+#: `tests/test_help.py` pins that the two maps never disagree where they overlap).
 _KEY_DISPLAY = {
     "underscore": "/",        # ctrl+_ and ctrl+/ share byte 0x1F on the wire
     "right_square_bracket": "]",

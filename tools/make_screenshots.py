@@ -60,7 +60,9 @@ DEFAULT_OUT = Path("/tmp/nhsd-screenshots")
 FRAMES = [
     "desktop", "editor", "terminal", "files", "settings-desktop",
     "settings-appearance", "about", "dashboard", "search", "startmenu",
-    "keyhelp", "tiling",
+    # C4: the `keyhelp` overlay frame became the `help` APP frame — `widgets/keyhelp.py` is
+    # retired, and `?` now opens a window the capture stages like any other app.
+    "help", "tiling",
 ]
 
 
@@ -274,8 +276,10 @@ async def frame_startmenu(app, pilot, sandbox, sink):
     await settle(pilot, 6)
 
 
-async def frame_keyhelp(app, pilot, sandbox, sink):
-    app.screen.action_show_key_help()
+async def frame_help(app, pilot, sandbox, sink):
+    """The Help app (C4): the `?` chord's new destination, opened through the registry."""
+    ctx = context(app)
+    await ctx.open_app("help")
     await settle(pilot, 6)
 
 
@@ -295,7 +299,7 @@ FRAMES_STAGED = {
     "files": frame_files, "settings-desktop": frame_settings_desktop,
     "settings-appearance": frame_settings_appearance, "about": frame_about,
     "dashboard": frame_dashboard, "search": frame_search,
-    "startmenu": frame_startmenu, "keyhelp": frame_keyhelp, "tiling": frame_tiling,
+    "startmenu": frame_startmenu, "help": frame_help, "tiling": frame_tiling,
 }
 
 

@@ -33,6 +33,19 @@ pins the palette's registry-derivation contract here (`ShellPaletteDriftTest`): 
 of the palette IS `GLOBAL` (rails excluded by name) plus the ruled supplements — a new registry
 row must surface in the palette without a second edit anywhere.
 
+**C4 (2026-12-09, ruling R1)** is the second chunk to move a desktop entry, and the first to move
+one without touching the key set: `question_mark` keeps its chord and its label and changes its
+action from the retired overlay push to the `open_app('help')` rail. C2's list is therefore renamed
+to ``PRE_C4_WORKSPACE_BINDINGS`` (kept as data, and still the right-hand side of the C2 proof) while
+``EXPECTED_WORKSPACE_BINDINGS`` becomes the C4 capture; `GoldenEvolutionC4Test` enumerates the one
+changed entry, the one-entry move into the rails slot, and the fact that the other fifteen keep all
+four fields and their relative order. C4 retargets two pins here by name (the rails line of
+`test_the_freed_chords_are_absent_not_just_unlisted`, the rail-target line of
+`test_the_rails_are_the_named_exclusion_not_a_silent_drop`) and takes over the help *table* the
+retired overlay owned: the guards that read it now call `shell/actions.py:table()`, in
+`tests/test_wm.py`, `tests/test_architecture.py`, `tests/test_tiling.py`, `tests/test_survival.py`
+and the new `tests/test_help.py`.
+
 Beyond the golden equality the file pins the registry's own contract: ids unique, the fixed
 safety set id-less (so ``App.set_keymap`` cannot reach it — bindings without an id are skipped
 by design, and `shell/keymap.py` refuses to move anything *onto* those keys), every other
@@ -94,10 +107,15 @@ PRE_C2_WORKSPACE_BINDINGS = (
     ("question_mark", "show_key_help", False, "Help"),
 )
 
-#: The C2-retargeted golden list — the live contract. 16 entries, in order: the PRE_C2 list
-#: minus exactly the removals the delta test enumerates. Captured the same way, *after* the
-#: owner-reviewed edit, and asserted equal to the generated list entry for entry.
-EXPECTED_WORKSPACE_BINDINGS = (
+#: The C2-retargeted golden list — the live contract **until C4**. 16 entries, in order: the
+#: PRE_C2 list minus exactly the removals the delta test enumerates. Captured the same way, *after*
+#: the owner-reviewed edit, and asserted equal to the generated list entry for entry.
+#:
+#: C4 renames this constant (a named retarget, not a deletion): it is the C4-eve capture — the list
+#: C2 delivered and C3 left untouched — and `test_the_c2_delta_is_exactly_the_ruling` still runs the
+#: C2 proof against it, at full strength, while `GoldenEvolutionC4Test` below owns the one change C4
+#: makes to it. `EXPECTED_WORKSPACE_BINDINGS` is the live contract again.
+PRE_C4_WORKSPACE_BINDINGS = (
     ("tab", "cycle_windows(1)", False, "Next window"),
     ("shift+tab", "cycle_windows(-1)", False, "Previous window"),
     ("ctrl+w", "close_active", False, "Close window"),
@@ -114,6 +132,33 @@ EXPECTED_WORKSPACE_BINDINGS = (
     ("ctrl+shift+down", "tile_swap(1)", True, "Grid: swap window forward"),
     ("ctrl+shift+end", "tile_cycle(1)", True, "Grid: cycle every window's tile"),
     ("question_mark", "show_key_help", False, "Help"),
+)
+
+#: The C4-retargeted golden list — the live contract. Also 16 entries: no key was added or removed,
+#: the `?` chord keeps its name and its label and changes its DESTINATION (`show_key_help`, the
+#: retired overlay, becomes the `open_app('help')` rail — owner ruling R1: "SAME key, new
+#: destination"). Because §3's two places make a chord an app's `AppSpec.key` and the rails are the
+#: slot the generation splices them into, that one row also MOVES from the end of the tail to the
+#: rails slot: every other entry keeps its exact four fields and its exact relative order. The
+#: change is enumerated entry for entry in `GoldenEvolutionC4Test`, and the two shifted-absolute-
+#: position facts (the eight tail rows sit one index later) are asserted there rather than hidden.
+EXPECTED_WORKSPACE_BINDINGS = (
+    ("tab", "cycle_windows(1)", False, "Next window"),
+    ("shift+tab", "cycle_windows(-1)", False, "Previous window"),
+    ("ctrl+w", "close_active", False, "Close window"),
+    ("ctrl+n", "minimise_active", False, "Minimise window"),
+    ("ctrl+pageup", "prev_workspace", True, "Previous workspace"),
+    ("ctrl+pagedown", "next_workspace", True, "Next workspace"),
+    ("ctrl+t", "open_app('terminal')", False, "Terminal window"),
+    ("question_mark", "open_app('help')", False, "Help"),
+    ("ctrl+r", "run_command", False, "Run a command"),
+    ("ctrl+delete", "session_menu", False, "Session menu"),
+    ("ctrl+shift+home", "toggle_layout", True, "Tile / float this workspace"),
+    ("ctrl+shift+pageup", "tile_columns(1)", True, "Grid: one more column"),
+    ("ctrl+shift+pagedown", "tile_columns(-1)", True, "Grid: one fewer column"),
+    ("ctrl+shift+up", "tile_swap(-1)", True, "Grid: swap window back"),
+    ("ctrl+shift+down", "tile_swap(1)", True, "Grid: swap window forward"),
+    ("ctrl+shift+end", "tile_cycle(1)", True, "Grid: cycle every window's tile"),
 )
 
 #: The pre-C2 ``NhsdApp.BINDINGS``, captured the same way. The app class's list is not
@@ -165,6 +210,12 @@ FIXED_WORKSPACE_KEYS = (
     "ctrl+shift+down",
     "ctrl+shift+end",
 )
+
+#: The C4 delta, named (owner ruling R1, 2026-12-09). One entry leaves the tail and one enters the
+#: rails slot; the key and the label are the same string in both, so the *only* field that changes
+#: is the action — which is the whole "same key, new destination" ruling written out as data.
+C4_REMOVED = ("question_mark", "show_key_help", False, "Help")
+C4_ADDED = ("question_mark", "open_app('help')", False, "Help")
 
 # -- C3 golden evolution (ruling R4) -----------------------------------------------------------
 # The *desktop* lists above are unchanged by C3 — and the delta test below asserts exactly that.
@@ -243,8 +294,14 @@ class GoldenEqualityTest(unittest.TestCase):
         nothing (every C2 addition is app-local — the `ctrl+w` reclaims on Files/Search/
         Packages/Settings views, the `ctrl+f` Find on Editor/IDE; none is a desktop binding).
         This asserts the sets AND that the new list is the old list with only those entries
-        deleted, order otherwise intact — the change is a subtraction, not a reshuffle."""
-        old, new = set(PRE_C2_WORKSPACE_BINDINGS), set(EXPECTED_WORKSPACE_BINDINGS)
+        deleted, order otherwise intact — the change is a subtraction, not a reshuffle.
+
+        C4 retarget (named, same strength): the comparison runs PRE_C2 → PRE_C4, i.e. against the
+        list C2 actually delivered, because C4 then moves one entry of its own (see
+        `GoldenEvolutionC4Test`). Renaming the right-hand side is the only edit: the seventeen
+        removals, the "no desktop addition" claim and the order-survivors proof are all asserted
+        exactly as C2 left them."""
+        old, new = set(PRE_C2_WORKSPACE_BINDINGS), set(PRE_C4_WORKSPACE_BINDINGS)
         self.assertEqual(
             old - new,
             set(C2_REMOVED),
@@ -259,13 +316,18 @@ class GoldenEqualityTest(unittest.TestCase):
         self.assertEqual(old - {tuple(entry) for entry in C2_REMOVED}, new)
         survivors = [entry for entry in PRE_C2_WORKSPACE_BINDINGS if entry in new]
         self.assertEqual(
-            survivors, list(EXPECTED_WORKSPACE_BINDINGS), "C2 reordered what it did not remove"
+            survivors, list(PRE_C4_WORKSPACE_BINDINGS), "C2 reordered what it did not remove"
         )
 
     def test_the_freed_chords_are_absent_not_just_unlisted(self):
         """R1/R2/R3 positive absences, checked on the generated bindings (not the constant):
-        no freed key is bound anywhere at desktop level, and the one rail that stayed is
-        terminal's `ctrl+t`."""
+        no freed key is bound anywhere at desktop level, and the one launch rail that stayed is
+        terminal's `ctrl+t`.
+
+        C4 retarget (named): `question_mark` is now the second generated rail — the Help app's,
+        re-pointed by ruling R1 from the overlay push — so the rails line asserts exactly the two
+        chords §3's two places carry today, in generation order. Every freed chord is still asserted
+        ABSENT: nothing about the C2 ruling is relaxed by a rail that was always there."""
         bound = {b.key for b in WorkspaceScreen.BINDINGS}
         for freed in ("ctrl+a", "ctrl+s", "ctrl+f", "ctrl+l", "ctrl+g",
                       "ctrl+backslash", "ctrl+@", "ctrl+b"):
@@ -274,7 +336,11 @@ class GoldenEqualityTest(unittest.TestCase):
             self.assertNotIn(f"alt+{digit}", bound, f"alt+{digit} was supposed to be retired by R2")
         self.assertIn("ctrl+t", bound, "the terminal rail stays exactly as it is (R1 exception)")
         rails = [b for b in WorkspaceScreen.BINDINGS if b.action.startswith("open_app(")]
-        self.assertEqual([b.key for b in rails], ["ctrl+t"], "only the terminal rail was generated")
+        self.assertEqual(
+            [(b.key, b.action) for b in rails],
+            [("ctrl+t", "open_app('terminal')"), ("question_mark", "open_app('help')")],
+            "the generated rails are exactly terminal's ctrl+t and C4's re-pointed ?",
+        )
 
 
 class ActionRegistryTest(unittest.TestCase):
@@ -375,7 +441,15 @@ class GoldenEvolutionC3Test(unittest.TestCase):
     def test_c3_added_no_desktop_binding(self):
         """The stop-guard, pinned: `GLOBAL` and the generated workspace list are C2's lists,
         and `NhsdApp.BINDINGS` stayed §14's single line. C3's whole palette surface is
-        providers and app-local bindings — no new desktop chord exists after C3."""
+        providers and app-local bindings — no new desktop chord exists after C3.
+
+        C4 retarget (named): the desktop side of this proof now runs against
+        ``PRE_C4_WORKSPACE_BINDINGS`` — the list C3 delivered — because C4 legitimately edited the
+        live expectation (one entry, ruled, enumerated in `GoldenEvolutionC4Test`). The claim being
+        protected is unchanged and still bites: if C3 had added, removed or re-prioritised a desktop
+        binding, this fails; and `NhsdApp.BINDINGS` is asserted against §14's one line exactly as
+        before, since C4's app is opened through the generated rail rather than the app class.
+        """
         self.assertEqual(
             [(b.key, b.action, b.priority, b.description)
              for b in WorkspaceScreen.BINDINGS],
@@ -385,9 +459,117 @@ class GoldenEvolutionC3Test(unittest.TestCase):
             [(a.key, a.action, a.priority, a.label) for a in actions.GLOBAL],
             list(EXPECTED_WORKSPACE_BINDINGS),
         )
+        unchanged_by_c3 = [entry for entry in PRE_C4_WORKSPACE_BINDINGS]
+        self.assertEqual(
+            [(b.key, b.action, b.priority, b.description)
+             for b in WorkspaceScreen.BINDINGS
+             if b.key != "question_mark"],
+            [entry for entry in unchanged_by_c3 if entry[0] != "question_mark"],
+            "C3 (or C4) touched a desktop binding beyond the one entry ruling R1 named",
+        )
         self.assertEqual(
             [(b.key, b.action, b.priority, b.description) for b in NhsdApp.BINDINGS],
             list(EXPECTED_APP_BINDINGS),
+        )
+
+
+class GoldenEvolutionC4Test(unittest.TestCase):
+    """C4 ruling R1's golden evolution: the one desktop entry the Help app changes, enumerated.
+
+    The ruling's own words: "SAME key, new destination; the generated-binding delta this causes is
+    the ONLY desktop binding change permitted". This test is that sentence as an assertion — and
+    the reason the capture is kept rather than trusted to memory.
+    """
+
+    def test_the_live_desktop_list_equals_the_c4_expectation(self):
+        generated = [(b.key, b.action, b.priority, b.description) for b in WorkspaceScreen.BINDINGS]
+        self.assertEqual(generated, list(EXPECTED_WORKSPACE_BINDINGS))
+
+    def test_the_c4_delta_is_exactly_the_ruling(self):
+        """One entry changed and nothing else: old minus new is the tail row the ruling moved, new
+        minus old is the rail row it became, and every other entry is byte-identical — same key,
+        same action, same priority, same label — in the same relative order. No key appeared, no key
+        disappeared, so the desktop's chord set is unchanged by C4."""
+        old, new = set(PRE_C4_WORKSPACE_BINDINGS), set(EXPECTED_WORKSPACE_BINDINGS)
+        self.assertEqual(old - new, {C4_REMOVED}, "a desktop entry left that R1 did not rule")
+        self.assertEqual(new - old, {C4_ADDED}, "a desktop chord appeared that R1 did not rule")
+        self.assertEqual(len(EXPECTED_WORKSPACE_BINDINGS), len(PRE_C4_WORKSPACE_BINDINGS),
+                         "C4 added or removed a chord; it re-points one")
+        survivors = [entry for entry in PRE_C4_WORKSPACE_BINDINGS if entry in new]
+        self.assertEqual(survivors, [entry for entry in EXPECTED_WORKSPACE_BINDINGS if entry in old],
+                         "C4 reordered what it did not change")
+        self.assertEqual(C4_REMOVED[0], C4_ADDED[0], "the ruling kept the key; the pin says otherwise")
+        self.assertEqual(C4_REMOVED[3], C4_ADDED[3], "the label msgid is reused, not invented")
+        self.assertEqual(C4_REMOVED[2], C4_ADDED[2], "priority changed — that is a second ruling")
+        self.assertEqual(C4_ADDED[1], "open_app('help')", "the destination is the registry's app door")
+
+    def test_the_moved_row_sits_in_the_rails_slot_and_shifts_the_tail(self):
+        """The honest half of "only one entry changed": the row is generated as a RAIL, because
+        §3's two places put an app's chord in the rails slot (HEAD + rails + TAIL is the splice C1
+        pinned and `test_global_is_the_faithful_full_transcription` still asserts). So the eight
+        tail rows after it land one index later than they did, with every field intact — a position
+        shift, not a binding change. ACCEPTED BY THE OWNER (2026-12-09) as part of ruling R1, and
+        enumerated ROW BY ROW here: every shifted row is named with its old and new index, so a
+        silent reordering of the tail cannot hide inside "the fields are unchanged".
+        """
+        before = list(PRE_C4_WORKSPACE_BINDINGS)
+        after = list(EXPECTED_WORKSPACE_BINDINGS)
+        self.assertEqual(before.index(C4_REMOVED), 15, "the overlay row was the last entry")
+        self.assertEqual(after.index(C4_ADDED), 7, "the rail sits where the generation splices rails")
+        self.assertEqual(after[7], C4_ADDED)
+        self.assertEqual(before[:6], after[:6], "the head moved — the splice point is not C4's to shift")
+        self.assertEqual(before[6], after[6], "terminal's rail changed position or fields")
+        # The head and the terminal rail are the nine entries at indices 0-6: unchanged in place.
+        # Every remaining entry of the old tail is named below with its old → new index, and its
+        # four fields asserted identical.
+        shifted = (
+            ("ctrl+r", "run_command", 7, 8),
+            ("ctrl+delete", "session_menu", 8, 9),
+            ("ctrl+shift+home", "toggle_layout", 9, 10),
+            ("ctrl+shift+pageup", "tile_columns(1)", 10, 11),
+            ("ctrl+shift+pagedown", "tile_columns(-1)", 11, 12),
+            ("ctrl+shift+up", "tile_swap(-1)", 12, 13),
+            ("ctrl+shift+down", "tile_swap(1)", 13, 14),
+            ("ctrl+shift+end", "tile_cycle(1)", 14, 15),
+        )
+        self.assertEqual(len(shifted), 8, "the enumeration must cover every row the splice moves")
+        for key, action, old_index, new_index in shifted:
+            with self.subTest(key=key):
+                self.assertEqual(before[old_index][0], key, "the named row is not where C2 left it")
+                self.assertEqual(before[old_index][1], action)
+                self.assertEqual(after[new_index], before[old_index],
+                                 f"{key} changed a field, not just its index")
+                self.assertEqual(after.index(before[old_index]), new_index,
+                                 f"{key} did not land at index {new_index}")
+        # And nothing else moved: the shifted rows are exactly the tail after the rails slot.
+        self.assertEqual(
+            [entry[0] for entry in after],
+            [entry[0] for entry in before[:7]] + ["question_mark"] + [entry[0] for entry in before[7:15]],
+            "the key order of the generated list drifted beyond the ruled move",
+        )
+
+    def test_the_help_action_method_is_gone_from_the_shell(self):
+        """The retired destination, positively absent: no shell class binds or answers
+        `show_key_help` any more, so the chord cannot fall back onto an overlay nobody ships."""
+        self.assertFalse(hasattr(WorkspaceScreen, "action_show_key_help"),
+                         "the overlay action survived the overlay")
+        self.assertFalse(any(b.action == "show_key_help" for b in WorkspaceScreen.BINDINGS),
+                         "a binding still points at the retired screen")
+
+    def test_the_rail_is_the_app_half_of_the_two_places(self):
+        """§3's two places, checked on the rail this chunk added: the registry spec carries the
+        chord, the registry entry carries the action, and the index resolves the id the workspace
+        generated the binding from — the same mechanism `ctrl+t` has always used."""
+        from nhsd.apps import registry
+
+        app_spec = registry.spec("help")
+        self.assertEqual(app_spec.key, "question_mark", "the app's half of the two places")
+        entry = actions.ACTION_INDEX["open_app('help')"]
+        self.assertEqual((entry.action, entry.label, entry.target), ("open_app('help')", "Help", "help"))
+        binding = actions.app_open_binding("help", app_spec.key)
+        self.assertEqual(
+            (binding.key, binding.action, binding.description, binding.id),
+            ("question_mark", "open_app('help')", "Help", "open_app('help')"),
         )
 
 
@@ -417,15 +599,36 @@ class ShellPaletteDriftTest(unittest.TestCase):
 
     def test_the_rails_are_the_named_exclusion_not_a_silent_drop(self):
         """`open_app(...)` rows are covered by the app launcher's own line (§14's pin, R8):
-        excluded here *by name*, and the exclusion covers every rail the registry carries."""
+        excluded here *by name*, and the exclusion covers every rail the registry carries.
+
+        C4 retarget (named): the rail family is no longer one row — `open_app('help')` joined it
+        when the `?` chord was re-pointed at the Help app (ruling R1) — so the target set is pinned
+        to exactly the two ids §3's two places carry, and the test's real claim is asserted on both
+        of them: neither may have a `⌗` shell row, and the launcher must list both apps instead.
+        That is also where the C3 palette's `⌗ Help` door went: it is now the `? Help` app row,
+        which opens the window — the door survives, the duplicate disappears."""
+        from nhsd.apps import registry
         from nhsd.shell import palette
 
         by_action = {entry.action for entry in palette.shell_entries(3)}
         rails = [a for a in actions.GLOBAL if a.action.startswith(palette.RAIL_ACTION)]
         self.assertTrue(rails, "the rail family emptied; the exclusion needs a new rationale")
+        self.assertEqual(
+            sorted(a.target for a in rails), ["help", "terminal"],
+            "a new rail appeared — re-read C2 R1 and C4 R1 first",
+        )
         for entry in rails:
             self.assertNotIn(entry.action, by_action, "a rail double-listed in the palette")
-            self.assertEqual(entry.target, "terminal", "a new rail appeared — re-read R1 first")
+            self.assertIsNotNone(registry.spec(entry.target), "a rail names no registered app")
+            self.assertEqual(
+                registry.spec(entry.target).key, entry.key,
+                "§3's two places disagree about the rail's chord",
+            )
+        labels = {registry.palette_label(registry.spec(app_id)) for app_id in ("terminal", "help")}
+        shell_names = {entry.name for entry in palette.shell_entries(3)}
+        for label in labels:
+            self.assertNotIn(f"{palette.SHELL_PREFIX}{label}", shell_names,
+                             "a rail leaked into the shell block")
 
     def test_a_new_registry_row_surfaces_without_a_second_edit(self):
         """The drift proof: patch GLOBAL (add one action, remove nothing else) and the palette

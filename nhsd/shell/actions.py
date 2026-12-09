@@ -27,6 +27,16 @@ the arrow above. C3 added exactly one function here — `run()`, the shared acti
 needs no application and no keymap machinery, only the Textual types of the two objects it hands
 an action between.
 
+C4 added the *help surface*: `binding_lines()`, `table()` and `chord_display()` are the whole
+derivation `widgets/keyhelp.py` used to own, moved onto the spine they describe (owner ruling R3 —
+the table does not disappear with the overlay, and the guards that read it are retargeted, never
+weakened). They stay import-pure for the reason in the paragraph above: the classes whose `BINDINGS`
+are read are **handed in** by the caller, so no `nhsd.app` / `nhsd.shell.workspace` import appears
+here, the guarded arrow's allowed set is unchanged, and the cycle the overlay dodged with a lazy
+import cannot recur. `apps/help/view.py` is the one runtime caller; `tests/test_wm.py`,
+`tests/test_architecture.py`, `tests/test_tiling.py` and `tests/test_survival.py` hand in the same
+two owners and assert the same facts the overlay did.
+
 The id rule is the keymap's hinge: every entry carries `id =` its action name *unless* it is in
 the fixed safety set (§14/§7 keys no remapping may move: `q`, `ctrl+q`, the dialog `escape`s,
 `ctrl+pageup`/`ctrl+pagedown` and the six `ctrl+shift`+navigation tiling chords), which is
@@ -107,15 +117,23 @@ GLOBAL_HEAD: tuple[Action, ...] = (
     Action("", "next_workspace", _("Next workspace"), "ctrl+pagedown", "workspace", "global", True),
 )
 
-#: P2 apps, P3 registry — the app-open rails, as C2 leaves them: `ctrl+t` (terminal) alone.
-#: Owner ruling R1: the desktop's launch path becomes the palette (expanded in C3), so the seven
-#: other chords are freed and the matching `AppSpec.key` fields go empty in the registry; the
-#: workspace generates rails only from specs that still carry one (§3's two places stay in
-#: agreement — C1's both-directions pin in `tests/test_registry.py` shrinks with the list, it
-#: does not weaken). Every removal is recorded by name in `tests/test_actions.py` (PRE_C2 list +
-#: explicit delta). The wire lesson the P15/search and 2026-12-03 calculator notes recorded stands
-#: for any future rail: a desktop chord must be ONE classic byte (§0 P6/P7, proven the way
-#: P8/P15/P20 proved theirs).
+#: P2 apps, P3 registry — the app-open rails. C2 ruling R1 left `ctrl+t` (terminal) alone: the
+#: desktop's launch path becomes the palette (expanded in C3), the seven other chords are freed and
+#: the matching `AppSpec.key` fields go empty in the registry; the workspace generates rails only
+#: from specs that still carry one (§3's two places stay in agreement — C1's both-directions pin in
+#: `tests/test_registry.py` shrinks with the list, it does not weaken). Every removal is recorded by
+#: name in `tests/test_actions.py` (PRE_C2 list + explicit delta). The wire lesson the P15/search and
+#: 2026-12-03 calculator notes recorded stands for any future rail: a desktop chord must be ONE
+#: classic byte (§0 P6/P7, proven the way P8/P15/P20 proved theirs).
+#:
+#: C4 (owner ruling R1) is the first chunk to ADD a rail, and it adds no chord: the `?` that used to
+#: push `widgets/keyhelp.py`'s overlay is re-pointed at the Help **app**, so the row moves out of
+#: `GLOBAL_TAIL` (`show_key_help`) into here (`open_app('help')`) with its key unchanged — §3's
+#: two-places rule applied to the same key, the app's half being `AppSpec(key="question_mark")`
+#: (the binding-table spelling; `Binding("?")` would store `"?"`, which is a name the driver never
+#: sends, and the both-directions pin compares the two fields). The generated delta — one entry's
+#: action, and the rails-slot position that follows from this splice — is pinned by name in
+#: `tests/test_actions.py::GoldenEvolutionC4Test`; no other desktop key moves.
 APP_RAILS: tuple[Action, ...] = (
     Action(
         "open_app('terminal')",
@@ -125,6 +143,15 @@ APP_RAILS: tuple[Action, ...] = (
         "apps",
         "global",
         target="terminal",
+    ),
+    Action(
+        "open_app('help')",
+        "open_app('help')",
+        _("Help"),
+        "question_mark",
+        "apps",
+        "global",
+        target="help",
     ),
 )
 
@@ -180,7 +207,10 @@ GLOBAL_TAIL: tuple[Action, ...] = (
         "global",
         True,
     ),
-    Action("show_key_help", "show_key_help", _("Help"), "question_mark", "help", "global"),
+    # C4 ruling R1: the help row left this list — not freed, RE-HOMED. `question_mark` is now the
+    # `open_app('help')` rail above (same key, new destination: the Help app's window replaces the
+    # `KeyHelpScreen` overlay), and `WorkspaceScreen.action_show_key_help` is gone with the overlay.
+    # The tail therefore ends where the hand-written list it transcribed ended before P8-era help.
 )
 
 #: Every desktop-wide action, in the order today's binding list carries them: the shell's own
@@ -234,6 +264,127 @@ def app_open_binding(app_id: str, key: str) -> Binding:
     )
 
 
+# -- the help surface (C4): the derivation `widgets/keyhelp.py` retired with -----------------
+#
+# Three pieces, moved whole rather than rewritten, because four guard tests read this table and the
+# post-P23 rule it exists to enforce (`architecture/CHANGELOG.md` 2026-12-01: "the help overlay is
+# now DERIVED, not hand-typed"): a key the desktop does not bind may not be advertised here, and a
+# binding the desktop has may not go undocumented. The sources are handed in — see the module note.
+
+#: The lines no class `BINDINGS` list can carry, each tagged with the Help tab that shows it, moved
+#: from `widgets/keyhelp.py`'s `_EXTRA_HELP` with the same reasons attached:
+#:
+#: * `ctrl+p` — Textual adds the palette key to the *instance* when the palette is enabled (§11 P3);
+#:   exactly as real as a class binding, one layer down. C4 corrects its wording (parked by C3):
+#:   since ruling R1 the palette answers apps *and* actions, so "open any app" under-described it.
+#: * `ctrl+c` — the framework copy key, live whenever a text widget or a mouse selection owns it
+#:   (P9; bounded OSC 52 out of the seam either way).
+#: * the four `shift+` chords — the terminal surface's `_on_key` scrollback doors (P11: the surface
+#:   *is* the keyboard there, no `Binding` objects). `tests/test_help.py` pins these four against the
+#:   surface's live `_SCROLL_KEYS` table, which is what keeps this literal an *annotation* of a real
+#:   table rather than a second key list.
+#: * the click/drag doors — §7 keeps the mouse optional, but the affordances are real; the taskbar
+#:   chips (`◆ start`, `▲ n`, the window buttons, the `[n]` workspaces) and the tiles' double-click
+#:   are the mouse half of the doors C2/C3 moved off the keyboard.
+#: * the keyless last row — §14's maximise, kept *visible* as "implemented, no trigger": an entry
+#:   with an empty key is the statement that nothing is bound to it, and
+#:   `tests/test_architecture.py::test_maximise_is_implemented_but_deliberately_unbound` reads it.
+#:
+#: `escape` replaced the overlay's own `dismiss_help` line: the chord is answered now by the dialog,
+#: start-menu and tray screens (all of which bind it), not by a help modal, and the wording says so.
+EXTRA_HELP: tuple[tuple[str, str, str], ...] = (
+    ("ctrl+p", _("palette — apps and actions"), "desktop"),
+    ("ctrl+c", _("copy selected text to the terminal clipboard"), "desktop"),
+    ("shift+pageup", _("terminal: scroll back a page"), "terminal"),
+    ("shift+pagedown", _("terminal: scroll forward a page"), "terminal"),
+    ("shift+home", _("terminal: oldest held line"), "terminal"),
+    ("shift+end", _("terminal: back to live"), "terminal"),
+    ("escape", _("close a prompt, a dialog or a menu"), "desktop"),
+    ("drag title bar", _("move a window"), "mouse"),
+    ("drag corner", _("resize a window"), "mouse"),
+    ("click title bar x", _("close a window"), "mouse"),
+    ("click a window chip", _("focus or restore that window"), "mouse"),
+    (
+        "click a [n] chip",
+        _("switch workspace — the same door as ctrl+pageup / ctrl+pagedown"),
+        "mouse",
+    ),
+    ("click ◆ start", _("the categorised app menu — the same registry the palette lists"), "mouse"),
+    ("click ▲ n", _("the notification history — the door C2 R3 left when it freed ctrl+b"), "mouse"),
+    (
+        "click a tile twice",
+        _("open the app or folder the tile names — enter does the same on the focused tile"),
+        "mouse",
+    ),
+    (
+        "",
+        _("maximise — implemented, deliberately unbound (§14): no key, no gesture"),
+        "desktop",
+    ),
+)
+
+#: Textual 8.2.8's own display table only renames `escape`, so the rest is spelled out here. Moved
+#: from the retired overlay with `chord_display()` below it; the widget-layer twin in
+#: `widgets/menubar.py` keeps its own copy for the reason recorded at that import (a widget must not
+#: pull the app layer at import time), and both maps say the same two renames.
+KEY_DISPLAY = {"question_mark": "?", "escape": "esc"}
+
+def chord_display(key: str) -> str:
+    """One binding key name as a human should read it (was `widgets/keyhelp.display`).
+
+    The name now matches the identical helper the menu sheets derive their chords with
+    (`widgets/menubar.py:chord_display`); `tests/test_help.py::DisplayMapTest` pins the two display
+    maps against each other so they cannot drift apart.
+    """
+    return KEY_DISPLAY.get(key, key)
+
+
+def binding_lines(*sources: type) -> list[tuple[str, str]]:
+    """Every documented binding of the classes handed in, in `BINDINGS` order.
+
+    The moved `_derived_lines()` pass, generalised: the two shell classes the desktop's table comes
+    from, and any application view the Help app is describing, all answer the same question. A
+    binding with no description is not a door, and a repeated key keeps its first line — exactly as
+    the overlay did.
+
+    The read is the class's **own** `BINDINGS`, not Textual's MRO merge, and that is the moved
+    rule rather than an oversight: `Screen`/`App` carry `show=False` framework rows (`tab` →
+    `app.focus_next`, `ctrl+q` → `quit`) that `WorkspaceScreen`'s and `NhsdApp`'s own lists
+    overrule, so merging the bases would advertise the framework's words for keys the desktop
+    answers differently. Every nhsd view declares its complete list on its own class, so nothing
+    is missed by reading it directly.
+    """
+    lines: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for source in sources:
+        for binding in getattr(source, "BINDINGS", ()):
+            if not binding.description or binding.key in seen:
+                continue
+            seen.add(binding.key)
+            lines.append((binding.key, binding.description))
+    return lines
+
+
+def table(*sources: type) -> list[tuple[str, str]]:
+    """The desktop's key table: derived lines first, then the extras no binding list owns.
+
+    `KEY_HELP`'s replacement (C4 ruling R3). Order is preserved from the overlay — the sources' own
+    order decides, so `NhsdApp` first keeps `q` line one, the fact
+    `tests/test_i18n.py`'s fresh-process proof reads — and a key already derived is never duplicated
+    by an extra. Keys are the literal binding identifiers; render them with `chord_display()`.
+    """
+    derived = binding_lines(*sources)
+    derived_keys = {key for key, _what in derived}
+    return derived + [
+        (key, what) for key, what, _family in EXTRA_HELP if key not in derived_keys
+    ]
+
+
+def extra_lines(family: str) -> list[tuple[str, str]]:
+    """The extras of one Help tab's family, as `(key, description)` — the tabs' slice of the table."""
+    return [(key, what) for key, what, item_family in EXTRA_HELP if item_family == family]
+
+
 async def run(app: "App", action: str, namespace: "DOMNode") -> bool:
     """C3 — the desktop's ONE action executor: every door dispatches through here.
 
@@ -262,11 +413,17 @@ async def run(app: "App", action: str, namespace: "DOMNode") -> bool:
 __all__ = [
     "ACTION_INDEX",
     "APP_RAILS",
-    "Action",
+    "EXTRA_HELP",
     "GLOBAL",
     "GLOBAL_HEAD",
     "GLOBAL_TAIL",
+    "KEY_DISPLAY",
+    "Action",
     "app_open_binding",
+    "binding_lines",
+    "chord_display",
+    "extra_lines",
     "run",
+    "table",
     "to_bindings",
 ]

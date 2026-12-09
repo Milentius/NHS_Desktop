@@ -182,7 +182,12 @@ class RegistryShapeTest(unittest.TestCase):
         the app used to draw a flat text list. 48 columns are unchanged (11 cells per key, the grid's
         own width), only the rows move, and `min_size` stays the §14 floor. Measured in
         `tests/test_calculator.py`: an 80×24 desktop clamps it to 48×21 and the grid still fits,
-        while the history strip is what declines."""
+        while the history strip is what declines.
+
+        C4 (2026-12-09) adds the seventh, `help`: the tabbed Help app whose parts are a tab rail plus
+        a key column beside the longest chord the desktop binds. Its numbers are in the audit list
+        below with the measurement, and `tests/test_help.py` proves both the default-size fit and the
+        clamped narrow case — the same rule the panel and the IDE were admitted under."""
         from nhsd.wm.geometry import DEFAULT_SIZE, MINIMUM_SIZE
 
         audited_overrides = {
@@ -194,6 +199,16 @@ class RegistryShapeTest(unittest.TestCase):
             "system": (64, 26),    # post-release 2026-12-04 (boxed 2×2 pass 2; was the pass-1
                                    # (56, 23) text-and-bars ladder — the boxes need two columns
                                    # at/above bars.py TWO_COL_INNER plus the core block's rows)
+            # C4 (2026-12-09): the Help app. A 17-cell tab rail (the Control Panel's measure) beside
+            # a key column that must hold `ctrl+shift+pagedown` (19) is 36 cells before a single
+            # description character. Measured at (76, 22): content 74×19, pane 57, body 55 — every
+            # desktop key prints whole, all 17 binding lines are unbroken, and only the three
+            # longest prose extras (`ctrl+c`, `escape`, `maximise`) fold to a second line. 22 rows
+            # puts the heading, the rail and thirteen key lines on screen at once; the sheet's 31
+            # lines scroll, which is the degradation, not a defect. `min_size` stays the WM's: the
+            # pane wraps rather than dropping words (§7's floor; `tests/test_help.py` proves the
+            # clamped and tiled cases at the 80×24 desktop).
+            "help": (76, 22),
         }
         # The Control Panel's own override: a category rail (17 cells) plus grouped rows cannot
         # be read inside the WM's 48×12 default — the same audited rule the IDE's parts earned.
@@ -245,8 +260,18 @@ class RegistryShapeTest(unittest.TestCase):
         self.assertLessEqual(
             keyed, registered, f"keys name unregistered apps: {sorted(keyed - registered)}"
         )
-        self.assertEqual(keyed, {"terminal"}, "R1 leaves exactly the terminal chord")
+        # C4 retarget (named): the set grows by exactly the app the ruling re-pointed `?` at. The
+        # two-places rule is asserted on BOTH of them below — every non-empty `AppSpec.key` must be
+        # the generated chord and vice versa, which is the same dict equality, now with two entries.
+        self.assertEqual(
+            keyed, {"terminal", "help"},
+            "C2 R1 leaves the terminal chord and C4 R1 re-points `?` at the Help app — no third rail",
+        )
         self.assertEqual(chords["terminal"], "ctrl+t", "ctrl+t stays exactly as it is (R1)")
+        self.assertEqual(
+            chords["help"], "question_mark",
+            "the Help app opens on the key the overlay used, unchanged (C4 R1)",
+        )
         for freed in ("about", "system", "files", "search", "editor", "settings", "calculator"):
             self.assertEqual(
                 registry.spec(freed).key, "", f"{freed} kept a chord C2 ruling R1 freed"

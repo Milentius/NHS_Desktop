@@ -4,7 +4,7 @@ One row, two sections. The left half proves what the desktop is — version, hos
 identity, and the load/mem/cpu numbers §12 asks the panel to show, pushed in by the workspace
 from the system service's cached snapshot; the panel never reads `/proc` itself (§1: services
 own the outside world). The right half is the session hint line: the `ws n/m · q quit · ? help
-· ctrl+p apps · ctrl+r run` sentence that led the bottom strip from P0 until the layout
+· ctrl+p apps+actions · ctrl+r run` sentence that led the bottom strip from P0 until the layout
 refactor moved it up here — plus, since the 2026-12-03 relocation, the `⏻ session` door that
 took the `cfg …` text's position at the row's far right (owner decision, recorded in
 `architecture/development-notes.md`: a machine-power affordance belongs in the deliberate
@@ -53,9 +53,12 @@ def terminal_identity() -> str:
 
 
 # P3 turned the palette into the launcher (§11), so this names `ctrl+p` rather than the three app
-# keys: one hint that reaches every app, and the direct keys stay documented in the `?` overlay.
+# keys: one hint that reaches every app. C3 ruling R1 made it the desktop's *action* surface too —
+# the palette now answers apps, shell doors and the focused window's own rows — so the hint says so
+# (the wording C3 parked for C4, corrected here). The rest of the keys are documented in the Help
+# app, which `?` opens since C4 ruling R1 retired the overlay.
 # At the 80x24 floor the row also carries the config path, so the hint line has to stay short (§7).
-HINTS = _("[b]q[/] quit · [b]?[/] help · [b]ctrl+p[/] apps · [b]ctrl+r[/] run")
+HINTS = _("[b]q[/] quit · [b]?[/] help · [b]ctrl+p[/] apps+actions · [b]ctrl+r[/] run")
 
 
 class PanelHints(Static):
@@ -145,7 +148,8 @@ class SessionButton(Static):
     policy: one small button, because the actions behind it are *chosen in a menu and
     confirmed naming the machine* (§9's individual confirmations and elevation ban are
     untouched), `ctrl+delete` opens the same menu without the mouse (§7: mouse optional),
-    and `widgets/keyhelp.py` documents both doors unchanged.
+    and the Help app's Desktop tab names the chord (`?` opens that window since C4 ruling R1
+    retired the overlay it used to push).
     """
 
     DEFAULT_CSS = """

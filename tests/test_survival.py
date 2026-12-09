@@ -41,11 +41,11 @@ from nhsd.app import NhsdApp
 from nhsd.services.launcher import POWER_ACTIONS, ProcessState, power_argv
 from nhsd.services.session import SessionService
 from nhsd.settings import default_config
+from nhsd.shell import actions
 from nhsd.shell.panel import SessionButton
 from nhsd.shell.workspace import SESSION_CHOICES, WorkspaceScreen, power_confirmation_text
 from nhsd.tmux_wrapper import inside_tmux, tmux_available, wrapper_argv
 from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen
-from nhsd.widgets.keyhelp import KEY_HELP
 from tests.helpers import XDGTestCase, wait_until
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -617,8 +617,14 @@ class DesktopSurvivalTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("tmux new-session -A -s nhsd", readme)
         self.assertIn("nhsd-tmux", readme, "the delivered wrapper is a documented command")
 
-    def test_help_overlay_documents_the_chord(self):
-        keys = {key for key, _label in KEY_HELP}
+    def test_help_documents_the_session_chord(self):
+        """§7: nothing reachable only by an undiscoverable key.
+
+        C4 retarget (named): `KEY_HELP` is `shell/actions.py:table()` — the derivation moved with
+        the overlay retired, and this pin reads it the way the Help window renders it. The
+        assertion is the same one P8 landed.
+        """
+        keys = {key for key, _label in actions.table(NhsdApp, WorkspaceScreen)}
         self.assertIn("ctrl+delete", keys, "§7: nothing reachable only by an undiscoverable key")
 
     def test_nhsd_tmux_is_a_declared_door(self):

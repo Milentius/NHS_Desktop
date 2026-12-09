@@ -23,6 +23,7 @@ from nhsd.apps import (
     dashboard,
     editor,
     files,
+    help,
     ide,
     packages,
     search,
@@ -46,8 +47,9 @@ if TYPE_CHECKING:  # pragma: no cover - typing only; see `AppCommandProvider._op
     from nhsd.wm.record import WindowRecord
 
 #: The registered apps, in the order §3 lists them. Since C2's ruling R1 the palette is every
-#: app's door and `terminal` is the only spec that still carries a chord — the keys and the
-#: palette are two doors on the same `APPS` list, and inventing a global key for a viewer is
+#: app's door and only two specs still carry a chord — `terminal`'s `ctrl+t` and, since C4's
+#: ruling R1, `help`'s `?` (the key the retired overlay used, re-pointed at a window); the keys and
+#: the palette are two doors on the same `APPS` list, and inventing a global key for a viewer is
 #: still not (§14's confirmed decisions own the keyboard; §11 P19's no-chord rule for the
 #: dashboard is now the whole table's rule).
 APPS: tuple[AppSpec, ...] = (
@@ -67,6 +69,13 @@ APPS: tuple[AppSpec, ...] = (
     # through §3's contract after the roadmap closed: the two places this line proves are
     # the subpackage and this tuple, nothing else.
     calculator.SPEC,
+    # C4 (2026-12-09, owner ruling R1): the Help app joins the system family, replacing the
+    # `widgets/keyhelp.py` overlay the `?` chord used to push. It is the second spec to carry a
+    # chord after C2 freed six of the seven (`question_mark`, matched by the `open_app('help')` rail
+    # in `shell/actions.py` — §3's two places, and `tests/test_registry.py`'s both-directions pin
+    # covers both). One line here plus the subpackage: the palette row, the start-menu entry, the
+    # desktop tile and `open_app` all follow from §3's contract with nothing else touched.
+    help.SPEC,
 )
 
 

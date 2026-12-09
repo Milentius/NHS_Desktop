@@ -2799,3 +2799,85 @@ plan; proper characterisation stays with the measurement run.
 
 Next: C4 (Help app + keyhelp retirement), then C5 (docs + rulings landing).
 
+## 2026-12-09 — C4: Help app + KeyHelp overlay retirement (keybind/palette rethink, chunk 4 of 5)
+
+Baseline eb081d0 (C3). Suite of record: **Ran 2394 tests in 4196.285s, OK
+(skipped=2)** — idle, alone, explicit .venv/bin/python. Arithmetic: 2350 + 44
+(test_actions +5 GoldenEvolutionC4Test, test_wm +3 PanelHintTest, NEW
+tests/test_help.py +36), 0 removed, 4 renamed. No flakes fired.
+
+Skips (both legitimate conditionals, named):
+- the longstanding source-tree skip ('nhsd runs from source here; metadata
+  is not the runtime source').
+- NEW: test_tiles.KeyboardTest.test_down_from_a_short_last_row_column_does_
+  not_teleport — 'grid is an exact rectangle'. Pre-existing designed
+  precondition (test_tiles.py:226, untouched by C4 — verified empty diff vs
+  eb081d0): the grid derives from the shipped registry; Help made it 12 apps
+  = exact rectangle, so the ragged-last-row case no longer exists in the
+  shipped list. Harness-lane note: the test could build a synthetic ragged
+  list so its case always runs; the pragma comment's assumption is now stale.
+
+Delivered:
+- NEW apps/help (2 files: view 648, __init__ 66) — id help, category system,
+  singleton, key="question_mark" (canonical spelling: Binding("?").key stays
+  "?", driver sends question_mark), default_size 76x22 (audited), min_size
+  None. Six tabs: Desktop (default) / This window / Apps / Terminal / Remap /
+  Mouse — every line derived from the spine (GLOBAL, registry.APPS, terminal
+  surface tables, keys.map); no second hand-maintained key list.
+- widgets/keyhelp.py DELETED (140 lines). Derivation MOVED to shell/actions.py:
+  table() / EXTRA_HELP / chord_display() / binding_lines() / KEY_DISPLAY
+  (actions.py 272→427). binding_lines reads each class's own BINDINGS, not
+  Textual's MRO merge (would inject tab→Focus Next / ctrl+q→Quit — documented
+  at actions.py:342-350). Zero live keyhelp importers remain; a guard asserts
+  the module must not return.
+- '?' same key, new destination: show_key_help left GLOBAL_TAIL, became the
+  open_app('help') rail in APP_RAILS. Golden evolution: pre-edit capture
+  16/1/28 asserted; delta exactly the question_mark action; 8 tail rows shift
+  +1 index (fields byte-identical, enumerated row by row in
+  test_the_moved_row_sits_in_the_rails_slot_and_shifts_the_tail); app bindings
+  zero delta. Help table 28→33 rows (4 mouse doors + keyless maximise row
+  added; 3 mouse keys shortened; prose-row exclusion NOT widened).
+- Palette door: ⌗ Help shell row → ? Help app row (rails are C3's launcher
+  exclusion); exactly-one pinned. App-local '?' overlays in Files/Search/
+  Packages KEPT (R2), documented in the This-window tab.
+- Panel hint corrected: 'ctrl+p apps+actions'; new PanelHintTest (3) reuses
+  the menubar hint-pin pattern. KEY_DISPLAY ⊆ menubar._KEY_DISPLAY pinned
+  with equal values.
+- 15 guard retargets (design named 8), none weakened: escape pin BROADENED
+  to the five real answerers (dialog trio, start menu, tray); maximise
+  absence pin kept + keyless-row counter-check; modal-family pin gains
+  HelpView-is-not-a-modal + keyhelp-module-absent; i18n render proof now
+  full registry→WM→widget path. Plan-vs-delivery count drift explained:
+  assertions folded into existing tests (architecture 66→66, wm 4→4).
+- Real bug found by testing: circular import apps/help/view.py ↔ registry
+  at module scope ('partially initialized module … no attribute SPEC') —
+  fixed with call-time _registry(); pinned by
+  test_the_app_package_imports_in_any_order (4 fresh interpreters).
+- tools/make_screenshots.py: frame_keyhelp → frame_help (called the deleted
+  action). app.py UNTOUCHED at 210/210.
+- Later-rulings row (architecture/README.md): keyhelp overlay retired →
+  Help app, '?' destination overlay→app. C3 row verified byte-identical
+  post-restore (git diff eb081d0: exactly one added line). Frozen records
+  untouched.
+
+Known flake #4 CONFIRMED (builder report, verbatim preserved in chat):
+test_calculator.GridLayoutTest.test_every_button_does_exactly_what_its_key_
+does — load-sensitive; vacuous-match signature (('12','') == ('12','')),
+failing button set varies between runs; under-load failures paired with
+standalone passes (single method 281s OK; whole file 50 OK 561s). Touches
+no C4 code. Harness lane owns the cure; never weakened. Did not fire in
+the idle suite of record.
+
+Watch item CLOSED as variance: search cold gate series 6.3 → 10.5 → 19.8 →
+11.4 → 6.30s (budget 30) across five suite runs. Non-monotonic, returns to
+baseline; SD-wear hypothesis rejected. UFS upgrade demoted to
+only-if-otherwise-motivated. Measurement run still owns proper
+characterisation.
+
+Owner rulings this chunk: tail-shift deviation ACCEPTED (enumerated);
+question_mark canonical spelling ACCEPTED; palette door swap accepted as
+the rails-exclusion consequence.
+
+Next: C5 — docs + rulings landing (README keys table from actions.table(),
+stale prose lines, CHANGELOG, §2 inventory rows, keyhelp.svg artifact).
+

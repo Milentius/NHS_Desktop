@@ -14,7 +14,7 @@ the same registry the palette already serves:
   and defines the menu's order; an empty, unknown or future category lands in the fallback bucket,
   so every registered app is discoverable whatever its SPEC line says. Duplicate ids — impossible
   through `APPS` (guarded in `test_registry.py`), cheap to refuse here — appear once.
-* **§4's overlay rule.** A `ModalScreen` like the tray view, keyhelp and dialogs: above the whole
+* **§4's overlay rule.** A `ModalScreen` like the tray view and the dialogs: above the whole
   desktop, its own focus chain (the `OptionList`'s up/down/enter), no second focus system. The
   box is anchored bottom-left above the Start chip rather than centred like a dialog.
 * **§9's boundary.** The screen returns a registry *id* (or `None` on a dismiss); the workspace
@@ -146,9 +146,9 @@ class StartMenuScreen(ModalScreen[Optional[str]]):
     }
     """
 
-    # Not `priority`, the convention of the family this joins (`KeyHelpScreen`,
-    # `NotificationHistoryScreen`): the app's own `q` still quits with the menu open, exactly as
-    # it does over the help overlay, and `esc` is bound by nothing inside an `OptionList`.
+    # Not `priority`, the convention of the family this joins (`NotificationHistoryScreen`,
+    # `widgets/dialog`): the app's own `q` still quits with the menu open, exactly as it does over
+    # every other surface, and `esc` is bound by nothing inside an `OptionList`.
     BINDINGS = [
         Binding("escape", "dismiss_menu", _("Close")),
     ]

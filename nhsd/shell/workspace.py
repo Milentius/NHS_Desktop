@@ -66,10 +66,10 @@ from nhsd.shell.taskbar import (
 )
 from nhsd.util.i18n import _
 from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
-# The key-help overlay is imported *in* `action_show_key_help` (post-P23 enhancement 2026-12-01):
-# `widgets/keyhelp.py` now derives its binding table from `WorkspaceScreen.BINDINGS`, and a
-# module-level import here would be a cycle — the derived import direction must stay
-# keyhelp → workspace, never workspace → keyhelp.
+# C4 (2026-12-09): `widgets/keyhelp.py` is gone, and with it the last reason this file imported an
+# overlay lazily. The desktop's key sheet is now the registry's `help` app, reached through
+# `DesktopContext.open_app` like every other application, so nothing here names it (the generated
+# rails carry the chord, and `test_architecture.py` keeps this file app-blind).
 from nhsd.widgets.notifications import NotificationHistoryScreen
 from nhsd.widgets.process import ProcessOutput
 from nhsd.widgets.startmenu import StartMenuScreen, group_apps
@@ -182,13 +182,15 @@ class WorkspaceScreen(Screen):
     # (rails down to `ctrl+t`, alt-digits gone, `ctrl+b` freed — the named delta lives in
     # `tests/test_actions.py`, golden list included). The §0 P6 / P7 / P8 / P13 / P15 /
     # P20 / post-release measurement notes travel with the data in that file.
-    # `widgets/keyhelp.py` still derives its overlay from this class attribute (the freed lines
-    # left with the bindings, unannotated: R2 deleted the derivation's alt-digit grouping), and
-    # §1's rule is unchanged — the shell owns the global keys, and it owns them through this
-    # registry; `shell/keymap.py` validates any `keys.map` override before it reaches Textual.
+    # `question_mark` is now one of those generated rails (`open_app('help')`, C4 ruling R1) and the
+    # help sheet's own table is `shell/actions.py:table()` — the derivation the retired
+    # `widgets/keyhelp.py` owned, moved onto this registry (R3). §1's rule is unchanged — the shell
+    # owns the global keys, and it owns them through this registry; `shell/keymap.py` validates any
+    # `keys.map` override before it reaches Textual.
     #
     # The app-open rails are the §3 two-places rule made mechanical: their *keys* arrive from
-    # `registry.APPS` (each app's `AppSpec.key` — since C2 R1 only `terminal` carries one),
+    # `registry.APPS` (each app's `AppSpec.key` — since C2 R1 only `terminal` carried one, and
+    # since C4 R1 `help` carries the `question_mark` the retired overlay used),
     # spliced at the position the hand-written list carried them, and their labels/ids from the
     # registry entries — `tests/test_registry.py` pins both directions.
     BINDINGS = [
@@ -1179,13 +1181,6 @@ class WorkspaceScreen(Screen):
         if callable(closer):
             closer()
         return self.window_manager.close(record)
-
-    def action_show_key_help(self) -> None:
-        from nhsd.widgets.keyhelp import KeyHelpScreen  # lazy: see the note at the imports
-
-        if isinstance(self.app.screen, KeyHelpScreen):
-            return
-        self.app.push_screen(KeyHelpScreen())
 
     def action_show_notifications(self) -> None:
         """§11 P13: the tray's history view — one `ModalScreen` over the whole desktop (§4),
