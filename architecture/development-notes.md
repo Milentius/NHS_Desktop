@@ -3059,3 +3059,138 @@ amendment via later-rulings) → P3 export/import → WindowSettings.sizes
 → .bashrc/PS1 editor.
 
 
+## 2026-12-10 — P2: pre-install configuration wizard (installer-wizard groundwork 2/4)
+
+Baseline eaa9600 (T1). Installer-side chunk: NEW `tools/wizard.py` + the `install.sh` hook, ZERO
+`nhsd/` changes, `app.py` 210/210 untouched, no new desktop CLI flag, no `debian/` change, no new
+dependency anywhere. Suite of record: 2430 + 35 + 6 − 0 − 0 renames = **2471 predicted OK
+(skipped=2, the same two named conditionals in untouched files); measured run pending at delivery.**
+Every targeted run used explicit `.venv/bin/python`.
+
+Delivered (five paths + this entry):
+
+- tools/wizard.py NEW (1040): stdlib-only curses wizard (W-R1) — **no `nhsd` import at all** (AST-pinned:
+  every import root is in `sys.stdlib_module_names`), no third-party, proven to run on the bare system
+  `python3`. `SCHEMA` mirrors `nhsd/settings.py` at `eaa9600` (13 sections / 60 fields → 12 pages /
+  57 knobs; excluded: `ai.api_key`, `launcher.terminal_mode` per W-R6, plus `keys.map` per the panel's
+  own `RESERVED_PANEL_FIELDS` precedent). One section per page in schema order, focus by `A_REVERSE`
+  + marker, checkbox for bools, text entry for int/float/str, choice list for `theme.name` (stems of
+  `nhsd/themes/*.json` + `~/.config/nhsd/themes/*.json`, no nhsd import). **Tab = next page, Shift+Tab
+  = previous** (`KEY_BTAB`; no ctrl/shift+Enter — those bytes do not exist on the wire), Enter
+  toggles/edits, Up/Down move focus, Esc/q = abort with confirm, a final review page lists every
+  `[section.key, value]` pair, and below 60x20 it prints one plain line and exits 0. UI-free logic kept
+  importable and testable: `wizard_skip`, `terminal_too_small`, `home_dir`/`state_root`/`presets_path`
+  (paths.py's XDG rules mirrored — set-but-relative is IGNORED, `HOME`→`pwd`→`/`), `theme_names`,
+  `changed_pairs` (overrides-only, `overrides_of` semantics), `envelope`/`envelope_text` (P1 verbatim,
+  native JSON), `write_batch` (`makedirs` 0700, temp+fsync+chmod 0600+`os.replace`, temp removed on
+  failure, existing dir mode left alone as `ensure_dir` does), `write_action`, `batch_description`,
+  `ai_warning_required`, `parse_value`. Never writes `config.json`; never collects a secret.
+- install.sh (+47 −1 → 766): `--defaults` (`:88`, `:240`), usage block (`:169`, `:176-183`), header note
+  (`:15-19`), and the **wizard hook at :474-486 — the seam after D6/7's last refusal (`:456`) and before
+  the first staging write (`:492`)**. Gates in ruling order: `--defaults`, `-t 0 && -t 1`, script present,
+  then the wizard's own curses/floor checks; every non-run path is exactly one `log` line. The call sits
+  inside `if ! …` so a wizard crash cannot reach the `ERR`/`build_fail` path: **the wizard cannot fail an
+  install.** The uninstall dispatch (`:273`) precedes the hook, so it can never invoke it.
+- architecture/README.md (+1 row → 223): the W-R3 D7 amendment, uniform 4-cell shape, in the living
+  later-rulings table. `installer-plan.md` is a **living PLAN file** (its own status trailer; 3 commits
+  of in-place edits `08f8aea`/`a34afc6`/`f5a39aa`) so a forward-pointer note *was* permitted — and was
+  **not** used: W-R3 says the table row ONLY, so the plan file is untouched, and frozen records
+  `00`–`23` were not opened.
+- tests/test_wizard.py NEW (545, 35 tests, 9 classes): SourceDiscipline 2 (stdlib-only AST pin, real
+  system-`python3` run), SchemaMirror 4 (drift vs the live `Config`, reserved-field exclusion, page
+  order, the owner's exact phrase), PathDerivation 5, ThemeDiscovery 4, Envelope 4, WriteDiscipline 6,
+  SkipDecision 6, ShapeSanity 2, PtySmoke 2. Curses *screens* stay hand-verify territory (W-R10); the
+  pty half follows the `PtyChild` precedent (`tests/test_driver_lifecycle.py:117-166`, used at
+  `tests/test_instance_reap.py:187-199`): `os.openpty()`, drain thread, conditions polled, never
+  blind-slept — one proves paint→`q`→confirm→exit 0 with nothing written, one proves the floor declines.
+  Both are gated `skipUnless(linux)` + `curses` importable, and they RAN here (0 skips in any of
+  this chunk's runs); on a box without a pty or without `curses` they would skip, which would move the recorded
+  `skipped=2` to `skipped=4` — the one place this chunk can change that count, named for the measured run.
+- tests/test_installer.py (+233 −26 → 1098, 39→45): `WizardHookTest` (6) — seam order (static), the
+  state-root grep pin (reuses the discipline predicate), both skip lines end-to-end, `--defaults`
+  end-to-end, a real-pty install where the wizard paints and quitting it still installs, and a real-pty
+  install whose wizard exits 3 (contained to one line, install still green).
+
+Retargeted pins — three, none weakened:
+
+| Pin | Old | New |
+|---|---|---|
+| `InstallerSourceDisciplineTest.test_usage_documents_the_real_flags` | 6 tokens | 7 (`--defaults` added, none removed) |
+| `UninstallTest.test_uninstall_removes_only_its_own_artifacts` | asserts Removed/kept/sentinels | + `assertNotIn("wizard", stdout+stderr)` (W-R8's uninstall door) |
+| `InstallerSourceDisciplineTest._executable_lines` | method-local generator | module `_executable_lines(text)`, byte-identical predicate, method delegates — so the new state-root pin and the pip/curl/apt guard share ONE rule (the §11 P23 guard-probe convention) |
+
+Targeted runs (idle, explicit `.venv/bin/python`): `test_wizard` **35 OK** 0.77 s (re-run 3× for the pty
+cases: 0.72 / 0.66 / 0.71 s, all OK); `test_installer` whole file **45 OK** 135.4 s;
+`test_installer.WizardHookTest` alone **6 OK** 25.0 s; and the untouched neighbours in one batch —
+`test_presets + test_settings + test_cli + test_paths + test_settings_app + test_architecture` —
+**266 OK** 529.7 s (30+67+14+19+70+66), with an earlier `test_architecture + test_paths` pass of
+**85 OK** 12.7 s and a still-earlier combined seven-file run (before the sixth hook test existed) of
+**279 OK** 647.4 s (44+35+30+67+14+19+70). **Zero failures and zero skips in every one of those runs**;
+no known flake fired (`test_wm`, `RegionInlineFlow`, `SearchReplacePerf`, calculator `GridLayout` are
+not in this chunk's targeted set and were not run — the suite of record covers them).
+
+Deviations (disclosed; none weakens a ruling or a guard):
+
+1. **`--defaults` prints one line.** Parity was *measured*: `git show HEAD:install.sh` and the new
+   script run with the same `--source`/`--prefix` shape and stdin from `/dev/null` →
+   `diff` = exactly one added line (`[NHSD-INSTALL] wizard skipped (--defaults): installing with the
+   shipped defaults, nothing asked`), 41 → 42 lines, the report block identical. W-R8's
+   "byte-for-byte" is honoured for the install itself; if the owner wants silence under `--defaults`,
+   deleting `install.sh:476` is the entire change.
+2. **A third excluded field.** W-R6 names two; `keys.map` is the third (no honest curses control for a
+   `dict[str,str]`; the panel reserves the same field for the same reason). It is excluded *by name with
+   a reason* in `EXCLUDED`, so the drift test would fail if it were ever mistaken for an omission. The
+   `keys` section therefore has no page (12 pages, not 13) — also pinned by name.
+3. **Enum-shaped strings stay text entries.** W-R2 maps controls by type and names only `theme.name` as
+   a choice list, so `terminal.mode`, `shell.layout` and `theme.color_system` are text fields whose
+   accepted spellings appear as the on-screen *note* only (no invented validation, no invented lists).
+4. **Delta is +41 tests, above the briefed ~15-25**, because the schema mirror, the XDG derivation, the
+   envelope, the write discipline and the skip table are each pinned separately (35 in `test_wizard.py`,
+   6 in `test_installer.py`), and two of those 41 are the real-pty installs that prove W-R8's abort and
+   crash containment; the arithmetic above carries the overshoot openly rather than dropping cases to fit.
+
+Self-resolved questions (the rulings are silent; each answer is now visible in the code):
+
+5. **Screen order.** Sections → the AI arming screen (raised only when leaving the LAST section with
+   `ai.enabled` true, exactly once — W-R7 says "before the review page") → review → the existing-batch
+   screen (only when the file is there) → the write. W-R5 does not place its screen; it sits immediately
+   before the write because that is where the existing file's fate is actually decided.
+6. **Which Enter means yes.** On a fresh batch the write-confirm defaults to YES (the user has already
+   crossed the review page, and the footer says so); on the existing-batch screen it defaults to NO
+   (W-R5's "abort default"). Tab on the review page acts as Enter/proceed, which is why that page's hint
+   line says `Tab/Enter write the batch`.
+7. **Exit codes.** Every handled outcome — written, aborted, floor-declined, curses-declined, non-TTY —
+   exits 0 and prints one line; only an uncaught crash is nonzero, and `install.sh` contains that too.
+   "Abort is not install-failure" is therefore structural rather than a convention to remember.
+
+Noticed-not-touched: theme names are filename stems per W-R2 — measured on this tree all five built-ins
+have `name` == filename stem, so the built-in list is exact, but a *user* theme whose JSON `name` differs
+from its filename would be listed under the stem and refused at boot by T1 (naming a refusal, not a
+phantom); reading the `name` field here would need a JSON parse and drifts from the ruling, so it stays
+the desktop's question. `tools/` is not a package (no `__init__.py` added — tests load the wizard by
+path, the way `install.sh` runs it). Root `README.md` documents no `install.sh` at all today (grep: zero
+hits), so `--defaults` gets no README line; that belongs to a docs landing, not this chunk. P1/T1's
+carried 1-line fixes (`validate_pair` docstring "strings strip", `actions.py:271` path) still ride the
+next code chunk — this chunk touched no `nhsd/` file at all.
+
+Known limitation, recorded per W-R11: **the wizard's user-facing strings are plain English literals.**
+`nhsd.util.i18n` cannot be imported from a stdlib-only script that runs before nhsd exists, and P21's
+extraction covers `nhsd/` only, so no catalogue entry was skipped by omission — a translated wizard is
+its own later decision (msgid extraction for `tools/` would need the gettext map widened, which P21 did
+not do).
+
+Hand-verify (owner, live terminal — the deliverer used a pty, not a real terminal): paint and scroll on
+a real 80x24 and a narrow SSH window; Tab across 12 pages + review; type letters into an int field (the
+in-line refusal); the theme chooser; `ai.enabled` on → the arming screen with `base_url` and the exact
+sentence; `q`/`y` abort; a pre-existing `presets.json` → the overwrite screen naming size + mtime; then
+`./install.sh` with no flags from a real terminal → wizard → write → `nhsd` boots, consumes once, and
+`presets-report.json` shows N applied / 0 refused. What the deliverer proved on a pty: the full flow
+(min_cols edit → 100, theme chooser → `solarized-dark`, AI arming refused and accepted, review, write)
+produced the P1 envelope at 0600 in a 0700 directory; an aborted wizard over a hand-dropped
+`presets.json` left that file byte-identical while the install finished at exit 0; a key-surface walk
+(arrows in application-cursor form, Home/End/Delete/backspace, PageUp/PageDown, Shift+Tab, Esc in the
+editor and in the chooser, `y`/`n` on every confirm) produced no traceback and no crash line; and `n` on
+the fresh write-confirm declines — exit 0, no file. Note for the owner's run: xterm sends arrows as
+`ESC O A/B/C/D`, so a harness that sends `ESC [ A` looks like Esc — that is a wire fact, not a bug here.
+
+Next: P3 export/import (presets round-trip UI) → `WindowSettings.sizes` → the `.bashrc`/PS1 editor.

@@ -12,6 +12,11 @@
 # What this never does: use the network; invoke the package manager or any fetch tool; elevate;
 #   write to the system Python (PEP 668 is why this prefix exists); edit any shell rc; touch
 #   debian/, the repo's .venv, or anything dpkg owns; delete the user's config/session/cache.
+# The optional pre-install step (P2, 2026-12-10): an interactive run offers tools/wizard.py, a
+#   stdlib-only curses wizard that may write ONE file — the pending preset batch in the state root.
+#   This script never reads or writes that directory itself (installer-plan.md D7, amended narrowly
+#   for this step in architecture/README.md's later-rulings table); --defaults, or any run without a
+#   terminal on both stdin and stdout, skips the wizard with one line and installs exactly as before.
 # The launcher hardening: the installed `nhsd` runs `python3 -P -E -m nhsd`, so neither the
 #   current directory (debt 2.1: /usr/bin/nhsd run inside a checkout imports the checkout) nor a
 #   stray PYTHONPATH can swap the code under the version report. See installer-plan.md D4.
@@ -80,6 +85,7 @@ STAGE=""
 SWAPPED="no"
 EXISTING_INSTALL="no"
 MODE="install"
+DEFAULTS="no" # P2: --defaults skips the pre-install configuration wizard (see the wizard step)
 SYNTAX_DIR=""
 SYNTAX_OK_FILES=()
 SYNTAX_MODULES=()
@@ -160,12 +166,20 @@ trap 'build_fail "unexpected installer failure near line $LINENO"' ERR
 
 usage() {
 	cat <<'USAGE'
-Usage: install.sh [--prefix DIR] [--source DIR]
+Usage: install.sh [--prefix DIR] [--source DIR] [--defaults]
 
 Installs NHS Desktop (nhsd) offline into a private interpreter prefix — the same venv-layout,
 vendored-wheel shape the Debian package installs at /opt/nhsd, but per-user and unprivileged.
 Never uses the network, never invokes a package manager, never elevates, never edits shell rc
 files, never writes outside the install prefix and the two ~/.local/bin symlinks it owns.
+
+  --defaults      skip the optional configuration wizard and install with the shipped defaults —
+                  the scripted answer. Otherwise an interactive run (terminal on both stdin and
+                  stdout) offers tools/wizard.py: a stdlib curses wizard whose one output is a
+                  pending preset batch in nhsd's own state directory, applied once by the desktop
+                  at next boot. That step cannot fail an install: quitting it, a too-small
+                  terminal, or a wizard crash prints one line and continues. With --defaults, or
+                  with no terminal, nothing is asked and nothing is written there.
 
   --prefix DIR   install prefix (default: ~/.local/share/nhsd). Refused if a system package
                  owns the path, if it lies inside the source tree, or if an existing DIR was
@@ -221,6 +235,12 @@ while [[ $# -gt 0 ]]; do
 	--uninstall)
 		# C6 (delivered 2026-12-04): marker-keyed removal, dispatched after path resolution.
 		MODE="uninstall"
+		shift
+		;;
+	--defaults)
+		# P2 (delivered 2026-12-10): skip the pre-install configuration wizard. With it, install.sh
+		# behaves exactly as it did before the wizard existed — this is the scripted/CI answer.
+		DEFAULTS="yes"
 		shift
 		;;
 	-h | --help)
@@ -438,6 +458,32 @@ fi
 
 log "preflight passed — python3 $("$PYTHON3" -V 2>&1), arch $ARCH, source $SOURCE"
 log "target $PREFIX (staging $STAGE)"
+
+# ------------------------------------------------------- pre-install configuration wizard (P2) --
+# The seam is deliberate: every D6 refusal has passed, so the wizard is never asked on a run that was
+# going to die anyway, and no write of the staging build has begun, so declining or crashing changes
+# nothing about the install. THIS SCRIPT STILL NEVER TOUCHES THE STATE ROOT: it runs one stdlib python3
+# program and inherits its terminal. installer-plan.md D7, amended narrowly for this step by owner
+# ruling W-R3 (architecture/README.md, later-rulings table) — tools/wizard.py may write the one pending
+# preset batch; the installer proper writes nothing there, and a test pins that this block names no
+# state path at all.
+# Gates (owner ruling W-R8, all three required): --defaults not given, both stdin and stdout are
+# terminals, and the wizard file is in the source tree. Any one failing prints one plain line and the
+# install continues byte-for-byte as it did before the wizard existed. A wizard that crashes is caught
+# here too: `if !` keeps it out of the ERR trap, because the wizard must never be why an install failed.
+WIZARD_SCRIPT="$SOURCE/tools/wizard.py"
+if [[ "$DEFAULTS" == "yes" ]]; then
+	log "wizard skipped (--defaults): installing with the shipped defaults, nothing asked"
+elif [[ ! -t 0 || ! -t 1 ]]; then
+	log "wizard skipped (non-interactive)"
+elif [[ ! -f "$WIZARD_SCRIPT" ]]; then
+	log "wizard skipped (no tools/wizard.py in the source tree)"
+else
+	log "configuration wizard — Tab next section, Shift+Tab back, Enter edit, q quit (quitting is not an error)"
+	if ! "$PYTHON3" "$WIZARD_SCRIPT" --themes-dir "$SOURCE/nhsd/themes"; then
+		log "wizard exited unexpectedly — continuing the install without presets"
+	fi
+fi
 
 # ------------------------------------------------------------------------ staging build (C2) --
 # Every write below lands inside $STAGE until the swap; $PREFIX is not touched before verify

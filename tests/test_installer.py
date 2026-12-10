@@ -80,6 +80,37 @@ def _snapshot_user_dirs(real_home: Path) -> dict:
     return out
 
 
+def _executable_lines(text: str):
+    """Yield (lineno, line) minus comments, message lines, and heredoc bodies.
+
+    Factored out of `InstallerSourceDisciplineTest._executable_lines` on 2026-12-10 (P2) so the new
+    wizard-hook discipline test can reuse the exact same predicate — one rule, one implementation,
+    the §11 P23 guard-probe convention. Refusal texts *mention* tools and paths precisely to tell the
+    user what this script will not do; the guard is about invocations and writes. A message line is
+    one whose first word is a known emitter.
+    """
+    first_words = {"#", "echo", "printf", "die", "build_fail", "log"}
+    heredoc_end = None
+    for i, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if heredoc_end is not None:
+            if stripped == heredoc_end:
+                heredoc_end = None
+            continue
+        if not stripped or stripped[0] == "#":
+            continue
+        first = stripped.split(maxsplit=1)[0]
+        if first in first_words:
+            continue
+        m = re.search(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_-]*)\1", line)
+        if m:
+            # The part of the line before the heredoc marker is still real code.
+            yield i, line[: m.start()]
+            heredoc_end = m.group(2)
+            continue
+        yield i, line
+
+
 class InstallerSourceDisciplineTest(unittest.TestCase):
     """Static discipline of install.sh: syntax, never-invoked commands, pin-drift guards."""
 
@@ -90,31 +121,9 @@ class InstallerSourceDisciplineTest(unittest.TestCase):
         cls.text = INSTALL_SH.read_text(encoding="utf-8")
 
     def _executable_lines(self):
-        """Yield (lineno, line) minus comments, message lines, and heredoc bodies.
-
-        Refusal texts *mention* tools precisely to tell the user what this script will not do;
-        the guard is about invocations. A message line is one whose first word is a known emitter.
-        """
-        first_words = {"#", "echo", "printf", "die", "build_fail", "log"}
-        heredoc_end = None
-        for i, line in enumerate(self.text.splitlines(), start=1):
-            stripped = line.strip()
-            if heredoc_end is not None:
-                if stripped == heredoc_end:
-                    heredoc_end = None
-                continue
-            if not stripped or stripped[0] == "#":
-                continue
-            first = stripped.split(maxsplit=1)[0]
-            if first in first_words:
-                continue
-            m = re.search(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_-]*)\1", line)
-            if m:
-                # The part of the line before the heredoc marker is still real code.
-                yield i, line[: m.start()]
-                heredoc_end = m.group(2)
-                continue
-            yield i, line
+        """(lineno, line) minus comments/messages/heredocs — the module-level predicate, kept as a
+        method so the existing discipline tests read unchanged (extracted 2026-12-10, P2)."""
+        return _executable_lines(self.text)
 
     def test_bash_syntax_clean(self):
         """Gate G7: bash -n must pass (shellcheck is not installed on this box — reported, not run)."""
@@ -170,11 +179,13 @@ class InstallerSourceDisciplineTest(unittest.TestCase):
         # Retargeted 2026-12-04 from test_usage_exit_zero_documents_pending_flags: with C5/C6
         # delivered, -h documents real behaviour — the pip line is a producer instruction for a
         # DIFFERENT box, never an invocation here (the no-invocation guard test still pins that).
+        # Retargeted again 2026-12-10 (P2): `--defaults` is a real flag now, so it joins the list of
+        # tokens -h must document. Nothing was removed from the tuple; the guard only grew.
         home = _fake_home()
         self.addCleanup(shutil.rmtree, home, True)
         result = _run(["--help"], home)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for token in ("--with-syntax DIR", "--uninstall", "--prefix", "--source",
+        for token in ("--with-syntax DIR", "--uninstall", "--prefix", "--source", "--defaults",
                       "marker-verified", "offline"):
             self.assertIn(token, result.stdout)
 
@@ -741,6 +752,9 @@ class UninstallTest(unittest.TestCase):
         self.assertTrue(self.prefix.is_dir() and Path(str(self.prefix) + ".old").is_dir())
         result = _run(["--uninstall"], self.home, timeout=INSTALL_TIMEOUT)
         self.assertEqual(result.returncode, 0, result.stderr)
+        # P2 (2026-12-10) assertion added, W-R8: the uninstall path never reaches the wizard step.
+        self.assertNotIn("wizard", result.stdout + result.stderr,
+                         "uninstall must not invoke, offer, or mention the configuration wizard")
         self.assertIn("NHSD uninstalled", result.stdout)
         self.assertIn(str(self.prefix), result.stdout)
         self.assertIn(str(Path(str(self.prefix) + ".old")), result.stdout)
@@ -885,6 +899,199 @@ class DressRehearsalTest(unittest.TestCase):
         self.assertFalse((home / ".local" / "bin" / "nhsd").exists())
         self.assertEqual((state / "session.json").read_text(encoding="utf-8"), '{"sentinel": true}')
         self.assertEqual(state.stat().st_mtime_ns, mtime_before)
+
+
+class WizardHookTest(unittest.TestCase):
+    """P2 (2026-12-10): install.sh offers `tools/wizard.py` — optionally, and never at its own cost.
+
+    Owner rulings, as tested: the hook sits AFTER every D6 refusal and BEFORE the first write of the
+    staging build (W-R8); `install.sh` itself still never touches the state root (D7, amended narrowly
+    for the wizard alone in `architecture/README.md`'s later-rulings table); a run with no terminal
+    prints exactly one line and installs as before; `--defaults` skips it; quitting the wizard is not
+    an install failure; the uninstall path never reaches it at all.
+    """
+
+    BRAND = "pre-install configuration"  # the wizard's own frame text: proof the hook fired
+
+    @classmethod
+    def setUpClass(cls):
+        if not INSTALL_SH.is_file():
+            raise unittest.SkipTest("install.sh is not present")
+        cls.text = INSTALL_SH.read_text(encoding="utf-8")
+        cls.lines = cls.text.splitlines()
+
+    def _line_of(self, needle, exact=False):
+        for n, line in enumerate(self.lines, start=1):
+            if (line.strip() == needle) if exact else (needle in line):
+                return n
+        self.fail(f"install.sh no longer contains {needle!r}")
+
+    def _wait_for(self, out, needle, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if needle in bytes(out).decode("utf-8", "replace"):
+                return True
+            time.sleep(0.05)
+        return needle in bytes(out).decode("utf-8", "replace")
+
+    def _install_on_pty(self, extra_args=(), source=None, home=None):
+        """`bash install.sh` with a REAL terminal on stdin/stdout — the condition the wizard needs.
+
+        Same shape as the `PtyChild` precedent: `os.openpty()`, a drain thread, `start_new_session`,
+        conditions polled. The caller drives keys and must kill the child (addCleanup does).
+        """
+        import fcntl
+        import struct
+        import termios
+        import threading
+
+        if home is None:
+            home = _fake_home()
+            self.addCleanup(shutil.rmtree, home, True)
+        env = {"HOME": str(home), "PATH": os.environ["PATH"], "TMPDIR": str(home / "tmp"),
+               "LANG": "C.UTF-8", "TERM": "xterm-256color"}
+        os.makedirs(env["TMPDIR"], exist_ok=True)
+        master, slave = os.openpty()
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+        argv = [BASH, str(INSTALL_SH)] + list(extra_args)
+        if source:
+            argv += ["--source", str(source)]
+        proc = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env,
+                                cwd=str(PROJECT_ROOT), start_new_session=True)
+        os.close(slave)
+        out = bytearray()
+        stop = threading.Event()
+
+        def drain():
+            import select
+
+            while not stop.is_set():
+                try:
+                    ready, _, _ = select.select([master], [], [], 0.3)
+                    if not ready:
+                        continue
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                out.extend(chunk)
+
+        threading.Thread(target=drain, daemon=True).start()
+        self.addCleanup(stop.set)
+        self.addCleanup(self._reap, proc, master)
+        return proc, out, master, home
+
+    @staticmethod
+    def _reap(proc, master):
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=60)
+        try:
+            os.close(master)
+        except OSError:
+            pass
+
+    def _wait_exit(self, proc, timeout=INSTALL_TIMEOUT):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and proc.poll() is None:
+            time.sleep(0.2)
+        return proc.poll()
+
+    def test_hook_sits_after_the_refusals_and_before_the_first_write(self):
+        """The seam W-R8 names: no wizard question on a doomed run, no preset before the gates pass."""
+        refusal = self._line_of("insufficient space on the filesystem holding")  # D6/7, the last gate
+        dispatch = self._line_of("run_uninstall", exact=True)  # the call, not the function's definition
+        hook = self._line_of("WIZARD_SCRIPT=")
+        first_write = self._line_of('mkdir -p -- "$PARENT"')
+        invocation = self._line_of('"$PYTHON3" "$WIZARD_SCRIPT"')
+        self.assertLess(dispatch, hook, "uninstall must not reach the wizard")
+        self.assertLess(refusal, hook, "the wizard is asked before a preflight refusal is resolved")
+        self.assertLess(hook, first_write, "the wizard runs after the staging build has begun writing")
+        self.assertLess(invocation, first_write)
+        self.assertIn("--themes-dir", self.lines[invocation - 1],
+                      "the wizard is pointed at the source tree's theme files (W-R2)")
+
+    def test_installer_never_writes_the_state_root(self):
+        """D7 stands for this script: only `tools/wizard.py` may touch the state root (W-R3)."""
+        offenders = [(n, line.strip()) for n, line in _executable_lines(self.text)
+                     if ".local/state" in line or "XDG_STATE_HOME" in line]
+        self.assertEqual(offenders, [], f"install.sh names the state root in code: {offenders}")
+        self.assertIn("state root", self.text, "the D7 exemption is documented in the script itself")
+
+    def test_non_interactive_install_prints_one_line_and_writes_no_state(self):
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        home = _fake_home()
+        self.addCleanup(shutil.rmtree, home, True)
+        result = _run(["--prefix", str(home / "pfx")], home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[NHSD-INSTALL] wizard skipped (non-interactive)", result.stdout)
+        self.assertNotIn(self.BRAND, result.stdout, "no terminal means no curses, ever")
+        self.assertIn("NHSD installed — the one canonical answer", result.stdout)
+        self.assertFalse((home / ".local" / "state").exists(),
+                         "a skipped wizard must not create the state root — and neither may the script")
+
+    def test_defaults_flag_skips_the_wizard(self):
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        home = _fake_home()
+        self.addCleanup(shutil.rmtree, home, True)
+        result = _run(["--defaults", "--prefix", str(home / "pfx")], home, timeout=INSTALL_TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("wizard skipped (--defaults)", result.stdout)
+        self.assertIn(f"nhsd {__version__}", result.stdout)
+        self.assertFalse((home / ".local" / "state").exists())
+
+    def test_a_terminal_offers_the_wizard_and_quitting_it_does_not_fail_the_install(self):
+        """W-R8's other half: with a real terminal the hook fires, and abort is not an error."""
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        home = _fake_home()
+        proc, out, master, _ = self._install_on_pty(["--prefix", str(home / "pfx")], home=home)
+        # Either the wizard painted (this box has curses) or it declined with its own one line; both
+        # prove the hook ran. A hang here would be the very bug W-R8 forbids.
+        reached = self._wait_for(out, self.BRAND, 180)
+        self.assertTrue(reached or self._wait_for(out, "wizard skipped (", 10),
+                        "install.sh never reached the wizard step: "
+                        + bytes(out)[-400:].decode("utf-8", "replace"))
+        if reached:
+            os.write(master, b"q")
+            self.assertTrue(self._wait_for(out, "QUIT THE WIZARD?", 20),
+                            "the wizard painted but `q` raised no confirm screen")
+            os.write(master, b"y")
+        self.assertEqual(self._wait_exit(proc), 0, "quitting the wizard must not fail the install: "
+                         + bytes(out)[-800:].decode("utf-8", "replace"))
+        text = bytes(out).decode("utf-8", "replace")
+        self.assertIn("NHSD installed — the one canonical answer", text)
+        self.assertFalse((home / ".local" / "state" / "nhsd" / "presets.json").exists(),
+                         "an aborted wizard wrote nothing")
+
+    def test_a_crashing_wizard_still_installs(self):
+        """W-R8: the wizard must never be able to brick an install — a nonzero exit is one log line.
+
+        The stub exits 3 the moment it is invoked, so this exercises `install.sh`'s own containment
+        (`if ! …`, which keeps the failure out of the `ERR`/`build_fail` path) rather than the real
+        wizard's internal guards, and it runs on a source copy so the repo tree is never written.
+        """
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        home = _fake_home()
+        src = home / "src"
+        shutil.copytree(PROJECT_ROOT / "nhsd", src / "nhsd")
+        shutil.copytree(VENDOR_DIR, src / "debian" / "vendor")
+        (src / "tools").mkdir()
+        (src / "tools" / "wizard.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+        proc, out, _master, _ = self._install_on_pty(
+            ["--prefix", str(home / "pfx")], source=src, home=home)
+        self.assertTrue(self._wait_for(out, "wizard exited unexpectedly", 240),
+                        "the crash was not contained to one line: "
+                        + bytes(out)[-600:].decode("utf-8", "replace"))
+        self.assertEqual(self._wait_exit(proc), 0, "a crashing wizard failed the install")
+        text = bytes(out).decode("utf-8", "replace")
+        self.assertIn("NHSD installed — the one canonical answer", text)
+        self.assertFalse((home / ".local" / "state").exists(),
+                         "the wizard's absence or failure must not create the state root")
 
 
 if __name__ == "__main__":
