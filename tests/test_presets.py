@@ -1,10 +1,13 @@
-"""The presets mechanism (P1 installer-wizard groundwork, 2026-12-09).
+"""The presets mechanism (P1 installer-wizard groundwork, 2026-12-09; +T1 theme membership).
 
 Seven shapes, one per owner ruling cluster: the envelope reader (R8), consume-once by file
 existence with the config service's own byte discipline (R7/R11), per-pair refusal semantics
 (R2), the rule-refused fields (R3/R4), the structured `keys.map` value with its semantics left
 at mount (R6), crash seams on both sides of the rename (R7 again), and the `__main__` seam
-folding the summary into `config_warnings` (R9/R10).
+folding the summary into `config_warnings` (R9/R10). The eighth class is the T1 theme-membership
+chunk (2026-12-09): the batch discovers installed theme names ONCE through the theme service's
+own door, refuses a `theme.name` typo with a reason that names the problem and claims no
+substitution, and skips the check — never fatal — when discovery answers empty or raises.
 
 Every test runs inside `XDGTestCase`'s throwaway state root: nothing here ever reads or writes
 a real `~/.local/state/nhsd`, and the desktop itself is never started (the seam class patches
@@ -329,6 +332,101 @@ class RefusalSkipTest(PresetsTestCase):
         report = self.report()
         self.assertEqual(report["refused"], [])
         self.assertEqual(report["notes"], [], "underscore slots never warn (R8)")
+
+
+class ThemeMembershipTest(PresetsTestCase):
+    """T1 (2026-12-09): R2's reject-on-warning now covers `theme.name` MEMBERSHIP.
+
+    The owner-confirmed live scenario was a batch carrying the typo `nhs-night` (one short of
+    `nhsd-night`) that applied truthfully as "1 applied" and then only the LOADER warned and
+    rendered the default — leaving the phantom name in config.json. The presets door refuses
+    it now, with the discovered list arriving through the same shared validator the panel
+    calls (T-R1/T-R3), and an empty or raising discovery degrades to the old shape-only
+    behaviour instead of refusing every theme pair (T-R2, degrade-never-brick).
+    """
+
+    def test_the_live_typo_scenario_nhs_night_is_refused_and_named(self):
+        # No patching: the real built-in directory is the data-at-source list the desktop
+        # actually paints from, and `nhs-night` is not in it.
+        self.write_pending({"version": 1, "presets": [{"key": "theme.name", "value": "nhs-night"}]})
+        service = self.load_service()
+        with mock.patch.object(service, "save", wraps=service.save) as save:
+            lines = presets.apply_pending(service)
+        save.assert_not_called()
+        self.assertEqual(service.config.theme.name, "nhsd-night", "the default stands (R2)")
+        self.assertEqual(lines, [self.summary(0, 1)], "truthfully refused, never '1 applied'")
+        self.assertEqual(
+            self.report()["refused"],
+            [
+                {
+                    "key": "theme.name",
+                    "value": "nhs-night",
+                    "reason": "theme.name: 'nhs-night' is not a known theme",
+                }
+            ],
+        )
+        self.assertFalse(self.config_written(), "an all-refused batch writes no config")
+
+    def test_a_discovered_theme_applies_and_a_typo_skips_alone(self):
+        # Data at its source a second way: a USER theme file planted in the sandbox config dir
+        # is discovered by the batch exactly as the panel dropdown sees it (§6 themes-as-files).
+        themes = paths.user_config_dir() / "themes"
+        themes.mkdir(parents=True, exist_ok=True)
+        (themes / "batch-test.json").write_text(
+            json.dumps({"name": "batch-test", "dark": True, "colors": {"primary": "#66D9EF"}}),
+            encoding="utf-8",
+        )
+        self.write_pending(
+            {
+                "version": 1,
+                "presets": [
+                    {"key": "theme.name", "value": "nhs-night"},  # the typo, refused alone
+                    {"key": "theme.name", "value": "batch-test"},  # discovered, applied last-wins
+                ],
+            }
+        )
+        service = self.load_service()
+        lines = presets.apply_pending(service)
+        self.assertEqual(service.config.theme.name, "batch-test")
+        self.assertEqual(lines, [self.summary(1, 1)])
+        written = json.loads(self.config_path().read_text(encoding="utf-8"))
+        self.assertEqual(written, {"theme": {"name": "batch-test"}}, "no phantom ever lands")
+
+    def test_empty_discovery_skips_the_membership_check(self):
+        # T-R2: a missing or empty theme directory answers with NO names; membership must not
+        # fire on nothing, or every theme pair becomes a refusal. Shape still decides, and the
+        # loader's fallback (`services/theme.py::ThemeService.resolve`) stays the safety net —
+        # the value persists today's way, exactly the hand-edit behaviour T-R4 keeps.
+        self.write_pending({"version": 1, "presets": [{"key": "theme.name", "value": "nhs-night"}]})
+        service = self.load_service()
+        with mock.patch("nhsd.services.theme.ThemeService.names", return_value=()):
+            lines = presets.apply_pending(service)
+        self.assertEqual(lines, [self.summary(1, 0)], "no discovery basis means no refusal")
+        self.assertEqual(service.config.theme.name, "nhs-night")
+        written = json.loads(self.config_path().read_text(encoding="utf-8"))
+        self.assertEqual(written, {"theme": {"name": "nhs-night"}})
+
+    def test_discovery_failure_degrades_to_skip_never_fatal(self):
+        # A raising discovery (unreadable tree, future service bug) must cost the batch nothing:
+        # P1's never-fatal contract plus T-R2's skip, one path.
+        self.write_pending(
+            {
+                "version": 1,
+                "presets": [
+                    {"key": "theme.name", "value": "nhs-night"},
+                    {"key": "shell.workspaces", "value": 4},
+                ],
+            }
+        )
+        service = self.load_service()
+        with mock.patch(
+            "nhsd.services.theme.ThemeService.names",
+            side_effect=OSError("theme directory unreadable"),
+        ):
+            lines = presets.apply_pending(service)
+        self.assertFalse(any("unexpected failure" in line for line in lines), lines)
+        self.assertEqual(lines, [self.summary(2, 0)], "both pairs carry on, membership skipped")
+        self.assertEqual(service.config.theme.name, "nhs-night")
 
 
 class ReservedFieldRefusalTest(PresetsTestCase):

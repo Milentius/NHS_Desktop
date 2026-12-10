@@ -1346,13 +1346,18 @@ class SettingsView(Horizontal):
         `settings.validate_pair`, the shared door this panel and the presets applier call —
         ONE validator, never two. What remains here is the panel's own addition: a row that
         cycles a fixed option list refuses anything outside it before the schema is asked.
+        T1 (owner ruling T-R3): the panel hands the shared door its discovered theme names
+        (`_theme_names()`, the same list the picker rows were built from) so `theme.name`
+        carries membership — for a legal value the answer is unchanged by one byte: an
+        out-of-list pick still dies at the options door above before `validate_pair` is
+        reached, and an empty discovery keeps the pre-T1 shape-only behaviour exactly (T-R2).
         The behaviour of both doors is byte-for-byte what this method did before.
         """
         if row.options and str(value) not in row.options:
             return False, None, _("{value} is not one of: {options}").format(
                 value=repr(value), options=", ".join(row.options)
             )
-        return validate_pair(row.section, row.key, value)
+        return validate_pair(row.section, row.key, value, theme_names=self._theme_names())
 
     def _persist(self) -> None:
         """Save through the service (never by writing JSON here, §6) and re-announce the rows.

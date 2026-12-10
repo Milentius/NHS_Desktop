@@ -3008,3 +3008,54 @@ Tab/Shift+Tab, config.json-only, skippable, D7 amendment via
 later-rulings, ai.enabled warn-user) → P3 export/import → window-size
 schema → .bashrc/PS1 editor.
 
+## 2026-12-10 — T1: theme-name membership validation (P1 follow-up)
+
+Baseline 7fb8f45 (P1). Small fix chunk closing the pre-existing gap the
+P1 hand-verify exposed: validate_pair checked theme.name SHAPE only,
+never membership — the panel dropdown hid it; a presets typo was
+"applied" and the loader fell back display-only, phantom name stored.
+Suite of record: 2420 + 10 − 0 − 0 renames = 2430 predicted, CONFIRMED
+idle+alone: Ran 2430 tests in 4016.624s, OK (skipped=2). Explicit
+.venv/bin/python (= make test). No flake fired. Search cold 6.23s/30 —
+variance series now 6.3/10.5/19.8/11.4/6.3/6.23, low end again.
+
+Delivered (five paths + this entry):
+- nhsd/settings.py (+21): validate_pair gains keyword-only
+  theme_names=() — membership gate AFTER the shape-warning scan, on the
+  coerced value; refusal "theme.name: 'X' is not a known theme", no
+  substitution claim. EMPTY list = SKIP (owner ruling,
+  degrade-never-brick); shape validation still applies. settings.py
+  imports no theme service — the list arrives as a parameter.
+- nhsd/apps/settings/view.py (+5): call site passes
+  theme_names=self._theme_names(); nothing else. Options door unchanged.
+- nhsd/services/presets.py (+37): discovers ONCE per batch via
+  ThemeService().names() (theme.py:351-352, discover() :282-303,
+  OSError→empty); exception → empty list → skip, never fatal.
+- tests/test_settings.py (+58): 6 unit cases incl. a pin that boot
+  validate() stays membership-FREE (T-R4: hand-edited configs keep the
+  loader-fallback behaviour; services/theme.py UNTOUCHED).
+- tests/test_presets.py (+98): 4 door cases — live typo refused+named,
+  user-theme-file data-at-source, empty-discovery skip, exception
+  degrade.
+
+Zero retargeted pins (P1 theme pins use real built-in names; the
+shape-refusal pin fires before membership). Panel 70 UNTOUCHED green.
+Targeted: 67+30+33+29+66+14+70+41 all OK. app.py 210/210, no schema
+change, no new deps, architecture 66/66.
+
+Owner rulings: skip-membership-when-discovery-empty (explicit);
+one-validator uniform check; boot path unchanged; message states
+problem not action. Hand-verify (owner, live): typo presets.json →
+"1 refused", nothing saved, relaunch silent — gap closed at the door.
+
+Noticed-not-touched: validate_pair docstring "strings strip" claim
+inaccurate (_coerce str branch does not strip; padded names refused
+honestly) — 1-line docstring fix rides the next code chunk, with the
+actions.py:271 path fix carried from C5. Duplicate theme.name pairs
+last-wins both reported (P1 ruling stands).
+
+Next: P2 curses wizard (design pass first — touches install.sh + D7
+amendment via later-rulings) → P3 export/import → WindowSettings.sizes
+→ .bashrc/PS1 editor.
+
+

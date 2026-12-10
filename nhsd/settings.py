@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 
 @dataclass
@@ -621,7 +621,9 @@ def validate(raw: dict) -> tuple[Config, list[str]]:
     return config, warnings
 
 
-def validate_pair(section: str, key: str, value: Any) -> tuple[bool, Any, Optional[str]]:
+def validate_pair(
+    section: str, key: str, value: Any, *, theme_names: Sequence[str] = ()
+) -> tuple[bool, Any, Optional[str]]:
     """The one-pair reject-on-warning rule — the Control Panel's door, shared (§6).
 
     Factored verbatim out of ``apps/settings/view.py::_validate`` for the P1 presets chunk
@@ -631,6 +633,19 @@ def validate_pair(section: str, key: str, value: Any) -> tuple[bool, Any, Option
     no clamp-and-accept, the default stays. Returns ``(accepted, coerced, reason)``; the
     coerced value is what to store (the validator's normalised form — colours lower-case,
     strings strip, and so on), the reason is the validator's warning *verbatim*.
+
+    T1 (theme-membership chunk, 2026-12-09) adds an optional MEMBERSHIP door for
+    ``theme.name``: when ``theme_names`` is NON-EMPTY and the pair is ``theme.name``, the
+    coerced value must be one of the caller's discovered names or the pair is REFUSED — the
+    reason names the problem and claims NO substitution, because a refusal keeps the current
+    value (T-R1; "using X" wording is the loader's fallback warning, not this door's answer).
+    An EMPTY ``theme_names`` SKIPS the membership check (T-R2, degrade-never-brick): shape
+    validation still applies, and a broken or missing theme directory must never turn every
+    ``theme.name`` pair into a refusal — the loader's own fallback (``services/theme.py``)
+    stays the safety net. The list ARRIVES as a parameter and is not discovered here (T-R3):
+    this schema module imports no theme service and stays data-free. ``validate(raw)`` — the
+    boot path — does not gain this check at all (T-R4): a hand-edited config keeps today's
+    warn-and-render-default behaviour; only the two interactive doors pass a list.
 
     ``section`` must be a ``Config`` field. The presets reader enforces that at parse time
     (R8 — which is what makes C1's tracked string-section ``_coerce`` hole unreachable from
@@ -645,7 +660,10 @@ def validate_pair(section: str, key: str, value: Any) -> tuple[bool, Any, Option
     for warning in warnings:
         if warning.startswith(prefix) or f"{prefix}:" in warning or f"{prefix} " in warning:
             return False, None, warning
-    return True, getattr(getattr(candidate, section), key), None
+    coerced = getattr(getattr(candidate, section), key)
+    if section == "theme" and key == "name" and theme_names and coerced not in theme_names:
+        return False, None, f"theme.name: {coerced!r} is not a known theme"
+    return True, coerced, None
 
 
 #: §11 Phase A relocation: spellcheck settings moved from the (AI-category-era) `ai` section
@@ -764,7 +782,10 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     _one_of(config.shell, "layout", LAYOUT_MODES, "shell.layout", warnings)
     # §6: a theme name is only validated to be a non-empty string here — whether it *exists* is the
     # theme service's question, because themes are discovered from files at run time, and an unknown
-    # name falls back with a warning rather than rewriting the user's file (§11 P6).
+    # name falls back with a warning rather than rewriting the user's file (§11 P6). The two
+    # INTERACTIVE doors (panel, presets) additionally refuse an unknown name when a non-empty
+    # discovery list reaches `validate_pair(..., theme_names=...)` — T1, 2026-12-09; this boot-path
+    # shape check stays exactly as §6 wrote it (T-R4: hand-edited configs keep the fallback answer).
     if not config.theme.name.strip():
         warnings.append("theme.name must not be empty; reset to nhsd-night")
         config.theme.name = "nhsd-night"

@@ -12,6 +12,7 @@ from nhsd.settings import (
     is_note_key,
     overrides_of,
     validate,
+    validate_pair,
 )
 
 
@@ -129,6 +130,63 @@ class ValidationTest(unittest.TestCase):
         config, warnings = validate({"shell": {"show_clock": "yes"}})
         self.assertTrue(config.shell.show_clock)  # default retained
         self.assertTrue(any("show_clock" in warning for warning in warnings))
+
+
+class ValidatePairThemeMembershipTest(unittest.TestCase):
+    """T1 (theme-membership chunk, 2026-12-09): the optional `theme_names` door of the shared
+    one-pair validator, pinned at its own layer.
+
+    P1's `validate_pair` factoring had no unit class — the helper was pinned only through its
+    two doors (`tests/test_presets.py` via the batch, `tests/test_settings_app.py` via the
+    panel UI) — so the file's per-function precedent (this class's placement beside
+    `ValidationTest`) says the membership contract gets a dedicated class here. Rulings
+    T-R1/T-R2/T-R4: refusal names the problem and claims no substitution; empty list skips;
+    the boot path `validate(raw)` never sees membership.
+    """
+
+    def test_unknown_theme_is_refused_and_the_reason_claims_no_substitution(self):
+        accepted, coerced, reason = validate_pair(
+            "theme", "name", "nhs-night", theme_names=("nhsd-night", "monokai")
+        )
+        self.assertFalse(accepted)
+        self.assertIsNone(coerced, "a refusal hands back nothing to store")
+        self.assertEqual(reason, "theme.name: 'nhs-night' is not a known theme")
+        self.assertNotIn("using", reason.lower(), "T-R1: reject-on-warning substitutes nothing")
+
+    def test_discovered_theme_still_applies_with_the_validators_answer(self):
+        accepted, coerced, reason = validate_pair(
+            "theme", "name", "monokai", theme_names=("nhsd-night", "monokai")
+        )
+        self.assertTrue(accepted)
+        self.assertEqual(coerced, "monokai")
+        self.assertIsNone(reason)
+
+    def test_empty_theme_names_skips_membership_and_shape_still_applies(self):
+        accepted, coerced, reason = validate_pair("theme", "name", "nhs-night", theme_names=())
+        self.assertTrue(accepted, "T-R2: no discovery is no basis to refuse — degrade, never brick")
+        self.assertEqual((coerced, reason), ("nhs-night", None))
+        shape = validate_pair("theme", "name", 5, theme_names=())
+        self.assertFalse(shape[0], "the skip is membership-only; the shape door stands")
+        self.assertEqual(shape[2], "theme.name: expected a string, got 5")
+
+    def test_membership_touches_theme_name_only(self):
+        accepted, _, reason = validate_pair("ai", "model", "not-a-theme", theme_names=("monokai",))
+        self.assertTrue(accepted, "the list is a `theme.name` contract, not a global enum")
+        self.assertIsNone(reason)
+
+    def test_a_shape_refusal_outranks_membership(self):
+        # A whitespace-only name is a SHAPE refusal first (the validator's own reset warning,
+        # verbatim) — membership never invents a second answer for a pair shape already refused.
+        accepted, _, reason = validate_pair("theme", "name", "   ", theme_names=("monokai",))
+        self.assertFalse(accepted)
+        self.assertEqual(reason, "theme.name must not be empty; reset to nhsd-night")
+
+    def test_the_boot_path_stays_membership_free(self):
+        # T-R4: `validate(raw)` — what ConfigService.load() runs — gains no membership check;
+        # a hand-edited config keeps today's loader-warn-and-render-default behaviour.
+        config, warnings = validate({"theme": {"name": "nhs-night"}})
+        self.assertEqual(config.theme.name, "nhs-night")
+        self.assertEqual(warnings, [], "boot shape-validates only, exactly as before T1")
 
 
 class OverridesTest(unittest.TestCase):

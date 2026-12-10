@@ -35,6 +35,13 @@ Per-pair rules, exactly as the owner ruled:
 * **R6** `keys.map` may ride as a structured dict: shape is validated here (the schema's
   `dict[str,str]` branch); semantics stay at MOUNT (`shell/keymap.load_keymap`), so a
   wire-unsafe entry survives apply and is refused there with the existing notification.
+* **T1** `theme.name` carries a MEMBERSHIP refusal on top of its shape (theme-membership chunk,
+  2026-12-09): the batch discovers the installed theme files ONCE (`_theme_names()` — the theme
+  service's own door, the same source the panel dropdown reads) and passes the list to every
+  `validate_pair` call, so a typo like `nhs-night` is refused and named instead of applying a
+  phantom name. An empty discovery — a missing or broken theme directory, or a raising one —
+  SKIPS the check (owner ruling T-R2, degrade-never-brick: the loader's fallback stays the
+  safety net) and is never fatal.
 * **R8** envelope `{"version": 1, "presets": [{"key": "section.key", "value": ...}]}`;
   version 1 only (marker-refusal, the `services/session.py` precedent read strict); unknown
   top-level keys warn-and-ignore (forward-compat for a later export); `_`-prefixed keys are
@@ -42,9 +49,13 @@ Per-pair rules, exactly as the owner ruled:
   parts non-empty, section a `Config` field — which is what makes C1's string-section
   `_coerce` hole unreachable through this door (the hole itself is owned by another chunk).
 
-Services stay UI-free (§2): stdlib + `nhsd.settings` + `nhsd.util` here, and the *passed*
-ConfigService — the app seam lives in `__main__.py`, which folds the returned lines into the
-existing `config_warnings` tuple (§6: one notification channel, no second framework).
+Services stay UI-free (§2): stdlib + `nhsd.settings` + `nhsd.util` at import time, and the
+*passed* ConfigService; the one sibling service this module calls — theme discovery for the
+T1 membership list — is imported *inside* that function, the in-function import the codebase
+already uses for anything a caller may never need (`__main__.py:93-95`'s boot seam, the theme
+service's own framework imports at `theme.py:201,389`). The app seam lives in `__main__.py`,
+which folds the returned lines into the existing `config_warnings` tuple (§6: one notification
+channel, no second framework).
 """
 
 from __future__ import annotations
@@ -286,16 +297,40 @@ def _retire(source: Path, target: Path) -> Optional[str]:
     return None
 
 
+def _theme_names() -> list[str]:
+    """The installed theme names, discovered ONCE per batch (T1, owner ruling T-R3).
+
+    This is the theme service's own discovery door — `ThemeService.names()`, the same source
+    the Control Panel dropdown reads (`apps/settings/view.py::_theme_names`) — so the batch is
+    validated against what the desktop can actually paint. A fresh service is cheap: one
+    `*.json` glob per theme directory plus a few small-file reads, strictly less work than one
+    panel repaint already does. The import stays inside the function (§2 keeps this module's
+    import-time set at stdlib + schema + util), and ANY failure degrades to the empty list —
+    which `validate_pair` reads as "skip the membership check" (T-R2, degrade-never-brick: a
+    broken or missing theme directory must not refuse every `theme.name` pair; the loader's
+    fallback in `services/theme.py` stays the safety net, and P1's never-fatal contract holds).
+    """
+    try:
+        from nhsd.services.theme import ThemeService  # sibling service, in-function (§2's pattern)
+
+        return list(ThemeService().names())
+    except Exception:  # noqa: BLE001 - discovery is data, never a crash (§6)
+        return []
+
+
 def _apply_pairs(entries: list, config: Config) -> tuple[list, list, list]:
     """Validate every pair through the shared door and apply the accepted ones in memory.
 
     Returns `(applied, refused, notes)` as report-ready records. A refused pair skips alone —
     one bad value never costs the rest of the batch (the same element-wise rule the session
-    loader learned in §0 P7) — and the defaults stand for everything refused (R2).
+    loader learned in §0 P7) — and the defaults stand for everything refused (R2). The door
+    is asked ONCE per batch for the theme membership list (T1) and every `validate_pair` call
+    carries it — one validator, same answer for panel and presets (R1/T-R3).
     """
     applied: list[dict] = []
     refused: list[dict] = []
     notes: list[str] = []
+    theme_names = _theme_names()  # once per batch (T1), never fatal (T-R2)
     for entry in entries:
         if not isinstance(entry, dict):
             refused.append(
@@ -357,7 +392,9 @@ def _apply_pairs(entries: list, config: Config) -> tuple[list, list, list]:
         if name in LEGACY_REFUSALS:
             refused.append({"key": name, "value": raw, "reason": LEGACY_REFUSALS[name]})
             continue
-        accepted, coerced, warning = validate_pair(section, key, raw)
+        accepted, coerced, warning = validate_pair(
+            section, key, raw, theme_names=theme_names
+        )
         if not accepted:
             refused.append({"key": name, "value": raw, "reason": warning})
             continue
