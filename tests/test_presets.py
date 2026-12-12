@@ -1,4 +1,5 @@
-"""The presets mechanism (P1 installer-wizard groundwork, 2026-12-09; +T1 theme membership).
+"""The presets mechanism (P1 installer-wizard groundwork, 2026-12-09; +T1 theme membership;
++P3 export/import engine, doors' service surface).
 
 Seven shapes, one per owner ruling cluster: the envelope reader (R8), consume-once by file
 existence with the config service's own byte discipline (R7/R11), per-pair refusal semantics
@@ -8,6 +9,12 @@ folding the summary into `config_warnings` (R9/R10). The eighth class is the T1 
 chunk (2026-12-09): the batch discovers installed theme names ONCE through the theme service's
 own door, refuses a `theme.name` typo with a reason that names the problem and claims no
 substitution, and skips the check — never fatal — when discovery answers empty or raises.
+The P3 classes (2026-12-11) pin the batch engine's SHARED-ness (E-R1: boot runs through THE
+engine once; import and boot of one file produce identical accepted/refused sets), the export
+contract (E-R4: deterministic, native JSON, `ai.api_key` stripped, no invented exclusions),
+the round trip (E-R7: the exported file, dropped at a fresh machine's pending path, lands an
+equal config through the untouched boot path), and the door reader/path discipline (E-R5: same
+envelope rules, named refusals, the user's file never retired, `~`/`~user` expansion).
 
 Every test runs inside `XDGTestCase`'s throwaway state root: nothing here ever reads or writes
 a real `~/.local/state/nhsd`, and the desktop itself is never started (the seam class patches
@@ -17,6 +24,8 @@ the app exactly the way `tests/test_cli.py::MainRunTest` does).
 from __future__ import annotations
 
 import json
+import os
+import pwd
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -24,6 +33,7 @@ from unittest import mock
 from nhsd import __main__ as nhsd_main
 from nhsd.services import presets
 from nhsd.services.config import ConfigService
+from nhsd.settings import default_config, overrides_of
 from nhsd.util import paths
 from tests.helpers import XDGTestCase
 
@@ -633,6 +643,297 @@ class MainSeamTest(PresetsTestCase):
             paths.presets_corrupt_file(),
         ):
             self.assertFalse(name.exists(), f"{name.name} appeared from nowhere")
+
+
+class BatchEngineSharedTest(PresetsTestCase):
+    """P3 E-R1: ONE batch engine — boot keeps its consume-once wrapper, the door shares it.
+
+    A second envelope parser or a second validator anywhere is the failure this chunk exists
+    to prevent, so the shared-ness is pinned two ways: boot provably runs through the public
+    engine (`apply_pending` → one `apply_pairs` call), and the same file through the boot path
+    and through the door path (`read_batch` + `apply_pairs` on a fresh default Config) yields
+    IDENTICAL accepted/refused sets — same keys, same coerced values, same reasons.
+    """
+
+    BATCH = {
+        "version": 1,
+        "presets": [
+            {"key": "theme.name", "value": "monokai"},
+            {"key": "shell.workspaces", "value": 9},  # out of range: R2 refusal
+            {"key": "ai.api_key", "value": "sk-ReadableLooking"},  # R3 rule refusal
+            {"key": "launcher.terminal_mode", "value": "line"},  # R4 mirror refusal
+            {"key": "keys.map", "value": {"close_active": "ctrl+shift+x"}},  # accepted dict
+            {"key": "nope.here", "value": 1},  # section not in the schema
+            {"key": "editor.soft_wrap"},  # no value member
+            "theme.name=monokai",  # not an object at all
+        ],
+    }
+
+    def test_boot_applies_through_the_shared_engine_exactly_once(self):
+        self.write_pending(self.BATCH)
+        service = self.load_service()
+        with mock.patch.object(presets, "apply_pairs", wraps=presets.apply_pairs) as engine:
+            presets.apply_pending(service)
+        self.assertEqual(engine.call_count, 1, "the boot wrapper calls THE engine — no second copy")
+
+    def test_import_and_boot_of_the_same_file_produce_identical_sets(self):
+        pending = self.write_pending(self.BATCH)
+        copy = self.env_root / "door-copy.json"
+        copy.write_bytes(pending.read_bytes())  # byte-identical batch, two doors
+        presets.apply_pending(self.load_service())
+        report = self.report()
+        boot_applied = {row["key"]: row["value"] for row in report["applied"]}
+        boot_refused = {row["key"]: row["value"] for row in report["refused"]}
+        entries, fatal, notes = presets.read_batch(copy)
+        self.assertIsNone(fatal)
+        applied, refused, _pair_notes = presets.apply_pairs(entries, default_config())
+        self.assertEqual({row["key"]: row["value"] for row in applied}, boot_applied)
+        self.assertEqual({row["key"]: row["value"] for row in refused}, boot_refused)
+        # The refusal REASONS are the engine's own, verbatim in both doors (one validator):
+        report_reasons = {row["key"]: row["reason"] for row in report["refused"]}
+        engine_reasons = {row["key"]: row["reason"] for row in refused}
+        self.assertEqual(engine_reasons, report_reasons)
+
+
+class ExportEnvelopeTest(PresetsTestCase):
+    """E-R4: the export is the current desktop honestly — one stripped field, no invented list."""
+
+    def source(self) -> ConfigService:
+        service = self.load_service()
+        cfg = service.config
+        cfg.theme.name = "monokai"
+        cfg.shell.workspaces = 4
+        cfg.ai.enabled = True
+        cfg.keys.map = {"close_active": "ctrl+shift+x"}
+        cfg.ai.api_key = "sk-HandCarried"  # a hand-edited config CAN carry it; boot keeps it
+        service.save()
+        return self.load_service()  # the source machine's own boot parity
+
+    def test_envelope_is_version_one_deterministic_and_native_json(self):
+        service = self.source()
+        envelope = presets.export_envelope(service.config)
+        self.assertEqual(envelope["version"], presets.PRESETS_VERSION)
+        keys = [pair["key"] for pair in envelope["presets"]]
+        self.assertEqual(keys, sorted(keys), "deterministic order (E-R4)")
+        self.assertEqual(presets.export_envelope(service.config), envelope, "two exports identical")
+        by_key = {pair["key"]: pair["value"] for pair in envelope["presets"]}
+        self.assertIs(by_key["ai.enabled"], True, "native JSON bool, not a string")
+        self.assertEqual(by_key["shell.workspaces"], 4)
+        self.assertEqual(by_key["keys.map"], {"close_active": "ctrl+shift+x"}, "structured dict")
+
+    def test_ai_api_key_is_stripped_even_though_the_config_carries_it(self):
+        service = self.source()
+        self.assertEqual(overrides_of(service.config)["ai"]["api_key"], "sk-HandCarried")
+        envelope = presets.export_envelope(service.config)
+        keys = {pair["key"] for pair in envelope["presets"]}
+        self.assertNotIn("ai.api_key", keys, "E-R4's ONE exception is enforced here")
+        self.assertNotIn(presets.EXPORT_STRIPPED, keys)
+        carried = [pair for pair in envelope["presets"] if pair["key"].startswith("ai.")]
+        self.assertEqual(len(carried), len(overrides_of(service.config)["ai"]) - 1,
+                         "exactly one ai field fewer: the secret, nothing else (E-R4)")
+
+    def test_no_other_field_is_excluded_the_mirror_rides_and_the_engine_refuses_it(self):
+        # E-R4 forbids invented exclusion lists: `launcher.terminal_mode` is a real override
+        # after a boot, so the export carries it — and the shared engine refuses it exactly as
+        # boot does (R4), naming the mirror. Review-at-import is the human check, not a policy.
+        service = self.load_service()
+        service.config.terminal.mode = "line"
+        service.save()
+        fresh = self.load_service()  # `_sanitise` re-arms the mirror at this load
+        pairs = presets.export_envelope(fresh.config)["presets"]
+        keys = {pair["key"] for pair in pairs}
+        self.assertIn("launcher.terminal_mode", keys)
+        applied, refused, _notes = presets.apply_pairs(list(pairs), default_config())
+        self.assertEqual([row["key"] for row in refused], ["launcher.terminal_mode"])
+        self.assertIn("terminal.mode", refused[0]["reason"])
+
+
+class ExportWriteTest(PresetsTestCase):
+    """E-R5 write discipline: atomic, 0600, parents created 0700 (the wizard's rule), no temp."""
+
+    def test_write_lands_private_and_creates_a_missing_parent(self):
+        service = self.load_service()
+        service.config.theme.name = "monokai"
+        target = self.env_root / "fresh-dir" / "carried.json"
+        count, failure = presets.write_export(service.config, target)
+        self.assertIsNone(failure)
+        self.assertEqual(count, 1)
+        self.assertEqual(oct(target.stat().st_mode & 0o777), oct(0o600))
+        self.assertEqual(oct(target.parent.stat().st_mode & 0o777), oct(0o700))
+        self.assertEqual(sorted(p.name for p in target.parent.iterdir()), ["carried.json"],
+                         "the atomic writer leaves no temp behind")
+        document = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(document["version"], 1)
+        self.assertTrue(target.read_text(encoding="utf-8").endswith("\n"), "§6's trailing newline")
+
+    def test_an_impossible_target_is_a_named_failure_never_a_raise(self):
+        blocker = self.env_root / "blocker"
+        blocker.write_text("not a directory", encoding="utf-8")
+        service = self.load_service()
+        count, failure = presets.write_export(service.config, blocker / "x.json")
+        self.assertEqual(count, 0)
+        self.assertIn("cannot create the directory", failure)
+        self.assertEqual(blocker.read_text(encoding="utf-8"), "not a directory", "untouched")
+
+
+class DoorReadTest(PresetsTestCase):
+    """E-R5 read rules: the SAME envelope rules as boot, the door's own retirement discipline."""
+
+    def door_file(self, raw: bytes) -> Path:
+        target = self.env_root / "door.json"
+        target.write_bytes(raw)
+        return target
+
+    def test_corrupt_versions_and_bytes_are_named_refusals_that_keep_the_file_whole(self):
+        cases = [
+            (json.dumps({"version": 2, "presets": []}).encode("utf-8"), "version 2"),
+            (b'{"version": 1, "presets": []}\xff\xfe', "not valid UTF-8"),
+            (b'{"version": 1, "presets": [{"key": "shell.clock_seconds", "value": NaN}]}', "NaN"),
+            (b"{not json at all", "invalid JSON"),
+            (b'"just a string"', "expected a JSON object"),
+            (json.dumps({"version": 1, "presets": "x"}).encode("utf-8"), "'presets' must be a list"),
+        ]
+        for raw, needle in cases:
+            with self.subTest(needle=needle):
+                target = self.door_file(raw)
+                entries, fatal, notes = presets.read_batch(target)
+                self.assertIsNone(entries, "a fatal read carries no pairs onward")
+                self.assertIn(needle, fatal)
+                self.assertIn("nothing applied", fatal)
+                self.assertEqual(target.read_bytes(), raw, "the door NEVER retires or rewrites")
+                self.assertFalse(paths.presets_corrupt_file().exists(),
+                                 "boot's corrupt-retirement is not the door's discipline")
+                self.assertFalse(paths.presets_file().exists(), "no boot path touched")
+
+    def test_oversize_is_refused_at_the_same_cap_as_boot(self):
+        target = self.door_file(
+            json.dumps(
+                {"version": 1, "presets": [], "_pad": "x" * presets.MAX_PRESETS_BYTES}
+            ).encode("utf-8")
+        )
+        entries, fatal, _notes = presets.read_batch(target)
+        self.assertIsNone(entries)
+        self.assertIn(f"exceeds the {presets.MAX_PRESETS_BYTES} byte limit", fatal)
+        self.assertTrue(target.is_file(), "kept, whole")
+
+    def test_unknown_top_level_keys_warn_and_the_comment_slots_stay_silent(self):
+        target = self.env_root / "w.json"
+        target.write_text(
+            json.dumps(
+                {"version": 1, "_note": "reader keeps this legal", "future_block": 1, "presets": []}
+            ),
+            encoding="utf-8",
+        )
+        entries, fatal, notes = presets.read_batch(target)
+        self.assertIsNone(fatal)
+        self.assertEqual(entries, [])
+        self.assertIn("presets: unknown top-level key 'future_block' (ignored)", notes)
+        self.assertFalse(any("_note" in note for note in notes))
+
+    def test_a_missing_file_is_a_named_refusal_never_an_exception(self):
+        entries, fatal, _notes = presets.read_batch(self.env_root / "nope.json")
+        self.assertIsNone(entries)
+        self.assertIn("cannot read", fatal)
+
+
+class DoorPathTest(XDGTestCase):
+    """E-R5 door UX: the default path, `~` and `~user` — explicitly NOT config validation."""
+
+    def test_blank_input_takes_the_home_default(self):
+        self.assertEqual(presets.default_export_path(), paths.home_dir() / "nhsd-presets.json")
+        self.assertEqual(presets.door_path(""), presets.default_export_path())
+        self.assertEqual(presets.door_path("   "), presets.default_export_path())
+        self.assertEqual(presets.PRESETS_EXPORT_NAME, "nhsd-presets.json")
+
+    def test_tilde_tildeuser_and_absolute_paths_are_resolved_as_typed(self):
+        self.assertEqual(presets.door_path("~/x.json"), paths.home_dir() / "x.json")
+        entry = pwd.getpwuid(os.getuid()).pw_dir
+        self.assertEqual(presets.door_path(f"~{Path(entry).name}/y.json"), Path(entry) / "y.json")
+        self.assertEqual(presets.door_path("/abs/z.json"), Path("/abs/z.json"))
+        # A relative door path stays relative (the desktop's cwd, like every in-app file name):
+        self.assertEqual(presets.door_path("sub/q.json"), Path("sub/q.json"))
+
+    def test_this_expansion_is_door_ux_not_schema_validation(self):
+        # The schema keeps its strict rule side by side — a relative CONFIG path value is still
+        # refused by `validate` (E-R5's named boundary; proof lives in test_settings.py, pinned
+        # here so nobody "unifies" the two by stripping validation from the door leg).
+        from nhsd.settings import validate
+
+        _config, warnings = validate({"files": {"root": "relative/not/allowed"}})
+        self.assertTrue(any("absolute path" in warning for warning in warnings), warnings)
+
+
+class RoundTripTest(PresetsTestCase):
+    """E-R7: an exported file, dropped on ANOTHER machine at the pending path, round-trips.
+
+    The boot path is UNTOUCHED by this chunk — that is the claim — so the proof runs it exactly
+    as `__main__.py` does: write pending → `apply_pending` → the next boot's loaded overrides
+    equal the source's (modulo E-R4's one stripped field; the refused mirror re-arms at load,
+    which is what makes the comparison a BOOT comparison, not an in-memory one — probe-verified
+    in the delivery report).
+    """
+
+    def strip(self, overrides: dict) -> dict:
+        out = {}
+        for section, block in overrides.items():
+            block = {k: v for k, v in block.items() if f"{section}.{k}" != presets.EXPORT_STRIPPED}
+            if block:
+                out[section] = block
+        return out
+
+    def test_export_dropped_as_pending_boots_an_equal_config(self):
+        source = self.load_service()
+        cfg = source.config
+        cfg.theme.name = "monokai"
+        cfg.shell.workspaces = 4
+        cfg.terminal.mode = "line"  # the mirror rides the batch and is refused by rule (R4)
+        cfg.files.max_entries = 1234
+        cfg.editor.soft_wrap = True
+        cfg.keys.map = {"close_active": "ctrl+shift+x"}
+        cfg.ai.api_key = "sk-HandCarried"  # must not cross the machine boundary
+        self.assertTrue(source.save())
+        source_boot = self.load_service()  # the source machine's own boot parity
+        exported = self.env_root / "carried.json"
+        count, failure = presets.write_export(source_boot.config, exported)
+        self.assertIsNone(failure, failure)
+        self.assertGreater(count, 0)
+
+        # "another machine": the source's config file is gone, only the dropped batch exists.
+        paths.config_file().unlink(missing_ok=True)
+        pending = paths.presets_file()
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.write_bytes(exported.read_bytes())  # byte-identical drop
+        target = self.load_service()
+        lines = presets.apply_pending(target)  # the UNTOUCHED boot path
+        report = self.report()
+        self.assertEqual([row["key"] for row in report["refused"]], ["launcher.terminal_mode"],
+                         "the mirror is the ONLY refusal — E-R7's clean round trip")
+        self.assertIn(self.summary(len(report["applied"]), 1), lines)
+        self.assertTrue(paths.presets_applied_file().is_file(), "consumed like any boot batch")
+        written = json.loads(self.config_path().read_text(encoding="utf-8"))
+        self.assertNotIn("api_key", written.get("ai", {}), "the secret never crossed (E-R4/R3)")
+        reloaded = self.load_service()  # target's NEXT boot: `_sanitise` re-arms the mirror
+        self.assertEqual(
+            self.strip(overrides_of(reloaded.config)),
+            self.strip(overrides_of(source_boot.config)),
+        )
+
+    def test_a_defaults_only_export_boots_as_a_clean_empty_batch(self):
+        # Nothing overridden: the envelope is empty, the boot path consumes it and writes NO
+        # config file (P1's zero-applied rule, now reachable through an export too).
+        source = self.load_service()
+        exported = self.env_root / "empty.json"
+        count, failure = presets.write_export(source.config, exported)
+        self.assertIsNone(failure)
+        self.assertEqual(count, 0)
+        paths.config_file().unlink(missing_ok=True)
+        pending = paths.presets_file()
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.write_bytes(exported.read_bytes())
+        service = self.load_service()
+        lines = presets.apply_pending(service)
+        self.assertEqual(lines, [self.summary(0, 0)])
+        self.assertFalse(self.config_written(), "zero applied means no file appears")
 
 
 if __name__ == "__main__":

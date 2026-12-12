@@ -3064,8 +3064,8 @@ amendment via later-rulings) → P3 export/import → WindowSettings.sizes
 Baseline eaa9600 (T1). Installer-side chunk: NEW `tools/wizard.py` + the `install.sh` hook, ZERO
 `nhsd/` changes, `app.py` 210/210 untouched, no new desktop CLI flag, no `debian/` change, no new
 dependency anywhere. Suite of record: 2430 + 35 + 6 − 0 − 0 renames = **2471 predicted OK
-(skipped=2, the same two named conditionals in untouched files); measured run pending at delivery.**
-Every targeted run used explicit `.venv/bin/python`.
+(skipped=2, the same two named conditionals in untouched files) — CONFIRMED idle+alone
+on solaris: Ran 2471 tests in 4085.050s, explicit .venv/bin/python, zero flakes.
 
 Delivered (five paths + this entry):
 
@@ -3194,3 +3194,180 @@ the fresh write-confirm declines — exit 0, no file. Note for the owner's run: 
 `ESC O A/B/C/D`, so a harness that sends `ESC [ A` looks like Esc — that is a wire fact, not a bug here.
 
 Next: P3 export/import (presets round-trip UI) → `WindowSettings.sizes` → the `.bashrc`/PS1 editor.
+
+
+## 2026-12-11 — P3: presets export/import doors (installer-wizard groundwork 3/4)
+
+Baseline 7d1522c (P2), verified live before any edit: main + testing, both remotes, tree clean,
+on testing. Desktop-side chunk: the two doors attach inside the Control Panel per E-R6 — `app.py`
+210/210 UNTOUCHED, `__main__.py` untouched, `install.sh` untouched, `tools/wizard.py` untouched,
+no palette entry, no new app, no new keybinding (so no pty obligation — the pilot-harness dialog
+tests are the file's own standard), no new dependency, no `debian/` change. The envelope FORMAT
+is P1's, version 1, unchanged. Suite of record: 2471 + 30 − 0 − 0 renames = **2501 predicted OK
+(skipped=2, the same two named conditionals in untouched files) — CONFIRMED idle
+on solaris: Ran 2501 tests in 5256.649s, explicit .venv/bin/python, zero flakes.
+
+Delivered (seven paths + this entry):
+
+- nhsd/services/presets.py (447 → 597): E-R1 — `_apply_pairs` promoted to the public batch
+  engine `apply_pairs(entries, config)` (body UNCHANGED, boot's `_consume` call site swapped;
+  boot keeps its consume-once rename/report wrapper around it — the wrapper, not the engine, is
+  what makes a boot batch one-shot). One envelope parser: `_read_batch` returns the fatal-core
+  text + a file-retirable flag; the boot `_read` composes P1's exact tails ("kept as
+  presets.corrupt.json…" / "nothing applied") — every boot-facing string byte-identical — and
+  `read_batch` (the door reader) composes its own ("… the file stays as it is"): same version-1
+  / warn-and-ignore / `_`-slots / 256 KB cap / NaN rules, zero renaming of the user's file.
+  E-R4/E-R5 service surface: `PRESETS_EXPORT_NAME`/`default_export_path` (~/nhsd-presets.json),
+  `door_path` (`~`/`~user` expand — door UX, NOT config validation), `export_envelope`
+  (overrides_of flattened, sorted section-then-key, native JSON values, `EXPORT_STRIPPED =
+  "ai.api_key"` the ONE rule-strip), `write_export` → `_write_json_atomic` (factored from P1's
+  `_write_report`: temp-in-target-dir + fsync + chmod 0600 + `os.replace`, temp unlinked on
+  failure; missing parent created 0700 — the wizard's `write_batch` discipline, which E-R7's
+  fresh machine needs), any residual OSError a named line, never a raise (§6).
+- nhsd/apps/settings/view.py (1673 → 2104): the doors. `PaneEntry` kind "door"; `_build_entries`
+  appends `category.doors` at the same seam the appearance themes-dir line uses; doors render as
+  `SettingRow` lines (selectable, cursor-reachable, right-click inert through the reset handler's
+  existing kind filter) answered by `on_list_view_selected` → `_open_door`. Export chain:
+  `PromptScreen` path (blank = default, confirmed — see deviation 2) → existing file →
+  `ChoiceScreen` where `enter` answers the FIRST option KEEP (P2 W-R5's decline-default) →
+  worker → `write_export`. Import chain: `PromptScreen` → worker `read_batch` off-loop →
+  `PresetReviewScreen` (new family-shaped modal, the `ModelPickerScreen` precedent: ModalScreen,
+  one bordered box, CLASS-level priority bindings y/n/enter/esc, every pair listed in a
+  `VerticalScroll` — no cap, the arrows answer the container's own scroll bindings, file data
+  control-stripped + markup-escaped §9) which states the armed `ai.enabled` line + effective
+  base_url + the owner's literal "check carefully before proceeding" → confirm runs
+  `presets.apply_pairs` on the LIVE config (E-R1 shared) then the panel's own single
+  `self._persist()` (one `ConfigService.save()` for the batch, changed-signal fan-out as today);
+  decline does zero setattrs/saves/renames. Outcome records: `view.last_export`/`view.last_import`
+  (the `changes`/`rejected`/`last_persist` precedent), applied pairs appended to `changes`,
+  refused reasons to `rejected`, and the result NAMES each non-live knob by the panel's own
+  `_APPLIES` table — restart/new-window/new-launch buckets, `keys.map` under restart honestly
+  (its semantics stay at `WorkspaceScreen.on_mount`, workspace.py:342; `_on_config_changed`
+  511-534 never re-arms the keymap; no hot-reload invented, E-R2).
+- nhsd/apps/settings/categories.py (317 → 352): `Category.doors` field (additive, default `()` —
+  data only, no Textual import) and the rail's 11th category "presets": no schema refs (the
+  coverage partition sees nothing new — pinned untouched by the coverage test), two honest doors,
+  placeholder lines stating the file contract (drop-at-state-root applies once at boot, §9 never
+  exports an API key, restart naming).
+- nhsd/settings.py (+2 −2, DOCSTRING ONLY): E-R8(a) — `validate_pair`'s "strings strip" claim
+  corrected to reality: the `_coerce` str branch returns strings VERBATIM (measured, settings.py
+  `_coerce`/`_colour` :1024-1031 — only colours strip-and-lower there), so a padded value fails
+  its shape gate honestly rather than being trimmed into acceptance.
+- nhsd/shell/actions.py (429, one line): E-R8(b) — the C4-block comment's false cite
+  `architecture/CHANGELOG.md` → root `CHANGELOG.md` (the line that carried from C5 as :271 sits
+  at :270 in the live file; verified `architecture/CHANGELOG.md` does not exist, root
+  `CHANGELOG.md` does).
+- tests/test_presets.py (639 → 940): 30 → **46** (+16, six new classes; P1/T1's 30 UNTOUCHED =
+  the refactor's proof). BatchEngineShared 2 (boot calls THE engine exactly once; import and boot
+  of one byte-identical file yield identical accepted AND refused key/value sets and verbatim
+  reasons — E-R1's pin), ExportEnvelope 3 (version-1 shape, determinism, native JSON incl. the
+  structured keys.map dict; api_key stripped though the config carries it; NO other exclusion —
+  the mirror rides and the engine refuses it by rule), ExportWrite 2 (0600 file, 0700 created
+  parent, no temp left; impossible target a named failure), DoorRead 4 (six corrupt classes →
+  named refusals with the file bytes kept whole and no corrupt-retirement; oversize at boot's
+  cap; unknown top-level warns/`_`-slots silent; missing file named never raised), DoorPath 3
+  (blank → default; `~`, `~user`, absolute, relative verbatim; side-by-side pin that the SCHEMA
+  still refuses relative config paths — the two rules stay separate on purpose), RoundTrip 2
+  (E-R7: export → byte-identical drop at a fresh machine's pending path → the UNTOUCHED boot
+  path → sole refusal the named mirror → next-boot overrides equal, no api_key ever crosses;
+  defaults-only export → 0/0, no config file appears).
+- tests/test_settings_app.py (1873 → 2264): 70 → **84** (+14; all 70 pre-existing UNTOUCHED).
+  +1 dispatch pin in SchemaDrivenRowsTest (every declared door answers `_open_door` with a real
+  `_{action}_door` method; doors never name schema fields) and the new `PresetDoorsFlowTest` (13,
+  the file's own harness pattern duplicated exactly as `FloorSizeDesktopTest`/`PaneResilienceTest`
+  duplicate theirs — full desktop, sandboxed XDG, cursor-and-key pilot flows): pane offers two
+  selectable door lines with inert prose; export blank→confirm→default writes the envelope 0600
+  no-temp; over an existing file enter keeps (SENTINEL bytes survive) and `r` replaces; esc cancels
+  at every step, zero writes; import decline = zero change/writes/renames (live values untouched,
+  source bytes identical, no state-root files appeared); confirm = live apply, panel-identical
+  `changes`, ONE `service.save()` (mock-count 1), `app.theme` repaint proves the changed-signal
+  fan-out, config holds exactly the applied overrides, source file never retired; the AI review
+  states the armed door + base_url + the owner's phrase and declining leaves `ai.enabled` false,
+  confirming carries the R5 armed-note; restart/new-window knobs NAMED (`keys.map` + 
+  `shell.show_clock` in restart, `files.scan_batch` in new-window — never claimed live); api_key
+  pair refused by rule, never persisted; corrupt file a named refusal with no review; empty batch
+  named, zero effect; right-click on a door inert.
+
+Recon (as step one): the panel's structure hosts action doors cleanly — `_build_entries` already
+appends view-side specials per category (the appearance line, the theme picker entries) and
+`on_list_view_selected` already dispatches by `PaneEntry.kind`, so the door is the third such
+kind, not a new structure (no STOP). `keys.map` imported mid-session TODAY (measured, cited):
+`load_keymap` + `App.set_keymap` run once at `WorkspaceScreen.on_mount` (workspace.py:342-343)
+and `_on_config_changed` (511-534) re-arms clock/sweep/theme/workspaces/layout-switcher only —
+the map reaches Textual at the next mount (boot, or the desktop's own restart path), never at
+config-change; the door names that instead of pretending. The export probe (two runs, findings
+in the report) established: `overrides_of` → pairs → the boot reader lands an EQUAL config when
+compared at boot parity (the refused `launcher.terminal_mode` re-arms via `_sanitise` at the
+target's next load — an in-memory comparison would lie by one field), and a hand-carried
+`ai.api_key` survives in the source's OWN file (boot keeps hand-edits, P1 R3's domain) so the
+strip must live on the export side — it does, and R3 still refuses it on the import side behind
+it (defence in depth, E-R4).
+
+Targeted runs (idle board, ledger alone; explicit `.venv/bin/python`): the nine briefed files in
+one batch — `test_presets` 46 + `test_settings` 67 + `test_settings_app` 84 + `test_keymap` 38 +
+`test_services` 33 + `test_cli` 14 + `test_paths` 19 + `test_architecture` 66 + `test_i18n` 41
+(by arithmetic; the file's names carry digits) = **Ran 408 tests in 904.8s, OK — zero failures,
+zero errors, zero skips**, exactly the predicted 378 + 30. Earlier isolated passes: `test_presets`
+46 OK standalone twice (0.4 s each), `PresetDoorsFlowTest` 13 OK across three batches (one 2-test
+282 s, one 5-test 271 s, the rest inside the batch run). No known flake fired: `test_wm`,
+`RegionInlineFlow`, `SearchReplacePerf`, calculator `GridLayout` are not in this chunk's targeted
+set and were not run — the suite of record covers them. Guards retargeted: **none**. Nothing
+weakened, deleted or renamed; `RESERVED_PANEL_FIELDS`' equality pin, the coverage partition test,
+the four-flag CLI pin and `app.py` 210/210 all passed untouched (architecture 66/66).
+
+Arithmetic: 2471 (suite of record at 7d1522c) + 16 + 14 − 0 removed − 0 renames = **predicted
+2501 OK (skipped=2)**; measured full-suite run pending — the owner runs it after this report and
+amends this line before commit.
+
+Deviations (disclosed; none weakens a ruling or a guard):
+
+1. **Test delta +30, above the briefed ~18–28.** Each E-clause carries its own named pin (the
+   brief's own list — shared-parity, round-trip, api_key strip, version/corrupt, size cap,
+   decline-zero, confirm-applied, ai warning, existing-file — is 9 claims; the extra pins are the
+   determinism/native-JSON/no-invented-exclusion halves of E-R4, the door-path expansion of E-R5,
+   the new-window/new-launch naming of E-R2 and the inertness/skips of the pane shape) and the
+   overshoot is carried openly rather than dropping cases to fit, P2 deviation-#4 style.
+2. **Blank door-path answer is confirmed, not guessed.** `PromptScreen` answers Esc and
+   empty-enter with the SAME `""` (its shipped contract since P2 — the run-dialog relies on it);
+   so a blank answer passes a `ConfirmScreen` naming the default path before the door acts.
+   A typed path is explicit intent and skips the step; cancel therefore answers at both steps.
+   (Caught as a test failure, fixed in the product to the safe reading, not the convenient one.)
+3. **The E-R7 equality is boot-parity, not in-memory.** Probed: an in-memory comparison lies by
+   exactly the refused mirror pair (`launcher.terminal_mode` re-arms at load). The test therefore
+   asserts source-reloaded overrides == target-reloaded overrides modulo E-R4's strip — which is
+   what "droppable on another machine" operationally means. Named here, not hidden in the test.
+4. **The import door writes no `presets-report.json`.** The report is boot's handled-marker for
+   consume-once (R7); the door has no consume-once state and its review/result already names every
+   outcome in the panel's channels (`last_import`, notifications). Not in the rulings either way;
+   if the owner wants a door report file it is one call at `_import_review_answered`'s end.
+
+Self-resolved questions (the rulings are silent; each answer is now visible in the code):
+
+5. **`keys.map` bucket.** It has no `_APPLIES` entry (never a panel row), and `_APPLIES.get`'s
+   documented default IS `RESTART` — the same conservative answer `build_rows` gives it — so no
+   new table entry was invented and the door names it through the existing rule.
+6. **Review scroll.** `VerticalScroll` carries 8.2.8's own up/down/pageup/pagedown bindings
+   (measured: `containers.py:48-58`), and the dialog's answers are class-level `priority`
+   bindings (the ChoiceScreen instance-bindings lesson), so "lists every pair" holds at any
+   batch size without a second selection system.
+7. **Duplicate keys in an imported batch** behave exactly as boot's P1 ruling (last-wins, both
+   reported) — same engine, same answer; no door-side special case.
+
+Noticed-not-touched: the rail has 11 categories but the digits pin stays 1–9 (C1's "keys" was
+already the 10th; the coverage invariant never promised digit coverage — a digit-reach decision
+is the owner's, not this chunk's). `tools/wizard.py` carries a stdlib-only verbatim copy of the
+envelope BUILDER (W-R1 forbids importing nhsd there — E-R1's one-parser rule is an nhsd-internal
+rule; the wizard-side drift guard is P2's schema-mirror test, untouched). The `WindowSettings.sizes`
+schema hole, the `_coerce` string-section hole, keys.map panel UI, palette entries for these
+doors, and the notifications-panel gaps all stay where the brief parked them.
+
+Hand-verify (owner, live): open the Control Panel → Presets; export to the default (watch
+`~/nhsd-presets.json` land 0600, read it — it is the current desktop, minus any api key);
+export again over the file (enter keeps, `r` replaces); import a batch carrying
+`ai.enabled=true` (the review must state the armed door, the base_url and the exact phrase —
+then decline and confirm nothing moved); import a valid batch and relaunch (panel values live,
+`keys.map` re-mapped at mount, result's restart list honest); drop an exported file at
+`~/.local/state/nhsd/presets.json` on another box → boot applies it once exactly as the wizard's
+batch does (E-R7 end-to-end on real machines).
+
+Next: `WindowSettings.sizes` schema chunk → the `.bashrc`/PS1 editor.

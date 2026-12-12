@@ -267,7 +267,7 @@ def app_open_binding(app_id: str, key: str) -> Binding:
 # -- the help surface (C4): the derivation `widgets/keyhelp.py` retired with -----------------
 #
 # Three pieces, moved whole rather than rewritten, because four guard tests read this table and the
-# post-P23 rule it exists to enforce (`architecture/CHANGELOG.md` 2026-12-01: "the help overlay is
+# post-P23 rule it exists to enforce (root `CHANGELOG.md` 2026-12-01: "the help overlay is
 # now DERIVED, not hand-typed"): a key the desktop does not bind may not be advertised here, and a
 # binding the desktop has may not go undocumented. The sources are handed in — see the module note.
 

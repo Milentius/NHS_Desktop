@@ -59,11 +59,14 @@ from nhsd.apps.settings.view import (
     NEW_WINDOW,
     RESTART,
     ModelPickerScreen,
+    PresetReviewScreen,
     SettingsView,
+    SettingRow,
     build_rows,
 )
 from nhsd.services.config import ConfigService
 from nhsd.services import ai as ai_service_module
+from nhsd.services import presets as presets_service
 from nhsd.services.ai import AiError, AiErrorKind, AiState, AiStatus
 from nhsd.settings import (
     COLOR_SYSTEM_CHOICES,
@@ -72,7 +75,7 @@ from nhsd.settings import (
     ThemeSettings,
     default_config,
 )
-from nhsd.widgets.dialog import ConfirmScreen, PromptScreen
+from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
 from nhsd.shell.workspace import WorkspaceScreen
 from tests.helpers import wait_until
 
@@ -275,6 +278,34 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         from nhsd.apps.settings import view as settings_view
 
         self.assertEqual(settings_view._APPLIES.get(("nope", "nope"), RESTART), RESTART)
+
+    def test_every_declared_door_is_answered_by_the_view(self):
+        """P3 E-R6: `doors` is a dispatch table, not decoration. A declared door id must have
+        its `_…_door` method on the view (the same 'a setting cannot be neither shown nor
+        declared' honesty rule the categories table runs on, applied to actions), and the
+        Presets category must exist with exactly the two shipped doors."""
+        from nhsd.apps.settings import view as settings_view
+
+        presets_category = next(c for c in CATEGORIES if c.id == "presets")
+        self.assertEqual(
+            tuple(action for action, _label in presets_category.doors), ("export", "import")
+        )
+        for category in CATEGORIES:
+            for action, label in category.doors:
+                self.assertTrue(label, f"{category.id}/{action}: a door needs its label msgid")
+                self.assertTrue(
+                    hasattr(settings_view.SettingsView, f"_{action}_door"),
+                    f"door '{action}' declared but answered nowhere",
+                )
+        # Doors are actions, not settings: none may masquerade as a schema ref.
+        cfg_fields = {
+            f"{sf.name}.{f.name}"
+            for sf in dataclasses.fields(Config)
+            for f in dataclasses.fields(getattr(Config(), sf.name))
+        }
+        for category in CATEGORIES:
+            for action, _label in category.doors:
+                self.assertNotIn(action, cfg_fields)
 
 
 class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
@@ -1867,6 +1898,366 @@ class FloorSizeDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(persisted, "the override did not persist at the floor size")
         written = json.loads((self.root / "config" / "nhsd" / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(written, {"shell": {"show_hostname": False}})
+
+
+class PresetDoorsFlowTest(unittest.IsolatedAsyncioTestCase):
+    """P3: the export/import doors through the real desktop (E-R2/E-R3/E-R5/E-R6/E-R7).
+
+    The harness is `SettingsDesktopTest`'s own pattern verbatim (the file's precedent: this
+    class duplicates `asyncSetUp`/`_open_settings`/`_type` exactly as `FloorSizeDesktopTest`
+    and `PaneResilienceTest` duplicate theirs — full desktop, sandboxed XDG roots, pilot
+    drivers, nothing mocked below the dialog surface except where a call-count IS the claim).
+    Every flow drives the pane the way a keyboard user does: category, cursor, `enter`, then
+    the dialog's own keys.
+    """
+
+    size = (100, 30)
+
+    async def asyncSetUp(self) -> None:
+        from tests.helpers import close_nhsd_handlers
+
+        close_nhsd_handlers()
+        self.addCleanup(close_nhsd_handlers)
+        self._tmp = tempfile.mkdtemp(prefix="nhsd-p3doors-")
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        self.root = Path(self._tmp)
+        self.env = isolated_env(self.root)
+        self.patches = mock.patch.dict(os.environ, self.env, clear=False)
+        self.patches.start()
+        self.addCleanup(self.patches.stop)
+        self.app = NhsdApp()
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.workspace: WorkspaceScreen = self.app.screen
+        self.addAsyncCleanup(self._close)
+
+    async def _close(self) -> None:
+        try:
+            await self._session.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover
+            pass
+
+    async def _open_settings(self) -> SettingsView:
+        await self.workspace.context.open_app("settings")
+        await self.pilot.pause()
+        view = self.workspace.window_manager.record_for_app("settings").content
+        self.assertIsInstance(view, SettingsView)
+        return view
+
+    async def _type(self, text: str) -> None:
+        for char in text:
+            await self.pilot.press(_character_to_key(char))
+
+    async def _go_door(self, view: SettingsView, action: str) -> None:
+        """Cursor onto one door line of the Presets pane and `enter` — the user's route."""
+        await view.select_category("presets")
+        await self.pilot.pause()
+        index = next(
+            i
+            for i, entry in enumerate(view.pane_entries())
+            if entry.kind == "door" and entry.value == action
+        )
+        listing = view.query_one("#settings-list", ListView)
+        listing.index = index
+        await self.pilot.press("enter")
+        await self.pilot.pause()
+
+    def _write_batch(self, name: str, document=None, *, raw: bytes | None = None) -> Path:
+        target = self.root / name
+        if raw is not None:
+            target.write_bytes(raw)
+        else:
+            target.write_text(json.dumps(document), encoding="utf-8")
+        return target
+
+    def _config_file(self) -> Path:
+        return self.root / "config" / "nhsd" / "config.json"
+
+    async def _answer_prompt_with(self, path: Path) -> None:
+        self.assertIsInstance(self.app.screen, PromptScreen)
+        await self._type(str(path))
+        await self.pilot.press("enter")
+        await self.pilot.pause()
+
+    async def _wait_review(self) -> PresetReviewScreen:
+        settled = await wait_until(
+            lambda: isinstance(self.app.screen, PresetReviewScreen), self.pilot, timeout=10
+        )
+        self.assertTrue(settled, "the review screen never opened")
+        return self.app.screen
+
+    def _review_text(self, screen: PresetReviewScreen) -> str:
+        listing = screen.query_one("#presets-review-list")
+        return " | ".join(str(child.content) for child in listing.children)
+
+    # -- the pane ------------------------------------------------------------------------
+
+    async def test_the_presets_pane_offers_the_two_doors_as_selectable_lines(self) -> None:
+        view = await self._open_settings()
+        await view.select_category("presets")
+        entries = view.pane_entries()
+        doors = [e for e in entries if e.kind == "door"]
+        self.assertEqual([d.value for d in doors], ["export", "import"])
+        listing = view.query_one("#settings-list", ListView)
+        children = list(listing.children)
+        for index, entry in enumerate(entries):
+            if entry.kind == "door":
+                self.assertIsInstance(children[index], SettingRow, "a door answers the mouse apart")
+                self.assertFalse(children[index].disabled, "doors are selectable, headers are not")
+            elif entry.kind == "info":
+                self.assertTrue(children[index].disabled, "the blurb lines stay inert prose")
+        self.assertEqual(view._first_selectable(), next(
+            i for i, e in enumerate(entries) if e.kind == "door"
+        ), "the cursor lands ON a door, not on the placeholder lines")
+
+    # -- the export door -------------------------------------------------------------------
+
+    async def test_export_blank_answer_writes_the_default_path_after_confirming(self) -> None:
+        view = await self._open_settings()
+        view._config.theme.name = "monokai"  # one honest override to carry
+        await self._go_door(view, "export")
+        self.assertIsInstance(self.app.screen, PromptScreen)
+        await self.pilot.press("enter")  # blank = "use the default" — confirmed, never guessed
+        await self.pilot.pause()
+        self.assertIsInstance(self.app.screen, ConfirmScreen)
+        await self.pilot.press("enter")  # yes
+        settled = await wait_until(lambda: view.last_export is not None, self.pilot, timeout=10)
+        self.assertTrue(settled, "the export worker never answered")
+        self.assertIsNone(view.last_export["failure"])
+        target = self.root / "nhsd-presets.json"
+        self.assertEqual(view.last_export["path"], str(target))
+        self.assertTrue(target.is_file())
+        document = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(document["version"], 1)
+        self.assertIn({"key": "theme.name", "value": "monokai"}, document["presets"])
+        self.assertEqual(oct(target.stat().st_mode & 0o600), oct(0o600), "owner-only (E-R5)")
+        self.assertEqual(
+            [p.name for p in self.root.iterdir() if p.name.startswith(".nhsd-presets")],
+            [], "the atomic writer left no temp behind",
+        )
+
+    async def test_export_over_an_existing_file_defaults_to_keep(self) -> None:
+        target = self.root / "nhsd-presets.json"
+        target.write_bytes(b"SENTINEL-BYTES")
+        view = await self._open_settings()
+        await self._go_door(view, "export")
+        await self.pilot.press("enter")  # blank → default path
+        await self.pilot.pause()
+        await self.pilot.press("enter")  # confirm the default
+        settled = await wait_until(
+            lambda: isinstance(self.app.screen, ChoiceScreen), self.pilot, timeout=10
+        )
+        self.assertTrue(settled, "the clobber dialog never opened")
+        await self.pilot.press("enter")  # enter answers the FIRST option: keep
+        settled = await wait_until(lambda: view.last_export is not None, self.pilot, timeout=10)
+        self.assertTrue(settled)
+        self.assertTrue(view.last_export.get("declined"), "decline is the default (E-R5/P2 W-R5)")
+        self.assertEqual(target.read_bytes(), b"SENTINEL-BYTES", "not silently clobbered")
+
+    async def test_export_replace_r_writes_a_valid_envelope(self) -> None:
+        target = self.root / "nhsd-presets.json"
+        target.write_bytes(b"SENTINEL-BYTES")
+        view = await self._open_settings()
+        view._config.files.max_entries = 1234
+        await self._go_door(view, "export")
+        await self.pilot.press("enter")
+        await self.pilot.pause()
+        await self.pilot.press("enter")
+        self.assertTrue(
+            await wait_until(lambda: isinstance(self.app.screen, ChoiceScreen), self.pilot, timeout=10)
+        )
+        await self.pilot.press("r")  # the explicit replace answer
+        settled = await wait_until(lambda: view.last_export is not None, self.pilot, timeout=10)
+        self.assertTrue(settled, view.last_export)
+        self.assertIsNone(view.last_export["failure"])
+        self.assertGreater(view.last_export["count"], 0, "a real write happened")
+        document = json.loads(target.read_text(encoding="utf-8"))
+        self.assertIn({"key": "files.max_entries", "value": 1234}, document["presets"])
+
+    async def test_export_esc_cancels_at_every_step_and_writes_nothing(self) -> None:
+        """`PromptScreen` answers esc and empty-enter identically (`""` — its contract since
+        P2), so the door confirms a blank answer rather than guessing; cancel therefore answers
+        at BOTH steps, and nothing is ever written without the second yes."""
+        view = await self._open_settings()
+        await self._go_door(view, "export")
+        self.assertIsInstance(self.app.screen, PromptScreen)
+        await self.pilot.press("escape")
+        await self.pilot.pause()
+        self.assertIsInstance(self.app.screen, ConfirmScreen)  # the default-path confirm
+        await self.pilot.press("escape")  # cancel there instead
+        await self.pilot.pause()
+        self.assertNotIsInstance(self.app.screen, (PromptScreen, ConfirmScreen, ChoiceScreen))
+        self.assertIsNone(view.last_export)
+        self.assertFalse((self.root / "nhsd-presets.json").exists())
+
+    # -- the import door ---------------------------------------------------------------------
+
+    async def test_import_decline_changes_and_renames_nothing(self) -> None:
+        source = self._write_batch("imp.json", {"version": 1, "presets": [
+            {"key": "theme.name", "value": "monokai"},
+            {"key": "shell.workspaces", "value": 3},
+        ]})
+        before = source.read_bytes()
+        view = await self._open_settings()
+        await self._go_door(view, "import")
+        await self._answer_prompt_with(source)
+        screen = await self._wait_review()
+        text = self._review_text(screen)
+        self.assertIn("theme.name", text, "the review lists every pair (E-R3)")
+        self.assertIn("shell.workspaces", text)
+        await self.pilot.press("escape")  # decline
+        settled = await wait_until(lambda: view.last_import is not None, self.pilot, timeout=10)
+        self.assertTrue(settled)
+        self.assertTrue(view.last_import.get("declined"))
+        self.assertEqual(view._config.theme.name, "nhsd-night", "nothing applied (E-R3)")
+        self.assertEqual(view._config.shell.workspaces, 2)
+        self.assertFalse(self._config_file().exists(), "zero writes")
+        self.assertEqual(source.read_bytes(), before, "zero renames, the file stays as found")
+        applied = self.root / "state" / "nhsd" / "presets.applied.json"
+        self.assertFalse(applied.exists(), "the boot path was never involved")
+
+    async def test_import_confirm_applies_lives_with_one_save_and_persists(self) -> None:
+        source = self._write_batch("imp.json", {"version": 1, "presets": [
+            {"key": "theme.name", "value": "monokai"},
+            {"key": "shell.workspaces", "value": 3},
+        ]})
+        before = source.read_bytes()
+        view = await self._open_settings()
+        await self._go_door(view, "import")
+        await self._answer_prompt_with(source)
+        await self._wait_review()
+        service = self.workspace.config_service
+        self.assertIs(view._desktop.config_service, service, "the panel persists through THE service")
+        with mock.patch.object(service, "save", wraps=service.save) as save:
+            await self.pilot.press("enter")  # review: apply
+            self.assertTrue(
+                await wait_until(lambda: view.last_import is not None, self.pilot, timeout=10)
+            )
+            self.assertTrue(await wait_until(lambda: view.last_persist is True, self.pilot, timeout=10))
+        self.assertEqual(save.call_count, 1, "ONE ConfigService.save() for the whole batch (E-R2)")
+        self.assertEqual(view._config.theme.name, "monokai")
+        self.assertEqual(view._config.shell.workspaces, 3)
+        self.assertEqual(sorted(view.last_import["applied"]), ["shell.workspaces", "theme.name"])
+        self.assertEqual(view.last_import["refused"], [])
+        self.assertIn("theme.name", [change[0] for change in view.changes], "panel-identical record")
+        # changed-signal fan-out as today: `theme.name` is LIVE, the desktop actually repaints.
+        self.assertTrue(
+            await wait_until(lambda: self.app.theme == "monokai", self.pilot, timeout=10),
+            "the config.changed hand never moved the live theme",
+        )
+        written = json.loads(self._config_file().read_text(encoding="utf-8"))
+        self.assertEqual(written, {"shell": {"workspaces": 3}, "theme": {"name": "monokai"}})
+        self.assertEqual(source.read_bytes(), before, "an applied door never retires its file")
+
+    async def test_import_ai_enabled_review_states_the_armed_door_and_the_owner_phrase(self) -> None:
+        source = self._write_batch("imp.json", {"version": 1, "presets": [
+            {"key": "ai.enabled", "value": True},
+            {"key": "ai.base_url", "value": "http://lesath:11434"},
+        ]})
+        view = await self._open_settings()
+        await self._go_door(view, "import")
+        await self._answer_prompt_with(source)
+        screen = await self._wait_review()
+        texts = [str(child.content) for child in screen.query(Static)]
+        whole = " ".join(texts) + " " + self._review_text(screen)
+        self.assertIn("check carefully before proceeding", whole, "the owner's exact words (E-R3)")
+        self.assertIn("http://lesath:11434", whole, "the effective base_url is stated")
+        self.assertIn("network door", whole)
+        await self.pilot.press("n")  # decline — arming stays a decision, never a surprise
+        self.assertTrue(await wait_until(lambda: view.last_import is not None, self.pilot, timeout=10))
+        self.assertFalse(view._config.ai.enabled, "declined means unchanged")
+        # And confirmed, the result line names the armed door exactly as boot's report does:
+        await self._go_door(view, "import")
+        await self._answer_prompt_with(source)
+        await self._wait_review()
+        await self.pilot.press("y")
+        self.assertTrue(await wait_until(lambda: view.last_import and view.last_import.get("applied"), self.pilot, timeout=10))
+        notes = " ".join(view.last_import["notes"])
+        self.assertIn("the network door is armed", notes)
+        self.assertIn("http://lesath:11434", notes, "post-batch effective answer (R5)")
+        self.assertTrue(view._config.ai.enabled, "confirmed applies live — the review armed it")
+
+    async def test_import_names_restart_and_new_window_knobs_never_claims_them_live(self) -> None:
+        source = self._write_batch("imp.json", {"version": 1, "presets": [
+            {"key": "shell.show_clock", "value": False},          # RESTART-tagged
+            {"key": "files.scan_batch", "value": 512},            # NEW_WINDOW-tagged
+            {"key": "keys.map", "value": {"close_active": "ctrl+shift+x"}},  # mount-time only
+        ]})
+        view = await self._open_settings()
+        await self._go_door(view, "import")
+        await self._answer_prompt_with(source)
+        await self._wait_review()
+        await self.pilot.press("enter")
+        self.assertTrue(await wait_until(lambda: view.last_import is not None, self.pilot, timeout=10))
+        outcome = view.last_import
+        self.assertEqual(sorted(outcome["applied"]),
+                         ["files.scan_batch", "keys.map", "shell.show_clock"])
+        self.assertEqual(sorted(outcome["restart"]), ["keys.map", "shell.show_clock"],
+                         "restart knobs NAMED — keys.map reaches Textual only at mount "
+                         "(workspace.py:342), and no hot-reload is invented (E-R2)")
+        self.assertEqual(outcome["new_window"], ["files.scan_batch"])
+        self.assertEqual(outcome["new_launch"], [])
+        self.assertEqual(view._config.keys.map, {"close_active": "ctrl+shift+x"},
+                         "applied to the config; effective from the next mount")
+
+    async def test_import_ai_api_key_pair_is_refused_by_rule_and_never_persisted(self) -> None:
+        source = self._write_batch("imp.json", {"version": 1, "presets": [
+            {"key": "ai.api_key", "value": "sk-FileCarried"},
+            {"key": "theme.name", "value": "monokai"},
+        ]})
+        view = await self._open_settings()
+        await self._go_door(view, "import")
+        await self._answer_prompt_with(source)
+        await self._wait_review()
+        await self.pilot.press("enter")
+        self.assertTrue(await wait_until(lambda: view.last_persist is True, self.pilot, timeout=10))
+        outcome = view.last_import
+        self.assertEqual([row["key"] for row in outcome["refused"]], ["ai.api_key"])
+        self.assertIn("§9", outcome["refused"][0]["reason"], "the rule names itself")
+        self.assertIsNone(view._config.ai.api_key, "R3 holds through the door too")
+        written = json.loads(self._config_file().read_text(encoding="utf-8"))
+        self.assertEqual(written, {"theme": {"name": "monokai"}}, "no secret ever reaches the file")
+
+    async def test_import_of_a_corrupt_file_is_a_named_refusal_with_no_review(self) -> None:
+        source = self._write_batch("bad.json", raw=b"{oops not json")
+        view = await self._open_settings()
+        await self._go_door(view, "import")
+        await self._answer_prompt_with(source)
+        settled = await wait_until(lambda: view.last_import is not None, self.pilot, timeout=10)
+        self.assertTrue(settled)
+        self.assertIn("invalid JSON", view.last_import["fatal"])
+        self.assertNotIsInstance(self.app.screen, PresetReviewScreen, "no review, nothing applied")
+        self.assertFalse(self._config_file().exists(), "zero writes (E-R5)")
+        self.assertEqual(source.read_bytes(), b"{oops not json", "the file stays exactly as found")
+        self.assertEqual(view.changes, [], "the live config never moved")
+
+    async def test_import_of_an_empty_batch_is_named_and_changes_nothing(self) -> None:
+        source = self._write_batch("none.json", {"version": 1, "presets": []})
+        view = await self._open_settings()
+        await self._go_door(view, "import")
+        await self._answer_prompt_with(source)
+        settled = await wait_until(lambda: view.last_import is not None, self.pilot, timeout=10)
+        self.assertTrue(settled)
+        self.assertTrue(view.last_import.get("empty"))
+        self.assertNotIsInstance(self.app.screen, PresetReviewScreen)
+        self.assertFalse(self._config_file().exists())
+        self.assertEqual(view.changes, [])
+
+    async def test_right_click_on_a_door_line_is_inert(self) -> None:
+        view = await self._open_settings()
+        await view.select_category("presets")
+        await self.pilot.pause()
+        listing = view.query_one("#settings-list", ListView)
+        index = next(
+            i for i, entry in enumerate(view.pane_entries()) if entry.kind == "door"
+        )
+        await self.pilot.click(listing.children[index], offset=(2, 0), button=3)
+        await self.pilot.pause()
+        await self.pilot.pause()
+        self.assertNotIsInstance(self.app.screen, ConfirmScreen, "a door has no default to reset")
+        self.assertNotIsInstance(self.app.screen, (PromptScreen, ChoiceScreen))
+        self.assertEqual(view.changes, [])
 
 
 if __name__ == "__main__":

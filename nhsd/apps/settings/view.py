@@ -71,12 +71,33 @@ house `ConfirmScreen`, whether to restore that one setting's default — right-c
 row, a header or an unselected theme line does nothing at all, and never opens the edit prompt.
 `tab` deliberately stays the WM's window-cycle chord (§14's confirmed keys are not shadowed by
 an application).
+
+P3 (presets export/import doors, 2026-12-11) attaches two ACTION doors to this panel per owner
+ruling E-R6 — no new app, no palette entry, the rail/pane/selection machinery unchanged. The
+"Presets" category declares `doors` (a new `Category` field holding no schema refs, so the
+coverage partition is untouched); the pane paints each door as one selectable `SettingRow` line
+— same click discipline, right-click inert — and `enter` opens its dialog chain from the
+existing surfaces only: `PromptScreen` for the path (blank answer = the default
+`~/nhsd-presets.json`; the door expands `~`/`~user` as DOOR UX, E-R5), the house `ChoiceScreen`
+for an overwrite that defaults to KEEP (P2 W-R5's abort-default, E-R5's no-silent-clobber), and
+one family-shaped modal — `PresetReviewScreen`, the `ModelPickerScreen` precedent — that lists
+EVERY pair before anything is touched and states the armed `ai.enabled` door with the owner's
+phrase (E-R3). Decline answers `False` and this file performs zero setattrs, zero saves, zero
+renames. Confirm runs the shared batch engine (`services/presets.apply_pairs` — the one engine
+the boot wrapper calls, E-R1) onto the live config, then the panel's OWN one path: a single
+`ConfigService.save()` through `_persist` (E-R2), the changed-signal fan-out as today. Applied
+pairs are classified by `_APPLIES` — restart/new-window/new-launch values are NAMED in the
+result, never claimed live; `keys.map` lands under restart honestly, because its semantics
+belong to `WorkspaceScreen.on_mount` (workspace.py:342) and `config.changed` never re-arms the
+keymap (workspace.py:511-534). Files move through the service's atomic 0600 discipline; the
+door NEVER renames, deletes or rewrites the source file it read.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence, Union
 
@@ -86,13 +107,14 @@ from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import ListView, ListItem, OptionList, Static
 from textual.widgets.option_list import Option
 
 from nhsd.apps.settings.categories import CATEGORIES, Category
+from nhsd.services import presets
 from nhsd.services import spellcheck
 from nhsd.services.ai import AiService, AiState, AiStatus
 from nhsd.services.theme import builtin_themes_dir, user_themes_dir
@@ -105,9 +127,10 @@ from nhsd.settings import (
     default_config,
     validate_pair,
 )
+from nhsd.util import paths
 from nhsd.util.i18n import _
 from nhsd.util.text import fit, strip_control
-from nhsd.widgets.dialog import ConfirmScreen, PromptScreen
+from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen, PromptScreen
 
 #: Apply-later tags, in the row's words. The wording is the §11 P6 requirement: "if a setting cannot
 #: safely be hot-applied, document why and make the behaviour explicit." §11 P21: these constants
@@ -181,11 +204,11 @@ class PaneEntry:
     setting row, a theme option (the `theme.name` row rendered as the picker) or an info line
     (blurb material — disabled, never editable, never persisted)."""
 
-    kind: str  # "grid-head" | "header" | "row" | "theme" | "info"
+    kind: str  # "grid-head" | "header" | "row" | "theme" | "info" | "door" (P3: an action line)
     label: str = ""  # "header": plain group name (styled by `_section_head_text`);
     # "info": prebuilt markup for prose lines (data escaped at composition)
     row: Optional[Row] = None  # "row"
-    value: str = ""  # "theme": the theme name this line selects
+    value: str = ""  # "theme": the theme name this line selects; "door": the door id (P3)
 
 
 class SettingRow(ListItem):
@@ -389,6 +412,104 @@ class ModelPickerScreen(ModalScreen[Optional[Union[ModelPicked, ModelFallback]]]
 
     def action_cancel_pick(self) -> None:
         self.dismiss(None)
+
+
+class PresetReviewScreen(ModalScreen[bool]):
+    """P3 E-R3: the import door's review — every pair, listed BEFORE anything is touched.
+
+    The house dialog family's shape, grown inside the panel exactly once the `ModelPickerScreen`
+    precedent allows: a `ModalScreen`, one bordered box, esc cancels at priority, and bindings
+    declared on the CLASS (the 8.2.8 lesson P6 recorded for `ChoiceScreen`: an instance-assigned
+    `self.BINDINGS` is invisible to the framework and the dialog answers nothing). `y`/`enter`
+    dismiss True — the ONLY answer that reaches the batch engine; `n`/`esc` dismiss False and the
+    view touches nothing at all (zero setattrs, zero saves, zero renames — E-R3).
+
+    Every pair is listed: the lines live in a `VerticalScroll`, whose own framework bindings
+    answer arrows/pageup/pagedown for scrolling (measured on 8.2.8, `containers.py:48-58`) while
+    the dialog's priority bindings keep the answer keys. File data enters as PLAIN text —
+    control-stripped and markup-escaped at render (§9); a batch cannot paint the desktop.
+
+    When the batch carries `ai.enabled: true`, the armed network door is stated prominently
+    above the pair list with the EFFECTIVE base_url (the batch's own when it carries one) and
+    the owner's literal phrase — "check carefully before proceeding" (E-R3, the wizard's same
+    words, `tools/wizard.py` W-R7).
+    """
+
+    DEFAULT_CSS = """
+    PresetReviewScreen {
+        align: center middle;
+    }
+    PresetReviewScreen > #presets-review-box {
+        width: 80%;
+        min-width: 56;
+        max-width: 100%;
+        height: auto;
+        max-height: 90%;
+        padding: 0 1;
+        border: round $warning;
+        background: $surface;
+    }
+    PresetReviewScreen > #presets-review-box > Static {
+        width: 1fr;
+        height: auto;
+    }
+    PresetReviewScreen > #presets-review-box > #presets-review-list {
+        height: auto;
+        max-height: 9;
+        margin-top: 1;
+    }
+    PresetReviewScreen > #presets-review-box > #presets-review-list > Static {
+        width: 1fr;
+    }
+    """
+
+    # Class-level, priority: the answers outrank the scroll container's focus (the
+    # PromptScreen/ConfirmScreen pattern; see the module docstring's 8.2.8 lesson).
+    BINDINGS = [
+        Binding("y", "review_apply", _("Apply"), priority=True),
+        Binding("enter", "review_apply", _("Apply"), priority=True),
+        Binding("n", "review_decline", _("Keep current"), priority=True),
+        Binding("escape", "review_decline", _("Keep current"), priority=True),
+    ]
+
+    def __init__(self, source: str, pairs: Sequence[str], *, ai_warning: str = "") -> None:
+        super().__init__()
+        self._source = source
+        self._pairs = tuple(pairs)
+        self._ai_warning = ai_warning  # pre-composed by the view; inserted as escaped data
+
+    def compose(self):
+        head = escape(fit(strip_control(self._source), 48))
+        lines = [
+            Static(f"[b]{escape(_('Review preset batch'))}[/b]"),
+            Static(f"[dim]{escape(_('{count} pairs · nothing has been applied yet').format(count=len(self._pairs)))}[/dim]"),
+        ]
+        if self._ai_warning:
+            # E-R3: the prominent arming statement — markup is the fixed wrapper, the
+            # sentence itself is plain data escaped out of the view's composition.
+            lines.append(Static("[yellow]" + escape(self._ai_warning) + "[/yellow]"))
+        listing = VerticalScroll(
+            *(Static(escape(fit(line, 60))) for line in self._pairs),
+            id="presets-review-list",
+        )
+        lines.append(listing)
+        lines.append(
+            Static(f"[dim]{escape(_('y/enter apply · n/esc nothing changes'))}[/dim]")
+        )
+        yield Vertical(*lines, id="presets-review-box")
+
+    def on_mount(self) -> None:
+        # Focus the scroll area: its own bindings carry arrows/pageup over long batches while
+        # this screen's priority bindings keep the answers (the `ModelPickerScreen` hand-over).
+        listing = self.query_one_optional("#presets-review-list", VerticalScroll)
+        if listing is not None:
+            listing.focus()
+
+    def action_review_apply(self) -> None:
+        self.dismiss(True)
+
+    def action_review_decline(self) -> None:
+        self.dismiss(False)
 
 
 def _kind_of(annotation: Any) -> type:
@@ -674,6 +795,15 @@ class SettingsView(Horizontal):
         # Options only — the panel persists nothing from it; `ai.model` stays the one stored
         # fact (§6: discovered data is not state).
         self._ai_models: tuple[str, ...] = ()
+        # P3 (preset doors): the test-visible outcome of each door's last completed attempt —
+        # the same "named door, recorded answer" precedent as `changes`/`rejected`/`last_persist`.
+        # `last_export`: {"path", "count", "failure"} after a write attempt; `last_import`: the
+        # staged outcome (fatal | empty | declined | applied/refused/restart/new_window/
+        # new_launch/notes). `None` until that door has run. `_pending_import` carries the read
+        # batch from the off-loop reader to the review answer — pairs, never file handles.
+        self.last_export: Optional[dict] = None
+        self.last_import: Optional[dict] = None
+        self._pending_import: Optional[tuple] = None
 
     # -- structure --------------------------------------------------------------------
 
@@ -741,6 +871,11 @@ class SettingsView(Horizontal):
                     entries.append(PaneEntry("row", row=row))
         if category.id == "appearance":
             entries.append(PaneEntry("info", self._themes_dir_text()))
+        for action, label in category.doors:
+            # P3: a door line is an action the pane offers, declared in the category table —
+            # selectable like a row, answered below by `_open_door`, right-click inert (the
+            # reset handler sees a non-row/non-theme entry and returns).
+            entries.append(PaneEntry("door", label=label, value=action))
         for line in category.placeholder:
             entries.append(PaneEntry("info", f"[dim]{escape(line)}[/dim]"))
         # The column header belongs to a table, not to prose: a pane of pure info lines carries
@@ -771,6 +906,10 @@ class SettingsView(Horizontal):
                 )
             elif entry.kind == "theme":
                 items.append(SettingRow(Static(self._theme_text(entry.value))))
+            elif entry.kind == "door":
+                items.append(
+                    SettingRow(Static(self._door_text(entry)), id=f"door-{entry.value}")
+                )
             elif entry.kind == "grid-head":
                 items.append(ListItem(Static(self._head_text()), disabled=True))
             elif entry.kind == "header":
@@ -783,7 +922,7 @@ class SettingsView(Horizontal):
 
     def _first_selectable(self) -> Optional[int]:
         for index, entry in enumerate(self._pane_entries):
-            if entry.kind in ("row", "theme"):
+            if entry.kind in ("row", "theme", "door"):
                 return index
         return None
 
@@ -1094,6 +1233,17 @@ class SettingsView(Horizontal):
         cells.append((self._state_cells(state), grid["state_w"]))
         return self._grid_line(cells)
 
+    def _door_text(self, entry: PaneEntry) -> str:
+        """One door line: the label bold, the machine note dim (both safe: label is a msgid,
+        the path is fitted data — §9's escape-at-composition order, P21's rule)."""
+        note = ""
+        if entry.value == "export":
+            where = paths.shorten(presets.default_export_path())
+            note = " [dim]" + _("→ {path}").format(path=escape(fit(where, 34))) + "[/dim]"
+        elif entry.value == "import":
+            note = " [dim]" + _("from any presets file") + "[/dim]"
+        return f"[b]{escape(entry.label)}[/b]" + note
+
     def _theme_names(self) -> tuple[str, ...]:
         theme = getattr(self._desktop, "theme", None)
         return theme.names() if theme is not None else ()
@@ -1245,6 +1395,9 @@ class SettingsView(Horizontal):
             self.edit(entry.row)
         elif entry.kind == "theme":
             self.select_theme(entry.value)
+        elif entry.kind == "door":
+            # P3: the preset doors — the pane's action lines (categories.py declares them).
+            self._open_door(entry.value)
 
     def edit(self, row: Row) -> None:
         """Bool and enum rows act in place; the AI model row opens its picker; the rest go
@@ -1451,6 +1604,280 @@ class SettingsView(Horizontal):
             answer,
         )
 
+    # -- the preset doors (P3: E-R2/E-R3/E-R4/E-R5) ----------------------------------------
+
+    def _open_door(self, action: str) -> None:
+        """One dispatch table for the pane's door lines (E-R6: existing structure, existing
+        dialog surfaces — a door is a route, never a second mechanism). An unknown id says
+        nothing and changes nothing; the tests pin that every declared door answers here."""
+        if action == "export":
+            self._export_door()
+        elif action == "import":
+            self._import_door()
+
+    # -- the export door: the current desktop, honestly (E-R4/E-R5) ------------------------
+
+    def _export_door(self) -> None:
+        """The path prompt — `PromptScreen`, the same surface every other typed edit uses.
+
+        An empty answer means the default `~/nhsd-presets.json` (E-R5) — confirmed, see
+        `_resolve_door_path`; the question is plain text because `PromptScreen` escapes it at
+        render (the `_ai_fallback_reason` lesson — pre-escaping would double-escape).
+        """
+        where = paths.shorten(presets.default_export_path())
+        self.app.push_screen(
+            PromptScreen(
+                _("Export presets"),
+                _(
+                    "Writes every setting that differs from the defaults to a presets file "
+                    "(never an API key). Enter uses {path} · esc cancels"
+                ).format(path=where),
+                placeholder=where,
+                hint=_("enter exports · esc cancels"),
+            ),
+            lambda text: self._resolve_door_path(
+                text, _("Export presets"), self._export_target_ready
+            ),
+        )
+
+    def _resolve_door_path(self, text: str, title: str, on_ready) -> None:
+        """Blank input means "use the default path" (E-R5) — but `PromptScreen` answers esc and
+        empty-enter with the SAME `""` (its shipped contract since P2: cancel is `""`), so an
+        accept of the default is confirmed explicitly rather than guessed. A typed path is
+        already explicit intent and runs straight through. Decline touches nothing (E-R3's
+        spirit on both doors)."""
+        raw = (text or "").strip()
+        if raw:
+            on_ready(presets.door_path(raw))  # "~"/"~user" expand here — door UX, not validation
+            return
+        default = presets.default_export_path()
+        self.app.push_screen(
+            ConfirmScreen(
+                title,
+                _("Use the default path {path}?").format(path=paths.shorten(default)),
+                hint=_("y/enter use it · n/esc cancels"),
+            ),
+            lambda yes: on_ready(default) if yes else None,
+        )
+
+    def _export_target_ready(self, target) -> None:
+        if target.exists():
+            # E-R5: no silent clobber, decline the DEFAULT. `ChoiceScreen` answers `enter` with
+            # its FIRST option, so the first option is KEEP — a stray Enter protects the file
+            # (P2 W-R5's abort default, moved to the desktop's own dialog family).
+            self.app.push_screen(
+                ChoiceScreen(
+                    _("Replace existing file?"),
+                    _(
+                        "{path} already exists. Keeping it writes nothing."
+                    ).format(path=paths.shorten(target)),
+                    options=(
+                        ("keep", "k", _("keep the existing file")),
+                        ("replace", "r", _("replace it with this export")),
+                    ),
+                    hint=_("k keep · r replace · esc keeps"),
+                ),
+                lambda answer: self._export_replace_answered(target, answer == "replace"),
+            )
+            return
+        self._export_write(target)
+
+    def _export_replace_answered(self, target, yes: bool) -> None:
+        if yes:
+            self._export_write(target)
+            return
+        self.last_export = {"path": str(target), "count": 0, "failure": None, "declined": True}
+        self._report(_("export declined — the existing file was kept"))
+
+    def _export_write(self, target) -> None:
+        """Off the loop like every other write: the atomic path fsyncs, and an SBC on an SD
+        card is precisely §8's case. `_persist_worker`'s discipline, same exclusive group."""
+        self.run_worker(self._export_worker(target), exclusive=True, group="settings-presets")
+
+    async def _export_worker(self, target) -> None:
+        count, failure = await asyncio.to_thread(presets.write_export, self._config, target)
+        if self._torn_down:
+            return
+        self.last_export = {"path": str(target), "count": count, "failure": failure}
+        if failure is None:
+            self._report(
+                _("presets: exported {count} settings to {path}").format(
+                    count=count, path=escape(paths.shorten(target))
+                )
+            )
+        else:
+            # The service already named the failure; say it, never stack it (§6).
+            self._report(failure, severity="error", title=_("Control Panel"))
+        self._paint()
+
+    # -- the import door: review, then the live batch through the one path (E-R2/E-R3) ------
+
+    def _import_door(self) -> None:
+        """Ask for the file first; the read is off-loop, the review is E-R3's gate."""
+        where = paths.shorten(presets.default_export_path())
+        self.app.push_screen(
+            PromptScreen(
+                _("Import presets"),
+                _(
+                    "Reads a presets file and lists every pair for review before anything "
+                    "changes. Enter reads {path}; type another path to override it."
+                ).format(path=where),
+                placeholder=where,
+                hint=_("enter reads · esc cancels"),
+            ),
+            lambda text: self._resolve_door_path(
+                text, _("Import presets"), self._import_target_ready
+            ),
+        )
+
+    def _import_target_ready(self, source) -> None:
+        self.run_worker(self._import_read_worker(source), exclusive=True, group="settings-presets")
+
+    async def _import_read_worker(self, source) -> None:
+        # THE door-side reader of the shared envelope rules (E-R5/E-R1: one parser, no second).
+        entries, fatal, notes = await asyncio.to_thread(presets.read_batch, source)
+        if self._torn_down:
+            return
+        if fatal is not None:
+            # Named refusal, nothing applied, the file stays exactly as found (never fatal §6).
+            self.last_import = {"source": str(source), "fatal": fatal}
+            self.rejected.append(fatal)
+            self._report(fatal, severity="error", title=_("Control Panel"))
+            return
+        if not entries:
+            line = _("presets import: {path} carries no pairs — nothing applied").format(
+                path=escape(paths.shorten(source))
+            )
+            self.last_import = {"source": str(source), "empty": True}
+            self._report(line)
+            return
+        warning = self._ai_armed_line(entries)
+        self._pending_import = (source, list(entries), list(notes))
+        self.app.push_screen(
+            PresetReviewScreen(
+                paths.shorten(source), [self._review_line(entry) for entry in entries],
+                ai_warning=warning,
+            ),
+            self._import_review_answered,
+        )
+
+    @staticmethod
+    def _review_line(entry: object) -> str:
+        """One pair as review text: `key = value` verbatim from the FILE (the engine has not
+        run yet — the review shows what was asked, the result names what landed). Junk lines
+        show their repr, bounded, and the engine refuses them on apply; file data is
+        control-stripped here and markup-escaped at render (§9)."""
+        if not isinstance(entry, dict):
+            return strip_control(repr(entry))[:120]
+        name = entry.get("key")
+        if "value" not in entry:
+            shown = _("(no value)")
+        else:
+            try:
+                shown = json.dumps(entry["value"], ensure_ascii=False)
+            except (TypeError, ValueError):  # pragma: no cover - a parsed value is JSON-native
+                shown = repr(entry["value"])
+        return strip_control(f"{name} = {fit(shown, 40)}")[:120]
+
+    def _ai_armed_line(self, entries: list) -> str:
+        """E-R3: when the batch carries `ai.enabled: true`, the review screen says it — the
+        armed network door, the EFFECTIVE base_url (the batch's own when it carries one, else
+        the live config's), and the owner's literal phrase, the wizard's W-R7 words."""
+        armed = any(
+            isinstance(entry, dict)
+            and entry.get("key") == "ai.enabled"
+            and entry.get("value") is True
+            for entry in entries
+        )
+        if not armed:
+            return ""
+        base_url = None
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("key") == "ai.base_url":
+                value = entry.get("value")
+                if isinstance(value, str):
+                    base_url = value
+        if base_url is None:
+            base_url = self._config.ai.base_url
+        return _(
+            "ai.enabled=true — the network door is armed (base_url: {url}) · check carefully "
+            "before proceeding"
+        ).format(url=base_url or _("no endpoint configured"))
+
+    def _import_review_answered(self, apply: bool) -> None:
+        staged, self._pending_import = self._pending_import, None
+        if staged is None or self._torn_down:  # pragma: no cover - a review without its batch
+            return
+        source, entries, notes = staged
+        if not apply:
+            # E-R3: decline changes NOTHING — no setattr, no save, no rename, no report file.
+            self.last_import = {"source": str(source), "declined": True}
+            self._report(_("import declined — nothing changed"))
+            self._paint()
+            return
+        # E-R2: the LIVE bulk panel-equivalent. Old values are snapshotted before the engine
+        # runs (pairs apply in order; `changes` records the pre-batch value like a row edit
+        # records the pre-edit one). The engine is the SHARED function the boot wrapper calls
+        # (E-R1) — one parse of the pair rules, one validator, T1 membership included.
+        pre: dict[str, object] = {}
+        for entry in entries:
+            if isinstance(entry, dict) and isinstance(entry.get("key"), str):
+                section, dot, key = entry["key"].partition(".")
+                try:
+                    pre[entry["key"]] = (
+                        getattr(getattr(self._config, section), key) if dot else None
+                    )
+                except AttributeError:
+                    pass  # junk section/key names: the engine refuses them, no pre-value
+        applied, refused, pair_notes = presets.apply_pairs(entries, self._config)
+        for record in applied:
+            self.changes.append((record["key"], pre.get(record["key"]), record["value"]))
+        for record in refused:
+            self.rejected.append(record["reason"])
+        # WHEN each applied value can take effect, named from the panel's own table (E-R2: a
+        # value that needs a restart — or a new window / new launch — is never claimed live.
+        # `keys.map` lands under restart honestly through the default: its semantics belong to
+        # `WorkspaceScreen.on_mount` (workspace.py:342) and `config.changed` never re-arms it
+        # (workspace.py:511-534); no hot-reload is invented here.)
+        buckets: dict[str, list[str]] = {RESTART: [], NEW_WINDOW: [], NEW_LAUNCH: []}
+        for record in applied:
+            # `split(".", 1)` — never a bare `_` throwaway: `_` is gettext in this module (the
+            # P21 rule), and a two-name unpack here would shadow it and kill every later `_()`.
+            tag = _APPLIES.get(tuple(record["key"].split(".", 1)), RESTART)
+            if tag in buckets:
+                buckets[tag].append(record["key"])
+        outcome = notes + pair_notes
+        self.last_import = {
+            "source": str(source),
+            "applied": [record["key"] for record in applied],
+            "refused": refused,
+            "restart": buckets[RESTART],
+            "new_window": buckets[NEW_WINDOW],
+            "new_launch": buckets[NEW_LAUNCH],
+            "notes": outcome,
+        }
+        if applied:
+            # ONE `ConfigService.save()` for the whole batch — the panel's own persist path,
+            # changed-signal fan-out as today (E-R2/§6). Zero applied ⇒ no save, no file
+            # (boot's all-refused batch writes nothing; the door stays byte-compatible with
+            # that rule, and the live config is untouched too since nothing was accepted).
+            self._persist()
+        summary = _("presets import: {applied} applied, {refused} refused").format(
+            applied=len(applied), refused=len(refused)
+        )
+        if buckets[RESTART]:
+            summary += _(" · after restart: {keys}").format(keys=", ".join(buckets[RESTART]))
+        if buckets[NEW_WINDOW]:
+            summary += _(" · new window: {keys}").format(keys=", ".join(buckets[NEW_WINDOW]))
+        if buckets[NEW_LAUNCH]:
+            summary += _(" · new launch: {keys}").format(keys=", ".join(buckets[NEW_LAUNCH]))
+        self._report(summary, severity="info" if not refused else "warning", title=_("Control Panel"))
+        for line in outcome:
+            # The engine's named lines (armed door, warn-and-ignore) reach the user through
+            # the panel's existing report channel — no second notification framework (§6).
+            self._report(line, severity="warning", title=_("Control Panel"))
+        self._paint()
+
     # -- painting -----------------------------------------------------------------------
 
     def _paint(self) -> None:
@@ -1481,6 +1908,9 @@ class SettingsView(Horizontal):
                 # `theme.color_system` repaints every swatch at the new tier. Text-only — the
                 # cursor, the focus and the category stay exactly where the user left them.
                 static.update(self._theme_text(entry.value))
+            elif entry.kind == "door":
+                # Text-only like every other line; the export note's path is read fresh.
+                static.update(self._door_text(entry))
             elif entry.kind == "grid-head":
                 static.update(self._head_text())
             elif entry.kind == "header":
@@ -1662,6 +2092,7 @@ __all__ = [
     "NEW_LAUNCH",
     "NEW_WINDOW",
     "PaneEntry",
+    "PresetReviewScreen",
     "RESTART",
     "Row",
     "STATE_DEFAULT",

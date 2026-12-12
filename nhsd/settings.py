@@ -631,8 +631,10 @@ def validate_pair(
     and nothing else). The candidate goes through ``validate({section: {key: value}})``, the
     same function that guards boot, and a warning naming this key's prefix REFUSES the pair:
     no clamp-and-accept, the default stays. Returns ``(accepted, coerced, reason)``; the
-    coerced value is what to store (the validator's normalised form — colours lower-case,
-    strings strip, and so on), the reason is the validator's warning *verbatim*.
+    coerced value is what to store (the validator's normalised form — colours lower-case;
+    plain strings VERBATIM: the ``_coerce`` str branch does not strip, so a padded value
+    fails its shape gate honestly rather than being trimmed into acceptance), the reason
+    is the validator's warning *verbatim*.
 
     T1 (theme-membership chunk, 2026-12-09) adds an optional MEMBERSHIP door for
     ``theme.name``: when ``theme_names`` is NON-EMPTY and the pair is ``theme.name``, the

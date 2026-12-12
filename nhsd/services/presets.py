@@ -56,6 +56,18 @@ already uses for anything a caller may never need (`__main__.py:93-95`'s boot se
 service's own framework imports at `theme.py:201,389`). The app seam lives in `__main__.py`,
 which folds the returned lines into the existing `config_warnings` tuple (§6: one notification
 channel, no second framework).
+
+P3 (presets export/import doors, 2026-12-11) made the batch engine PUBLIC and gave the Control
+Panel's two doors their file discipline here (E-R1/E-R4/E-R5): `apply_pairs` is the ONE engine
+both the boot path and the live import door call (boot's `apply_pending` keeps its consume-once
+rename/report wrapper around it — that wrapper, not the engine, is what makes a boot batch
+one-shot); `read_batch` is the door-side reader of the SAME envelope rules the boot path
+applies (version 1 only, warn-and-ignore, `_`-slots, size cap — E-R5), with the door's own
+suffix because a door never renames the user's file; `export_envelope`/`write_export` flatten
+`overrides_of` into the P1 envelope, `ai.api_key` stripped by rule (E-R4's defence in depth
+behind R3's import refusal), written atomically at 0600. The FORMAT is untouched: a file this
+module exports must remain droppable at the boot path and consumed by the unchanged reader
+(E-R7) — pinned by a round-trip test, not by a claim.
 """
 
 from __future__ import annotations
@@ -68,7 +80,13 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from nhsd.settings import LEGACY_AI_SPELLCHECK_KEYS, Config, is_note_key, validate_pair
+from nhsd.settings import (
+    LEGACY_AI_SPELLCHECK_KEYS,
+    Config,
+    is_note_key,
+    overrides_of,
+    validate_pair,
+)
 from nhsd.util import paths
 from nhsd.util.i18n import _
 
@@ -184,7 +202,7 @@ def _consume(service: "ConfigService", pending: Path) -> list[str]:
         # The rename failed, so the batch is NOT consumed: nothing was validated, nothing was
         # written. It stays pending and the next boot retries (§6: report, don't crash).
         return [moved + " — nothing applied; the batch stays pending for the next boot"]
-    applied, refused, pair_notes = _apply_pairs(document, service.config)
+    applied, refused, pair_notes = apply_pairs(document, service.config)
     notes = notes + pair_notes
     if applied and not service.save():
         # `save()` already appended its own named warning to `service.warnings` (visible via
@@ -217,51 +235,83 @@ def _read(pending: Path) -> tuple[Optional[list], Optional[str], list[str]]:
 
     `entries` is None together with a fatal reason for anything the consume-once discipline
     retires to `presets.corrupt.json`; a note is a warn-and-ignore, never a refusal of the file.
+    The envelope core comes from the ONE shared parser (`_read_batch`, P3 E-R1); only the
+    boot-specific tail clause is composed here — a file that WAS readable but broken gets kept
+    as `presets.corrupt.json`, one that could not be read at all cannot be renamed. The
+    resulting lines are byte-identical to P1's.
+    """
+    entries, core, retirable, notes = _read_batch(pending)
+    fatal = None
+    if core is not None:
+        fatal = core + (
+            " — kept as presets.corrupt.json, nothing applied" if retirable else " — nothing applied"
+        )
+    return entries, fatal, notes
+
+
+def read_batch(path: Path) -> tuple[Optional[list], Optional[str], list[str]]:
+    """Read and envelope-parse an ARBITRARY presets file for the live import door (E-R5).
+
+    The same rules as boot — version 1 only, unknown top-level keys warn-and-ignore,
+    `_`-slots silent, size cap, NaN/Infinity refused — because there is ONE envelope parser
+    (E-R1). What differs is only the retirement discipline: a door file belongs to the user,
+    lives wherever the user pointed the door, and NOTHING here renames, deletes or rewrites
+    it (decline changes nothing — E-R3 — and a corrupt file stays exactly as found, named).
+    A fatal reason is terminal for the attempt: no pairs, no apply, never an exception.
+    """
+    entries, core, _retirable, notes = _read_batch(path)
+    fatal = f"{core} — nothing applied; the file stays as it is" if core is not None else None
+    return entries, fatal, notes
+
+
+def _read_batch(path: Path) -> tuple[Optional[list], Optional[str], bool, list[str]]:
+    """The one envelope reader (E-R1): returns (entries, fatal core, file-retirable, notes).
+
+    `fatal core` is the named reason WITHOUT its tail clause; each caller composes its own
+    ending because boot retires bytes to `presets.corrupt.json` while the door leaves the
+    user's file where it is. `file-retirable` is True exactly when the bytes were readable
+    (stat+read succeeded) so a rename could have happened; a file that never opened is a
+    plain named refusal. P1's ordering and every boot-facing string are unchanged.
     """
     try:
-        size = pending.stat().st_size
+        size = path.stat().st_size
     except OSError as error:
-        return None, f"presets: {pending}: cannot read ({error.strerror}) — nothing applied", []
+        return None, f"presets: {path}: cannot read ({error.strerror})", False, []
     if size > MAX_PRESETS_BYTES:
         return None, (
-            f"presets: {pending}: {size} bytes exceeds the {MAX_PRESETS_BYTES} byte limit — "
-            "kept as presets.corrupt.json, nothing applied"
-        ), []
+            f"presets: {path}: {size} bytes exceeds the {MAX_PRESETS_BYTES} byte limit"
+        ), True, []
     try:
-        raw = pending.read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
-        return None, (
-            f"presets: {pending}: not valid UTF-8 — kept as presets.corrupt.json, nothing applied"
-        ), []
+        return None, f"presets: {path}: not valid UTF-8", True, []
     except OSError as error:
-        return None, f"presets: {pending}: cannot read ({error.strerror}) — nothing applied", []
+        return None, f"presets: {path}: cannot read ({error.strerror})", False, []
     try:
         parsed = json.loads(raw, parse_constant=_reject_constant)
     except json.JSONDecodeError as error:
         return None, (
-            f"presets: {pending}: invalid JSON at line {error.lineno} column {error.colno} "
-            f"({error.msg}) — kept as presets.corrupt.json, nothing applied"
-        ), []
+            f"presets: {path}: invalid JSON at line {error.lineno} column {error.colno} "
+            f"({error.msg})"
+        ), True, []
     except ValueError as error:  # raised by _reject_constant: NaN/Infinity are not settings
-        return None, f"presets: {pending}: {error} — kept as presets.corrupt.json, nothing applied", []
+        return None, f"presets: {path}: {error}", True, []
     if not isinstance(parsed, dict):
         return None, (
-            f"presets: {pending}: expected a JSON object, got {type(parsed).__name__} — "
-            "kept as presets.corrupt.json, nothing applied"
-        ), []
+            f"presets: {path}: expected a JSON object, got {type(parsed).__name__}"
+        ), True, []
     version = parsed.get("version")
     if isinstance(version, bool) or version != PRESETS_VERSION:
         return None, (
-            f"presets: {pending}: version {version!r} is not understood (this nhsd reads "
-            f"version {PRESETS_VERSION} only) — kept as presets.corrupt.json, nothing applied"
-        ), []
+            f"presets: {path}: version {version!r} is not understood (this nhsd reads "
+            f"version {PRESETS_VERSION} only)"
+        ), True, []
     entries = parsed.get("presets")
     if not isinstance(entries, list):
         return None, (
-            f"presets: {pending}: 'presets' must be a list of "
-            f'{{"key", "value"}} objects, got {type(entries).__name__} — '
-            "kept as presets.corrupt.json, nothing applied"
-        ), []
+            f"presets: {path}: 'presets' must be a list of "
+            f'{{"key", "value"}} objects, got {type(entries).__name__}'
+        ), True, []
     notes = []
     for name in parsed:
         # R8: unknown top-level keys warn-and-ignore (forward-compat for the export a later
@@ -269,7 +319,7 @@ def _read(pending: Path) -> tuple[Optional[list], Optional[str], list[str]]:
         if name in ("version", "presets") or is_note_key(name):
             continue
         notes.append(f"presets: unknown top-level key {name!r} (ignored)")
-    return entries, None, notes
+    return entries, None, False, notes
 
 
 def _reject_constant(name: str) -> Any:
@@ -318,14 +368,24 @@ def _theme_names() -> list[str]:
         return []
 
 
-def _apply_pairs(entries: list, config: Config) -> tuple[list, list, list]:
+def apply_pairs(entries: list, config: Config) -> tuple[list, list, list]:
     """Validate every pair through the shared door and apply the accepted ones in memory.
+
+    THE one batch engine (P3 E-R1): it takes in-memory pairs and a loaded Config, and is
+    called by BOTH the boot path (`_consume`, inside its consume-once rename/report wrapper)
+    and the Control Panel's live import door. A second envelope parser or a second validator
+    anywhere = failure of this chunk's purpose — `tests/test_presets.py` pins the shared-ness
+    (identical accepted/refused sets, one call from boot). Boot's behaviour is byte-identical
+    to P1: this function's body is `_apply_pairs` renamed, unchanged.
 
     Returns `(applied, refused, notes)` as report-ready records. A refused pair skips alone —
     one bad value never costs the rest of the batch (the same element-wise rule the session
     loader learned in §0 P7) — and the defaults stand for everything refused (R2). The door
     is asked ONCE per batch for the theme membership list (T1) and every `validate_pair` call
-    carries it — one validator, same answer for panel and presets (R1/T-R3).
+    carries it — one validator, same answer for panel and presets (R1/T-R3). The caller owns
+    the persistence: apply happens in memory HERE, the single `ConfigService.save()` (or its
+    refusal, when nothing applied) belongs to the boot wrapper and the panel's `_persist`
+    respectively (§6: one save path).
     """
     applied: list[dict] = []
     refused: list[dict] = []
@@ -424,24 +484,114 @@ def _write_report(document: dict) -> Optional[str]:
         text = json.dumps(
             document, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False
         )
-        handle = tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=directory,
-            prefix=".presets-report-", suffix=".json", delete=False,
-        )
-        try:
-            with handle:
-                handle.write(text + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(handle.name, 0o600)
-            os.replace(handle.name, report)
-        except BaseException:
-            # Never leave a half-written temp file behind for the next boot to wonder about.
-            try:
-                os.unlink(handle.name)
-            except OSError:
-                pass
-            raise
+        _write_json_atomic(report, text, prefix=".presets-report-")
     except (OSError, TypeError, ValueError) as error:
         return f"presets: {report}: cannot write the report ({error})"
     return None
+
+
+def _write_json_atomic(target: Path, text: str, *, prefix: str) -> None:
+    """One §6 private-JSON write discipline: temp + fsync + chmod 0600 + `os.replace`.
+
+    Factored out of P1's `_write_report` for the P3 export door so the export cannot drift
+    from the discipline the report already proved (same shape as `ConfigService.save`'s): the
+    temp file lives in the TARGET's directory (same filesystem ⇒ atomic replace), lands 0600
+    whatever the caller's umask, and is unlinked on any failure — never a half-written file
+    left behind for the next reader to wonder about. Raises; the caller names the failure.
+    """
+    handle = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=target.parent,
+        prefix=prefix, suffix=".json", delete=False,
+    )
+    try:
+        with handle:
+            handle.write(text + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(handle.name, 0o600)
+        os.replace(handle.name, target)
+    except BaseException:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+        raise
+
+
+# -- P3: the doors' service surface (E-R4/E-R5) ---------------------------------------------
+
+#: The default file both doors pre-fill (E-R5): the home root, plain and findable — this is
+#: the file a user carries to another machine. The boot path's pending batch lives in the
+#: state root; that is the wizard's business, not this door's.
+PRESETS_EXPORT_NAME = "nhsd-presets.json"
+
+#: The ONE field an export never carries (E-R4), even when a hand-edited config made it an
+#: override. Defence in depth behind P1 R3's import-side refusal: §9's rule is that secrets
+#: never travel through a presets file, and an export that silently became the carrier for a
+#: key someone hand-typed would arm the very door R3 exists to keep shut.
+EXPORT_STRIPPED = "ai.api_key"
+
+
+def default_export_path() -> Path:
+    """The path the doors suggest: ``~/nhsd-presets.json`` (E-R5)."""
+    return paths.home_dir() / PRESETS_EXPORT_NAME
+
+
+def door_path(text: str) -> Path:
+    """Resolve the door's own path input (E-R5): blank → default; expands ``~`` and ``~user``.
+
+    This is DOOR UX, not config validation: config-value path fields keep their strict schema
+    rules (`_path_setting` refuses relative roots at boot, and every preset pair goes through
+    it). A typed door path goes where the user typed it — absolute, or relative to the
+    desktop's cwd like every other in-app file name the desktop has ever opened.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return default_export_path()
+    return Path(os.path.expanduser(raw))
+
+
+def export_envelope(config: Config) -> dict:
+    """The current desktop, honestly (E-R4): overrides → the P1 envelope, deterministic.
+
+    The envelope FORMAT is untouched (E-R7) — `{"version": 1, "presets": [{key, value}]}`,
+    exactly what the boot reader consumes — values native JSON (ints, floats, bools, strings,
+    and the one structured `keys.map` dict), pairs sorted section-then-key so two exports of
+    one config are byte-identical. `ai.api_key` is stripped by rule; everything else the user
+    changed is carried — the import review screen is the human check, not an invented
+    machine-local field policy (E-R4's word, one named exception only).
+    """
+    overrides = overrides_of(config)
+    pairs: list[dict] = []
+    for section in sorted(overrides):
+        for key in sorted(overrides[section]):
+            if f"{section}.{key}" == EXPORT_STRIPPED:
+                continue  # E-R4's one exception, and the only one
+            pairs.append({"key": f"{section}.{key}", "value": overrides[section][key]})
+    return {"version": PRESETS_VERSION, "presets": pairs}
+
+
+def write_export(config: Config, target: Path) -> tuple[int, Optional[str]]:
+    """Write the export atomically at 0600 (E-R5); returns (pair count, failure line or None).
+
+    No clobber check lives here — the DOOR asks first (decline is the default, mirroring P2
+    W-R5); by the time this runs the answer is yes. The parent directory is created 0700 when
+    missing, the wizard's `write_batch` discipline verbatim — E-R7's fresh machine has no
+    state root yet, and a home-root export needs no creation anyway. Any remaining OSError
+    (a vanished directory, a read-only mount, a name that is not a directory) is a NAMED
+    failure line, never a raise: report, don't crash (§6).
+    """
+    document = export_envelope(config)
+    try:
+        text = json.dumps(
+            document, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False
+        )
+    except (TypeError, ValueError) as error:  # pragma: no cover - overrides are JSON-native
+        return 0, f"presets: {target}: cannot build the export ({error})"
+    if not paths.ensure_dir(target.parent, paths.MODE_PRIVATE_DIR):
+        return 0, f"presets: {target.parent}: cannot create the directory — nothing was exported"
+    try:
+        _write_json_atomic(target, text, prefix=".nhsd-presets-")
+    except OSError as error:
+        return 0, f"presets: {target}: cannot write the export ({error.strerror})"
+    return len(document["presets"]), None

@@ -28,6 +28,11 @@ lives here or in `view.py`:
 
 Labels are translation msgids (`_`), machine ids never are (§11 P21's split, the whole app's
 rule). `glyph` follows the taskbar/start-menu convention: one cell, present in console fonts.
+
+P3 addition: a category may also declare `doors` — action entries, not settings. Doors never
+enter the coverage partition (they reference no schema field); the pane machinery paints them
+and `view.SettingsView._open_door` answers them. The one door category today is "presets":
+the export/import pair this chunk attaches here per owner ruling E-R6.
 """
 
 from __future__ import annotations
@@ -62,6 +67,13 @@ class Category:
     groups: tuple[Group, ...] = ()
     renders: tuple[str, ...] = ()  # schema keys this category paints as something other than rows
     placeholder: tuple[str, ...] = ()  # info lines (msgid) for a category with no settings yet
+    #: P3 (2026-12-11): action entries this pane offers — `(door id, label msgid)` pairs,
+    #: selectable lines answered by `view.SettingsView._open_door`. Doors are NOT settings: they
+    #: name no `section.key`, so the coverage partition sees nothing new (this field is not
+    #: `refs`), and the pane machinery treats them like the theme lines already are — entries
+    #: this module declares, the view paints. Each door must exist in the view (pinned by
+    #: `tests/test_settings_app.py`), exactly as each ref must resolve to a row.
+    doors: tuple[tuple[str, str], ...] = ()
 
 
 CATEGORIES: tuple[Category, ...] = (
@@ -288,6 +300,29 @@ CATEGORIES: tuple[Category, ...] = (
         placeholder=(
             _("Remaps are a config-file edit for now: keys.map maps an action id to a key string."),
             _("The Control Panel's keymap rows arrive with a later chunk; nothing here is faked."),
+        ),
+    ),
+    Category(
+        # P3 (presets export/import doors, 2026-12-11): the presets file's two doors, attached
+        # to the panel per owner ruling E-R6 — no new app, no palette entry, no new structure:
+        # a rail row whose pane offers actions instead of settings. The pane carries NO schema
+        # refs (the coverage partition is untouched by design — doors move settings, they are
+        # not settings), one honest blurb, and the file contract stated where the doors live.
+        # The export is the current desktop minus the secret (E-R4); the import reviews before
+        # touching (E-R3) and persists through the panel's own one save path (E-R2).
+        id="presets",
+        label=_("Presets"),
+        glyph="⇄",
+        title=_("Preset export & import"),
+        blurb=_("Carry this machine's settings to another nhsd, as a file you can read."),
+        doors=(
+            ("export", _("Export the current settings")),
+            ("import", _("Import a preset batch")),
+        ),
+        placeholder=(
+            _("Export writes the settings that differ from the defaults — never an API key (§9)."),
+            _("A file dropped at ~/.local/state/nhsd/presets.json applies once, at the next boot."),
+            _("Import lists every pair for review first; some values take effect after a restart."),
         ),
     ),
 )
