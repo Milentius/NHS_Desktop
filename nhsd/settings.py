@@ -456,6 +456,55 @@ class KeymapSettings:
     map: dict[str, str] = field(default_factory=dict)
 
 
+#: `window.sizes` shape bounds (W1, 2026-12-12). A value is a `"COLSxROWS"` string; the ceiling
+#: is a TYPO guard, not a limit on real windows — a number past it cannot be an intended size, so
+#: the entry is refused rather than trusted, exactly like every other ceiling on this desktop. The
+#: window manager does the *real* fitting (§4: `clamp_size` floors the window at the app's own
+#: `MINIMUM_SIZE` / the terminal's `min_cols`/`min_rows`, and ceilings it at the desktop area on the
+#: next window opened), so "10x5" is valid config that lands clamped up — the schema never clamps
+#: to the screen. Key max mirrors an app id's practical ceiling (§3 ids are short tokens).
+WINDOW_COLS_MAX = 512
+WINDOW_ROWS_MAX = 256
+WINDOW_SIZE_KEY_MAX_CHARS = 64
+
+
+@dataclass
+class WindowSettings:
+    """Per-application default window sizes (W1, 2026-12-12; the 14th config section).
+
+    One field, one shape: ``window.sizes`` is a plain dict of **app id -> "COLSxROWS"** (e.g.
+    ``{"terminal": "100x30"}``), the same flat-mapping convention ``keys.map`` established. An
+    empty dict — the shipped default — means *today's behaviour exactly*: every app opens at its
+    ``AppSpec.default_size``, falling back to the window manager's ``DEFAULT_SIZE`` when a spec
+    declares none (§3, §4). A configured entry raises that default for the *next* window of that
+    app; it never re-sizes a window already open, and the window manager's real-world fitting
+    (clamp to the screen, floor at the app minimum) still has the last word (§5).
+
+    The schema validates **shape only** — the settings convention for every structured field, and
+    §6's split between shape (answered here) and meaning (answered by the consumer). Each value must
+    read ``digits x digits`` with both numbers >= 1 and at most ``WINDOW_COLS_MAX`` x
+    ``WINDOW_ROWS_MAX``; each key a non-empty ASCII token (letters/digits/``-``/``_``, <= 64 chars).
+    A bad entry is refused with a warning that names *that entry*, and the good ones survive (§6:
+    degrade, never brick, never silently — the ``keys.map`` entry-drop precedent, one bad line never
+    drops the whole map).
+
+    *No membership check happens here*, on purpose (§3, §11 P13's import-cost rule): ``settings.py``
+    never imports the registry or the window manager, so it cannot know which app ids are installed
+    on this box. An entry whose app id matches nothing is therefore **silently inert** — not a
+    warning at open time either. That is deliberate portability, the same reason a preset survives
+    crossing machines (§11 P3, solaris -> lesath): a config may legitimately carry sizes for apps
+    that exist on another box, and the desktop must not nag about apps it has never heard of.
+
+    v1 is file-only. The Control Panel reserves ``window.sizes`` the way it reserves ``keys.map``
+    (`RESERVED_PANEL_FIELDS`): the row machinery cannot paint a mapping honestly (§10), so no dict
+    row is invented and the field reaches its consumer (`WindowManager.open_spec`, the one read
+    seam) straight from the file — no `config.changed` subscription and no restart are needed,
+    because the next window simply reads the map when it opens.
+    """
+
+    sizes: dict[str, str] = field(default_factory=dict)
+
+
 @dataclass
 class Config:
     terminal: TerminalSettings = field(default_factory=TerminalSettings)
@@ -471,6 +520,7 @@ class Config:
     ide: IdeSettings = field(default_factory=IdeSettings)
     ai: AiSettings = field(default_factory=AiSettings)
     keys: KeymapSettings = field(default_factory=KeymapSettings)
+    window: WindowSettings = field(default_factory=WindowSettings)
 
 
 def default_config() -> Config:
@@ -494,6 +544,7 @@ SECTIONS: tuple[type, ...] = (
     IdeSettings,
     AiSettings,
     KeymapSettings,
+    WindowSettings,
 )
 
 
@@ -533,6 +584,18 @@ def _coerce(value: object, kind: type, path: str, warnings: list[str]) -> object
     return None
 
 
+#: The pair description each schema mapping field uses in `_build`'s shape warnings, keyed by
+#: ``section.key``, as an ``(object-hint, entry-hint)`` pair. The mapping branch is annotation-generic
+#: (`_is_str_dict_type`), so `keys.map` and `window.sizes` both flow through it; this keeps each one's
+#: message honest about what IT pairs. `keys.map`'s strings are byte-for-byte the test-pinned wording
+#: (`tests/test_settings.py`, `tests/test_presets.py`); an unlisted mapping field falls back to the
+#: neutral phrasing rather than borrowing `keys.map`'s "action id".
+MAPPING_SHAPE_HINTS: dict[str, tuple[str, str]] = {
+    "keys.map": ('"action id": "key" entries', '"action id": "key" strings'),
+    "window.sizes": ('"app id": "COLSxROWS" entries', '"app id": "COLSxROWS" strings'),
+}
+
+
 def _build(cls: type, data: dict, prefix: str, warnings: list[str]):
     kwargs: dict[str, object] = {}
     fields_by_name = {f.name: f for f in dataclasses.fields(cls)}
@@ -545,15 +608,20 @@ def _build(cls: type, data: dict, prefix: str, warnings: list[str]):
             continue
         expected = field_types[key]
         if _is_str_dict_type(expected):
-            # C1: the schema's one mapping field (`keys.map`). Shape only, per the settings
-            # conventions: the value must be an object, and every entry a `"action id": "key"`
-            # pair of strings; anything else is refused with a named warning and the default
-            # stands (§6: degrade, never brick — and never silently, unlike a dropped scalar).
-            # What a *well-shaped* map means — known ids, wire-safe keys, no collisions — is
-            # the consumer's question, and C2/C3 own it.
+            # The schema's mapping fields (`keys.map`, W1's `window.sizes`), handled by one generic
+            # branch because the shape — an object of string-to-string pairs — is the same. Shape only,
+            # per the settings conventions: the value must be an object and every entry a pair of
+            # strings; anything else is refused with a named warning and the default stands (§6:
+            # degrade, never brick — and never silently, unlike a dropped scalar). The wording names
+            # each field's own pair (`MAPPING_SHAPE_HINTS`); what a *well-shaped* map means — known ids
+            # for `keys.map`, real apps and a legal size for `window.sizes` — is the consumer's
+            # question, answered at mount and at open respectively, never here.
+            object_hint, entry_hint = MAPPING_SHAPE_HINTS.get(
+                f"{prefix}{key}", ('"key": "value" entries', '"key": "value" strings')
+            )
             if not isinstance(value, dict):
                 warnings.append(
-                    f"{prefix}{key}: expected an object of \"action id\": \"key\" entries "
+                    f"{prefix}{key}: expected an object of {object_hint} "
                     f"(got {type(value).__name__}); ignored"
                 )
                 continue
@@ -563,7 +631,7 @@ def _build(cls: type, data: dict, prefix: str, warnings: list[str]):
                     entries[map_key] = map_value
                 else:
                     warnings.append(
-                        f"{prefix}{key}: entries must be \"action id\": \"key\" strings; "
+                        f"{prefix}{key}: entries must be {entry_hint}; "
                         f"entry {map_key!r} ignored"
                     )
             kwargs[key] = entries
@@ -820,6 +888,13 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     _bounded(config.ai, "inline_context_lines", AI_CONTEXT_LINES_MIN, AI_CONTEXT_LINES_MAX,
              AI_CONTEXT_LINES_DEFAULT, warnings)
     _ai_inline_instruction(config, warnings)
+    # W1: the per-app default sizes. Shape only, and per entry (§6): a bad value or a bad app id is
+    # refused with a warning that names THAT entry while the good ones survive — the `keys.map`
+    # entry-drop pattern, never the whole map for one typo. Membership is NOT checked here (§3,
+    # §11 P13): `settings.py` imports neither the registry nor the window manager, so an entry for an
+    # app that does not exist on this box is silently inert, which is exactly what makes a preset
+    # portable across machines. The real fitting is `clamp_size`'s, at open (§4).
+    _window_sizes(config, warnings)
 
 
 def _ai_inline_instruction(config: "Config", warnings: list[str]) -> None:
@@ -960,6 +1035,63 @@ def _ai_api_key(config: "Config", warnings: list[str]) -> None:
         config.ai.api_key = None
     else:
         config.ai.api_key = text
+
+
+def _window_sizes(config: "Config", warnings: list[str]) -> None:
+    """`window.sizes`: drop the entries that fail shape, keep the ones that pass — by name.
+
+    The map's *structure* (an object of string-to-string pairs) was already enforced upstream by
+    `_build`'s generic mapping branch, so every key and value here is a `str`; this is the finer
+    shape: a legal app id and a `"COLSxROWS"` value within the typo ceiling. Each refused entry names
+    itself in its own warning (§6: degrade, never brick, never silently) while good entries survive —
+    the `_ai_model` style applied entry-by-entry like `keys.map`. No membership test: whether an app
+    id exists is the window manager's question at open (§3), and an unknown one is simply inert, which
+    is what lets a config carry sizes for apps installed on a different box (§11 P3's cross-machine
+    preset). The real floor/ceiling is `clamp_size`'s, applied to the next window, not here.
+    """
+    sizes = config.window.sizes
+    if not sizes:
+        return
+    kept: dict[str, str] = {}
+    for app_id, size in sizes.items():
+        if not _window_app_id_ok(app_id):
+            warnings.append(
+                f"window.sizes: app id {app_id!r} must be ASCII letters, digits, '-' or '_' "
+                f"(1-{WINDOW_SIZE_KEY_MAX_CHARS} chars); entry ignored"
+            )
+            continue
+        if not _window_size_ok(size):
+            warnings.append(
+                f"window.sizes: size {size!r} for {app_id!r} must be COLSxROWS of at least 1x1 and "
+                f"at most {WINDOW_COLS_MAX}x{WINDOW_ROWS_MAX} (e.g. 100x30); entry ignored"
+            )
+            continue
+        kept[app_id] = size
+    config.window.sizes = kept
+
+
+def _window_app_id_ok(app_id: str) -> bool:
+    """An app id is a non-empty ASCII token of letters, digits, ``-`` or ``_`` (like a registry id)."""
+    if not app_id or len(app_id) > WINDOW_SIZE_KEY_MAX_CHARS or not app_id.isascii():
+        return False
+    return all(char.isalnum() or char in "-_" for char in app_id)
+
+
+def _window_size_ok(size: str) -> bool:
+    """``digits x digits`` (lowercase), each side ASCII digits within the typo ceiling, none zero.
+
+    Hand-rolled, not a regex, for the same reason `_ai_base_url` and `_colour_setting` are: this
+    module is read by the CLI (`--version`) and stays import-light (§11 P13). `.isdigit()` alone is
+    not enough — it is True for non-ASCII and superscript digits `int()` then refuses — so each side
+    is checked ASCII-first before the value bound.
+    """
+    cols_text, sep, rows_text = size.partition("x")
+    if not sep or not cols_text or not rows_text:
+        return False
+    if not (cols_text.isascii() and cols_text.isdigit() and rows_text.isascii() and rows_text.isdigit()):
+        return False
+    cols, rows = int(cols_text), int(rows_text)
+    return 1 <= cols <= WINDOW_COLS_MAX and 1 <= rows <= WINDOW_ROWS_MAX
 
 
 def _spellcheck_dictionary(config: "Config", warnings: list[str]) -> None:

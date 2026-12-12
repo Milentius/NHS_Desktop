@@ -538,6 +538,66 @@ class KeysMapRoundTripTest(PresetsTestCase):
         self.assertFalse(self.config_written())
 
 
+class WindowSizeRoundTripTest(PresetsTestCase):
+    """W1/S7: `window.sizes` rides the presets engine with ZERO edits to it — the same three claims
+    `KeysMapRoundTripTest` proves for `keys.map`. R8's strict parse accepts the section the moment
+    `Config` has it (`CONFIG_SECTIONS` is derived from the schema), the batch engine already carries
+    `dict[str, str]` values, and per-entry shape refusal comes from the ONE shared validator
+    (`validate_pair` → `settings._sanitise`), so the report line is verbatim, never a second copy."""
+
+    def test_apply_path_and_hand_edited_file_reach_byte_identical_config(self):
+        sizes = {"terminal": "100x30", "files": "90x24"}
+        self.write_pending(
+            {"version": 1, "presets": [{"key": "window.sizes", "value": sizes}]}
+        )
+        presets.apply_pending(self.load_service())
+        via_presets = self.config_path().read_text(encoding="utf-8")
+        # The hand-edit leg: same values, the service's own save, no presets machinery.
+        paths.presets_applied_file().unlink()
+        paths.presets_report_file().unlink()
+        self.config_path().unlink()
+        service = ConfigService()
+        service.load()
+        service.config.window.sizes = dict(sizes)
+        self.assertTrue(service.save())
+        self.assertEqual(via_presets, self.config_path().read_text(encoding="utf-8"))
+
+    def test_unknown_app_id_survives_apply_and_persists_verbatim(self):
+        # S3 through presets: the schema does not check membership, so a size for an app that is not
+        # on this box applies cleanly and lands in the file unchanged — which is what lets a preset
+        # carry solaris's apps to lesath without the import refusing them. (The next box's WM simply
+        # ignores the id it has no window for; that inertness is proven in `tests/test_wm.py`.)
+        self.write_pending({
+            "version": 1,
+            "presets": [{"key": "window.sizes", "value": {"ghost-app": "120x40"}}],
+        })
+        service = self.load_service()
+        presets.apply_pending(service)
+        self.assertEqual(service.config.window.sizes, {"ghost-app": "120x40"})
+        written = json.loads(self.config_path().read_text(encoding="utf-8"))
+        self.assertEqual(written, {"window": {"sizes": {"ghost-app": "120x40"}}})
+        self.assertEqual(self.report()["refused"], [], "an unlisted id is never a refusal")
+
+    def test_bad_entry_shape_is_refused_at_apply_with_the_verbatim_shape_warning(self):
+        # A well-shaped string that fails the VALUE shape is refused entry-by-entry by the schema, and
+        # that named warning is the report's reason verbatim (R2). One bad entry refuses the whole
+        # pair at an interactive door, so the default stands and nothing is written.
+        self.write_pending({
+            "version": 1,
+            "presets": [{"key": "window.sizes", "value": {"terminal": "wide"}}],
+        })
+        service = self.load_service()
+        presets.apply_pending(service)
+        self.assertEqual(service.config.window.sizes, {}, "the default stands (R2)")
+        refused = self.report()["refused"]
+        self.assertEqual(
+            refused[0]["reason"],
+            "window.sizes: size 'wide' for 'terminal' must be COLSxROWS of at least 1x1 and "
+            "at most 512x256 (e.g. 100x30); entry ignored",
+        )
+        self.assertFalse(self.config_written())
+
+
 class CrashMidApplyTest(PresetsTestCase):
     """R7's failure algebra: the rename is the commit point; both sides are tested."""
 

@@ -332,15 +332,21 @@ CATEGORIES: tuple[Category, ...] = (
 #: coverage test in `tests/test_settings_app.py` asserts this set is exactly what it covers: a
 #: field may be reserved (persisted, no consumer yet — §10 forbids a *row* for that), but no
 #: setting may be neither shown nor declared, and nothing may join this list without a reason.
-#: Two members, each with its named chunk: §11 Phase B1's `ai.api_key` (a reserved nullable
+#: Three members, each with its named chunk: §11 Phase B1's `ai.api_key` (a reserved nullable
 #: field whose consumer is a later auth phase — services/ai.py reads nothing with it today; a
-#: test pins no header leaves), and C1's `keys.map` (file-only v1 — the map DOES have consumers,
+#: test pins no header leaves), C1's `keys.map` (file-only v1 — the map DOES have consumers,
 #: `shell/keymap.load_keymap` and `App.set_keymap` via the workspace mount, but no panel UI
-#: until the keymap chunks, and a plain row cannot paint a mapping honestly).
+#: until the keymap chunks, and a plain row cannot paint a mapping honestly), and W1's
+#: `window.sizes` (file-only v1, the same pattern: the map's consumer is `WindowManager.open_spec`
+#: reading it live on the next window, but §10's row machinery cannot paint a `dict[str, str]`, so
+#: no dict row is invented and the field stays declared-here-not-shown).
 RESERVED_PANEL_FIELDS: dict[str, str] = {
     "ai.api_key": "reserved shape for a later provider-auth phase; unused in B1, no consumer, no row",
     "keys.map": "file-only in C1 (keybind rethink): remaps persist in the config and reach Textual "
     "through App.set_keymap, but the panel's keymap UI is a later chunk — no fake row for a mapping",
+    "window.sizes": "file-only in W1 (per-app window sizes): each entry reaches the window manager "
+    "at open_spec for the next window it opens, but the panel's row machinery cannot paint a "
+    "dict[str, str] honestly (§10) — a sizes editor is a later chunk, no fake row",
 }
 
 

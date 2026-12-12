@@ -123,8 +123,11 @@ class SchemaMirrorTest(unittest.TestCase):
     def test_mirror_matches_the_live_schema(self):
         kinds = {int: "int", float: "float", bool: "bool", str: "str"}
         mirrored = {f.key: (f.kind, f.default) for f in self.wizard.offered_fields()}
-        self.assertEqual(len(self.live), 60, "the schema is 60 fields; a change here needs the mirror")
-        self.assertEqual(len(mirrored), 60 - len(self.wizard.EXCLUDED))
+        # W1 retarget (named, strength kept): the schema grew a 14th section (`window.sizes`) at
+        # 61 fields; the mirror excludes it (a dict the curses row cannot paint, like `keys.map`), so
+        # offered knobs stay 57. Every non-EXCLUDED live field is still mirrored, checked in full.
+        self.assertEqual(len(self.live), 61, "the schema is 61 fields; a change here needs the mirror")
+        self.assertEqual(len(mirrored), 61 - len(self.wizard.EXCLUDED))
         for key, (kind, default) in self.live.items():
             if key in self.wizard.EXCLUDED:
                 continue
@@ -137,17 +140,22 @@ class SchemaMirrorTest(unittest.TestCase):
 
     def test_reserved_fields_are_never_offered(self):
         """W-R6: `ai.api_key` is not even offered; `launcher.terminal_mode` is a mirror; `keys.map`
-        is the panel's own reserved field."""
+        and (W1) `window.sizes` are the panel's own reserved dict fields."""
         offered = {f.key for f in self.wizard.offered_fields()}
-        for reserved in ("ai.api_key", "launcher.terminal_mode", "keys.map"):
+        for reserved in ("ai.api_key", "launcher.terminal_mode", "keys.map", "window.sizes"):
             self.assertNotIn(reserved, offered)
             self.assertIn(reserved, self.wizard.EXCLUDED, f"{reserved} has no named reason")
             self.assertTrue(self.wizard.EXCLUDED[reserved].strip())
 
     def test_section_pages_follow_the_schema_order(self):
         names = [section.name for section in self.wizard.SCHEMA]
-        self.assertEqual(names, [name for name in self.section_order if name != "keys"],
-                         "pages are the schema's sections, in schema order, minus the keyless one")
+        # W1 retarget (named, strength kept): like `keys`, the `window` section carries only a dict
+        # the curses row cannot paint (EXCLUDED), so it gets no page. The set of pageless sections
+        # grew by exactly that one; every offered section is still checked, in schema order.
+        self.assertEqual(
+            names, [name for name in self.section_order if name not in ("keys", "window")],
+            "pages are the schema's sections, in schema order, minus the two keyless/dict ones",
+        )
         for section in self.wizard.SCHEMA:
             for field in section.fields:
                 self.assertEqual(field.section, section.name, f"{field.key} sits in the wrong page")

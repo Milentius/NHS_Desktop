@@ -7,6 +7,9 @@ import unittest
 
 from nhsd.settings import (
     Config,
+    WINDOW_COLS_MAX,
+    WINDOW_ROWS_MAX,
+    WINDOW_SIZE_KEY_MAX_CHARS,
     default_config,
     default_map,
     is_note_key,
@@ -38,18 +41,23 @@ class DefaultsTest(unittest.TestCase):
         # asserted to BE such a map of strings. The invariant "no accidental nesting grows"
         # is exactly as tight: the exemption names its field, checks its shape, and nothing
         # else may be a dict or a list.
+        # W1 retarget (named, strength kept): `window.sizes` joins as the schema's SECOND declared
+        # mapping field, same shape (app id -> "COLSxROWS"), so the exemption set grows by exactly
+        # that one named slot and both are checked the same way — the "no accidental nesting" rule
+        # is no looser than it was, and every other field still must be a scalar.
         mapped = default_map()
         self.assertEqual(
             sorted(mapped), sorted(field.name for field in dataclasses.fields(Config))
         )
+        declared_maps = {("keys", "map"), ("window", "sizes")}
         for name, section in mapped.items():
             self.assertIsInstance(section, dict, f"{name} must be a flat section, not a bare value")
             for key, value in section.items():
-                if (name, key) == ("keys", "map"):
-                    self.assertIsInstance(value, dict, "keys.map is the declared mapping field")
+                if (name, key) in declared_maps:
+                    self.assertIsInstance(value, dict, f"{name}.{key} is the declared mapping field")
                     self.assertTrue(
                         all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()),
-                        "keys.map ships empty; entries are id -> key strings",
+                        f"{name}.{key} ships empty; entries are string -> string pairs",
                     )
                     continue
                 self.assertNotIsInstance(
@@ -688,6 +696,142 @@ class KeymapShapeTest(unittest.TestCase):
         self.assertIn(KeymapSettings, SECTIONS)
         self.assertIn("keys", {f.name for f in dataclasses.fields(Config)})
         self.assertIn("keys", default_map())
+
+
+class WindowSizeShapeTest(unittest.TestCase):
+    """W1 (per-app default sizes): `window.sizes` is shape-validated, nothing more — by entry.
+
+    The map is `app id -> "COLSxROWS"`. Shape only, per §6's shape-vs-meaning split: each value must
+    read `digits x digits`, both >= 1 and at most the typo ceiling (`WINDOW_COLS_MAX` x
+    `WINDOW_ROWS_MAX`), and each key a non-empty ASCII token (letters/digits/`-`/`_`, <=
+    `WINDOW_SIZE_KEY_MAX_CHARS`). A bad entry is refused with a warning that names *that entry* while
+    the good ones survive — one typo never drops the whole map (the `keys.map` entry-drop precedent).
+    Membership is NOT checked (S3): the schema imports neither the registry nor the WM, so an id for
+    an uninstalled app is silently inert (that is what makes a preset portable across machines). The
+    real fitting — clamp to the screen, floor at the app minimum — is the WM's, at open (§4/§5)."""
+
+    def test_defaults_to_an_empty_map_and_ships_no_override(self):
+        config = default_config()
+        self.assertEqual(config.window.sizes, {})
+        self.assertEqual(overrides_of(config), {}, "an untouched config writes nothing (§6)")
+
+    def test_empty_default_reproduces_todays_behaviour(self):
+        # Adding the 14th section must not change what a fresh desktop persists or sees: the default
+        # map carries an empty sizes dict, and validating an empty config yields it with no warnings.
+        self.assertEqual(default_map()["window"], {"sizes": {}})
+        config, warnings = validate({})
+        self.assertEqual(config.window.sizes, {})
+        self.assertEqual(warnings, [])
+
+    def test_valid_map_is_kept_whole_and_warns_nothing(self):
+        # including the exact ceiling and the 1x1 floor — both are legal config, not clamped here.
+        config, warnings = validate({"window": {"sizes": {
+            "terminal": "100x30",
+            "files": "90x24",
+            "control-panel": "80x22",
+            "wide-app": f"{WINDOW_COLS_MAX}x{WINDOW_ROWS_MAX}",
+            "tiny-app": "1x1",
+        }}})
+        self.assertEqual(config.window.sizes, {
+            "terminal": "100x30", "files": "90x24", "control-panel": "80x22",
+            "wide-app": f"{WINDOW_COLS_MAX}x{WINDOW_ROWS_MAX}", "tiny-app": "1x1",
+        })
+        self.assertEqual(warnings, [])
+
+    def test_tiny_size_is_valid_config_the_schema_never_clamps_to_the_screen(self):
+        # §5: "10x5" is legal config; `clamp_size` in the WM does the real-world fitting at open, and
+        # the schema never touches the number (a schema clamp-to-screen would be a second, wrong one).
+        config, warnings = validate({"window": {"sizes": {"files": "10x5"}}})
+        self.assertEqual(config.window.sizes, {"files": "10x5"})
+        self.assertEqual(warnings, [])
+
+    def test_bad_value_shapes_are_refused_by_name_the_good_entry_survives(self):
+        for bad in ("wide", "0x10", "100", "", "10x0", "x30", "10x",
+                    f"{WINDOW_COLS_MAX + 1}x10", f"10x{WINDOW_ROWS_MAX + 1}",
+                    "10X30", "1.5x2", "10x20x5", " 10x30", "x", "0x0"):
+            with self.subTest(bad=bad):
+                config, warnings = validate({"window": {"sizes": {"keep": "80x24", "app": bad}}})
+                self.assertEqual(config.window.sizes, {"keep": "80x24"},
+                                 "one bad line must not drop the whole map")
+                named = " ".join(warnings)
+                self.assertIn("window.sizes", named, warnings)
+                self.assertIn(repr(bad), named, f"the refusal does not name the value {bad!r}: {named}")
+                self.assertIn("'app'", named, f"the refusal does not name the entry: {named}")
+
+    def test_one_bad_entry_does_not_poison_the_map(self):
+        config, warnings = validate({"window": {"sizes": {
+            "good1": "100x30", "bad1": "wide", "good2": "80x24", "bad2": "0x0",
+        }}})
+        self.assertEqual(config.window.sizes, {"good1": "100x30", "good2": "80x24"})
+        # one named warning per refused entry, never one for the whole map
+        self.assertEqual(len([w for w in warnings if w.startswith("window.sizes:")]), 2, warnings)
+
+    def test_non_object_map_is_refused_loudly(self):
+        for bad in ("100x30", 5, [1, 2], True, None):
+            with self.subTest(bad=bad):
+                config, warnings = validate({"window": {"sizes": bad}})
+                self.assertEqual(config.window.sizes, {}, "a refused shape keeps the default")
+                self.assertTrue(
+                    any(w.startswith("window.sizes: expected an object") for w in warnings),
+                    f"refused without a word: {warnings}",
+                )
+
+    def test_non_string_entries_are_refused_entry_by_entry(self):
+        # A non-string value or key is dropped by the shared mapping branch (§6), with THIS field's
+        # pair wording — not `keys.map`'s "action id" borrowed onto a sizes map.
+        config, warnings = validate({"window": {"sizes": {
+            "good": "80x24", "numeric": 5, "nested": {"a": "b"}, "listy": ["q"],
+        }}})
+        self.assertEqual(config.window.sizes, {"good": "80x24"}, "only string-valued pairs survive")
+        named = " ".join(warnings)
+        self.assertIn("window.sizes", named, warnings)
+        self.assertIn('"app id": "COLSxROWS"', named, f"wrong pair wording: {named}")
+        self.assertNotIn("action id", named, f"keys.map's wording leaked into window.sizes: {named}")
+        self.assertTrue(len([w for w in warnings if w.startswith("window.sizes:")]) >= 3, warnings)
+
+    def test_bad_app_id_keys_are_refused_by_name(self):
+        for bad_id in ("", "has space", "uni\u00e9code", "a/b", "x" * (WINDOW_SIZE_KEY_MAX_CHARS + 1),
+                       "tab\tkey"):
+            with self.subTest(bad_id=bad_id):
+                config, warnings = validate(
+                    {"window": {"sizes": {bad_id: "100x30", "good": "80x24"}}}
+                )
+                self.assertEqual(config.window.sizes, {"good": "80x24"}, "the bad id is dropped alone")
+                self.assertTrue(any("app id" in w for w in warnings), warnings)
+
+    def test_unknown_app_id_is_accepted_silently_inert(self):
+        # S3: no membership test — a size for an app not installed here is legal, portable config, and
+        # it is silent at load. (The WM's non-read of an unlisted id is proven in `tests/test_wm.py`.)
+        config, warnings = validate({"window": {"sizes": {"does-not-exist-anywhere": "120x40"}}})
+        self.assertEqual(config.window.sizes, {"does-not-exist-anywhere": "120x40"})
+        self.assertEqual(warnings, [], "an unlisted id must be silent, never nagged")
+
+    def test_map_round_trips_through_the_override_file(self):
+        config, _ = validate({"window": {"sizes": {"terminal": "100x30"}}})
+        saved = overrides_of(config)
+        self.assertEqual(saved, {"window": {"sizes": {"terminal": "100x30"}}})
+        restored, warnings = validate(saved)
+        self.assertEqual(restored.window.sizes, config.window.sizes)
+        self.assertEqual(warnings, [])
+
+    def test_validate_pair_is_the_shared_door_for_sizes(self):
+        # One validator, both interactive doors (S7's preset round-trip rides exactly this).
+        accepted, coerced, reason = validate_pair("window", "sizes", {"terminal": "100x30"})
+        self.assertTrue(accepted)
+        self.assertEqual(coerced, {"terminal": "100x30"})
+        self.assertIsNone(reason)
+        accepted, coerced, reason = validate_pair("window", "sizes", {"terminal": "wide"})
+        self.assertFalse(accepted, "a bad entry refuses the pair at the interactive door (R2)")
+        self.assertIsNone(coerced)
+        self.assertIn("window.sizes", reason)
+        self.assertIn("wide", reason, f"the reason must name the value: {reason}")
+
+    def test_window_registered_in_sections_and_config(self):
+        from nhsd.settings import SECTIONS, WindowSettings
+
+        self.assertIn(WindowSettings, SECTIONS)
+        self.assertIn("window", {f.name for f in dataclasses.fields(Config)})
+        self.assertIn("window", default_map())
 
 
 if __name__ == "__main__":

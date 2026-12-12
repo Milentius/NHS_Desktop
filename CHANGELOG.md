@@ -7,6 +7,40 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release enhancement — per-app default window size: `window.sizes`, the 14th config section (2026-12-12)
+
+* **What landed.** W1: a new `WindowSettings` section with one field `window.sizes`, a `dict`
+  of **app id → "COLSxROWS"** (e.g. `{"terminal": "100x30"}`). The shipped default is empty, so an
+  untouched config behaves exactly as before. The schema validates **shape only** — value `digits
+  x digits`, both ≥ 1, within a 512×256 typo ceiling; key a non-empty ASCII token ≤ 64 — and refuses
+  a bad **entry** by name while the good ones survive (one typo never drops the whole map, the
+  `keys.map` precedent). It never checks membership: `settings.py` imports neither the registry nor
+  the window manager, so an id for an app on another box is silently inert — which is what keeps a
+  preset portable solaris→lesath. The one read seam is `WindowManager.open_spec`, precedence caller
+  size > config `window.sizes[spec.id]` > `AppSpec.default_size` > `DEFAULT_SIZE`; the WM's existing
+  `clamp_size` still does the real fitting (so `"10x5"` lands floored, not broken), no window is
+  resized retroactively, and session restore's saved geometry — which arrives as the caller's
+  explicit size — outranks the config default. **File-only v1:** `window.sizes` joins the Control
+  Panel's `RESERVED_PANEL_FIELDS` exactly like `keys.map` — no fake dict row (§10) — and rides the
+  presets engine with zero edits to it (R8 accepts the section the moment `Config` has it; the batch
+  engine already carries `dict` values). Geometry authority unchanged (§4).
+* **Tests.** +24 (0 renamed, 0 removed): `tests/test_settings.py` `WindowSizeShapeTest` (13, the
+  shape matrix + entry-drop-not-map-drop + unlisted-id-inert + round trip) and the shallow-shape
+  guard grown to name both mapping fields; `tests/test_wm.py` `PerAppSizeTest` (8, the precedence
+  chain, clamp floor, no-retroactive-resize, and the **real** `_restore_one` path proving saved
+  geometry beats config); `tests/test_presets.py` `WindowSizeRoundTripTest` (3, apply-vs-hand-edit
+  byte parity + verbatim entry-shape refusal); `tests/test_settings_app.py` `RESERVED_PANEL_FIELDS`
+  equality pin grown by one named member. Suite: 2501 + 24 = **predicted 2525 OK (skipped=2)**;
+  full-suite measurement pending the owner's run.
+* **Deviation (disclosed).** Adding the 14th section takes the live schema to 61 fields, which turned
+  `tests/test_wizard.py::SchemaMirrorTest` (pinned at 60; `test_wizard` was outside W1's run list) red.
+  "no wizard changes" is the W1 rule, so this was surfaced to the owner and, on approval, resolved with
+  the minimal in-kind mirror sync that C1 used for `keys.map`: `"window.sizes"` added to the wizard's
+  `EXCLUDED`, the `window` section given no curses page, and the two `60` literals retargeted to `61`
+  (offered knobs stay 57). `tests/test_wizard.py` 35 OK. `tools/wizard.py` and `tests/test_wizard.py`
+  were touched ONLY for that sync, with the owner's ruling; nothing else in the wizard changed.
+
+
 ## Post-release rework — the keybind & palette rethink: one action spine, the palette as the action surface, the Help app (2026-12-08/09)
 
 * **What landed.** Five owner-ruled chunks (C0–C4, 2026-12-08/09) plus this documentation landing (C5,

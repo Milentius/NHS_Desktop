@@ -3316,8 +3316,8 @@ weakened, deleted or renamed; `RESERVED_PANEL_FIELDS`' equality pin, the coverag
 the four-flag CLI pin and `app.py` 210/210 all passed untouched (architecture 66/66).
 
 Arithmetic: 2471 (suite of record at 7d1522c) + 16 + 14 − 0 removed − 0 renames = **predicted
-2501 OK (skipped=2)**; measured full-suite run pending — the owner runs it after this report and
-amends this line before commit.
+2501 OK (skipped=2)**; measured full-suite run: 2501 OK (skipped=2) in 5256s on
+solaris, idle box, 12 Dec 2026 (the figure carried in commit 985860d's message).
 
 Deviations (disclosed; none weakens a ruling or a guard):
 
@@ -3371,3 +3371,155 @@ then decline and confirm nothing moved); import a valid batch and relaunch (pane
 batch does (E-R7 end-to-end on real machines).
 
 Next: `WindowSettings.sizes` schema chunk → the `.bashrc`/PS1 editor.
+
+## 2026-12-12 — W1: per-app default window size (`window.sizes`, the 14th config section)
+
+Baseline 985860d (P3, presets export/import doors; main + testing + both remotes at
+that commit, tree clean, on testing). Suite of record 2501 OK (skipped=2). Read-only
+git baseline check only; no other git write. Desktop-only chunk: no install.sh, no
+app.py, no debian/, no wizard changes, no session-file change, no `_coerce`
+string-section hole (still tracked, own chunk), frozen records 00–23 untouched.
+
+Delivered (three product paths + the owner-approved wizard mirror sync + tests + this entry):
+- `nhsd/settings.py` (+132): `WindowSettings` — the 14th section, ONE field
+  `sizes: dict[str, str]` (app id → `"COLSxROWS"`), Config gains `window`, `SECTIONS`
+  grows with `Config` (its own comment demands it). Default empty dict = today's
+  behaviour exactly. Shape validation lives in `_sanitise` → `_window_sizes` (+ the two
+  `_window_app_id_ok`/`_window_size_ok` primitives), following `_ai_model`'s warn-and-drop
+  style: a value must read `digits x digits`, both ≥ 1, within a typo ceiling of
+  `WINDOW_COLS_MAX`=512 × `WINDOW_ROWS_MAX`=256; a key is a non-empty ASCII token
+  (letters/digits/`-`/`_`, ≤ `WINDOW_SIZE_KEY_MAX_CHARS`=64). Each bad ENTRY is refused
+  with a warning naming THAT entry; good entries SURVIVE (one typo never drops the map —
+  the `keys.map` entry-drop precedent). NO membership check anywhere (S3): settings.py
+  imports neither the registry nor the WM (§11 P13's import-light rule that
+  `_colour_setting` states); an id matching no installed app is silently INERT — which is
+  the cross-machine portability P3 proved (solaris → lesath), a config may carry sizes for
+  apps that live on another box. The `_build` mapping branch (annotation-generic, so it now
+  serves BOTH `keys.map` and `window.sizes`) gained `MAPPING_SHAPE_HINTS`: `keys.map`'s
+  test-pinned "action id"/"key" strings stay byte-identical (verified), `window.sizes` names
+  its own pair, an unlisted mapping field falls back to neutral wording rather than borrowing
+  `keys.map`'s. i18n: warnings stay plain strings, matching every other `_sanitise` warning
+  (settings.py has no i18n import by design; it is read by the CLI `--version`).
+- `nhsd/wm/manager.py` (+39): the ONE read seam (§4 — geometry has exactly one authority).
+  `open_spec` precedence is now explicit caller `cols`/`rows` > `_size_from_config(context,
+  spec.id)` (the config entry, shape already validated) > `spec.default_size` > `DEFAULT_SIZE`
+  (`wm/geometry.py` 48×12; floor `MINIMUM_SIZE` 32×8). Threading (S4): the live call site is
+  `DesktopContext.open_app` → `wm.open_spec(spec, self, …)` (`shell/context.py:122`) — the
+  context already carries `.config`, and session restore reaches the SAME door with its saved
+  geometry as the caller's explicit `cols`/`rows` (`shell/workspace.py::_restore_one`,
+  `open_app(entry.app_id, cols=geom[2], rows=geom[3])`), which is exactly why restore outranks
+  the config default and needs no special case. `_size_from_config` parses the validated string
+  defensively (missing section / unlisted id / unparseable → None → spec default), never raises.
+  Real-world fitting STAYS in the WM: `clamp_size` floors at the app minimum and ceilings at
+  the area, so `"10x5"` is valid config that lands clamped up; existing windows are NEVER
+  resized retroactively → no `config.changed` subscription and no RESTART tag (§5).
+- `nhsd/apps/settings/categories.py` (+6): `window.sizes` joins `RESERVED_PANEL_FIELDS` with
+  its named reason, exactly the `keys.map` file-only pattern (S6). NO dict row invented (§10 —
+  the row machinery cannot paint a mapping honestly); the coverage partition test
+  `test_categories_partition_the_schema_exactly_once` passes UNTOUCHED (a field may be shown or
+  reserved, never neither — reserved is declared).
+
+Presets (S7): ZERO edits to `nhsd/services/presets.py` or the P3 doors. `CONFIG_SECTIONS` is
+derived from `dataclasses.fields(Config)`, so R8's strict pair parse accepts `window.sizes` the
+moment the section exists; the batch engine already carries `dict[str,str]` values (P1 proved
+`keys.map`), and per-entry shape refusal flows through the ONE shared `validate_pair`.
+
+Tests (24 added, 0 renamed, 0 removed; suite arithmetic 2501 + 24 = **predicted 2525 OK
+(skipped=2)**):
+- `tests/test_settings.py` (+144, 67 → 80): `WindowSizeShapeTest` (13) — empty default ships no
+  override; valid map kept whole, no warnings; tiny size valid (schema never clamps to screen);
+  bad-value matrix (`wide`,`0x10`,`100`,``,`10x0`,`x30`,`10x`,`513x10`,`10x257`,`10X30`,
+  `1.5x2`,`10x20x5`,` 10x30`,`x`,`0x0`) each refused by name with the good entry surviving;
+  one-bad-entry-does-not-poison (two named warnings, never one for the map); non-object map
+  refused loudly; non-string entries refused entry-by-entry with THIS field's pair wording (a
+  negative pin that `keys.map`'s wording did not leak); bad-key matrix; unknown app id accepted
+  silently inert (S3); override-file round trip; `validate_pair` shared door; SECTIONS/Config
+  registration. Plus `test_default_map_shape_is_shallow` RETARGETED (named, strength kept): the
+  mapping exemption set grows from `{keys.map}` to `{keys.map, window.sizes}`, both checked the
+  same way; every other field still must be a scalar.
+- `tests/test_wm.py` (+128, 97 → 105): `PerAppSizeTest` (8) — config size wins over spec default;
+  caller wins over both; unlisted app falls back to spec default; no size anywhere → DEFAULT_SIZE;
+  clamping still floors a tiny configured size (and an app's own `min_size` floors higher); a
+  config edit resizes no already-open window (S5, no retroactive); shipped empty map leaves every
+  size as before; and `test_session_restore_outranks_the_config_default` drives the REAL restore
+  path `WorkspaceScreen._restore_one` with a `SessionWindow` whose saved geometry (44×13) differs
+  from a config `window.sizes` override (60×20) and the spec default — the saved, caller-supplied
+  geometry is what returns (S5 proved, not assumed).
+- `tests/test_presets.py` (+60, 46 → 49): `WindowSizeRoundTripTest` (3), mirroring
+  `KeysMapRoundTripTest` — apply-path vs hand-edited-config byte parity; unknown app id survives
+  apply and persists verbatim (the S3 cross-machine claim, refused-at-apply is empty); a bad entry
+  shape refuses the whole pair at apply and the report carries the schema warning VERBATIM.
+- `tests/test_settings_app.py`: one count-pin retarget, net 0 tests — `RESERVED_PANEL_FIELDS`
+  equality grows from `{ai.api_key, keys.map}` to `{ai.api_key, keys.map, window.sizes}`
+  (the same strict-equality guard C1 grew when `keys.map` joined; STRENGTHENED, not weakened —
+  it still pins the list by equality so it cannot silently multiply).
+
+Targeted runs (explicit `.venv/bin/python`, idle board, ledger alone; one module per run, no
+concurrent load): `test_settings` 80 OK (0.25 s) / `test_wm` 105 OK (329 s, +8; no mount-race flake)
+/ `test_settings_app` 84 OK (932 s) / `test_keymap` 38 OK (40 s) / `test_presets` 49 OK (0.48 s, +3)
+/ `test_architecture` 66 OK (13 s, untouched — the import-light + no-section-count-pin all hold) /
+`test_registry` 31 OK (119 s, the `open_spec` seam still honours spec geometry) / `test_cli` 14 OK
+(`--version` reads the grown schema) / `test_services` 33 OK / `test_wizard` 35 OK (0.67 s, the
+mirror sync). Batch total **Ran 535 tests OK — zero failures, zero errors, zero skips**. No known
+flake fired (`test_wm`, `RegionInlineFlow`, `SearchReplacePerf`, calculator `GridLayout` — the last
+three are not in this set). Guards retargeted (each named, all STRENGTHENED, none weakened):
+`RESERVED_PANEL_FIELDS` equality `+window.sizes`; shallow-shape mapping exemption set `+window.sizes`;
+wizard mirror 60→61 + `window.sizes` EXCLUDED + `window` dropped from the page-order expectation.
+`test_architecture` 66/66 and the CLI four-flag pin passed untouched.
+
+Suite arithmetic: 2501 (baseline at 985860d) + 13 (test_settings) + 8 (test_wm) + 3 (test_presets)
+− 0 removed − 0 renames = **predicted 2525 OK (skipped=2)**. Measured full-suite
+run: 2525 OK (skipped=2) in 5062.673s on solaris, idle box, 12 Dec 2026. One failure in
+that run — tests.test_searchperf.WarmQueryGate.test_candidate_bound_caps_the_work_not_just_the_page
+(556.4 ms against the 400 ms warm-query budget) — passed standalone on an idle box
+(4 OK in 8.275s, p95 176 ms); recorded as load-sensitive, harness lane, not a W1 defect.
+
+Owner rulings S1–S8 inlined in the build brief; none re-litigated, none adapted silently.
+
+Deviations (disclosed; none weakens a ruling or a guard):
+
+1. **The wizard schema-mirror needed an owner-approved in-kind sync.** `tools/wizard.py`'s `SCHEMA`
+   mirror is pinned by `tests/test_wizard.py::SchemaMirrorTest`, which asserted the LIVE Config has
+   exactly **60 fields**, that every non-`EXCLUDED` live field is mirrored, and that the wizard pages
+   are `[section for section in Config if section != "keys"]`. Adding a 14th section takes the live
+   count to **61** and puts `window.sizes` (a dict, like `keys.map`) outside what a curses row can
+   offer — so two tests went red from this change alone (measured before acting). `test_wizard` sits
+   OUTSIDE the brief's targeted-run list and "wizard changes" is NOT-IN-W1, so this was NOT worked
+   around silently: it was surfaced to the owner, who approved the minimal in-kind fix. On that ruling
+   `tools/wizard.py` gained `"window.sizes"` in `EXCLUDED` (reason named) and the `window` section was
+   given no page (exactly C1's `keys.map` treatment), and the two `60` literals + the page-order
+   expectation in `tests/test_wizard.py` were retargeted (offered knobs stay 57; 35 OK). Only those
+   two files were touched for this, only the mirror sync, nothing else in the wizard.
+
+Self-resolved questions (the rulings are silent; the answer is now visible in code):
+
+2. **String value, not a tuple, in the config.** S1 spells the field `dict[str,str]` with `"100x30"`;
+   the WM parses at the one read (`_size_from_config`). A string keeps the value JSON-native and
+   preset-portable (§6, §11 P3) and leaves §4's single geometry authority intact — no second
+   representation to drift.
+3. **Whole-pair refusal at an interactive door, entry-drop at boot.** S2's "good entries survive" is
+   the BOOT path (`validate` → `_sanitise`). At the panel/preset door, `validate_pair` rejects on
+   ANY warning naming the prefix — so one bad entry refuses the whole `window.sizes` edit (R2),
+   byte-identical to how `keys.map` behaves today. This is the existing rule applied, not a new one.
+4. **No new `window` category on the rail.** S6 asks only that the field join `RESERVED_PANEL_FIELDS`
+   (reserved IS "declared", so the coverage invariant holds with no rail entry); the 11-category rail
+   is untouched, and `build_rows` still projects `window.sizes` a flat row it never paints — the same
+   shape `keys.map`/`ai.api_key` already have.
+
+Noticed-not-touched: the `_coerce` string-section hole (`validate({"window": 5})` warns
+"window: expected a string", unchanged and still owned by its own chunk); keys.map / window.sizes
+panel UI (dict editors, later chunks). Retroactive resize and the session file format are explicitly
+out of scope and were not built. (The wizard schema-mirror is NOT in this list — it was synced here on
+the owner's ruling, deviation #1.)
+
+Hand-verify (owner, live): set `window.sizes` to `{"terminal": "100x30", "files": "90x24"}` in
+`~/.config/nhsd/config.json` (file-only — there is no panel row yet); open a NEW terminal — it is
+100×30, a NEW files window 90×24; a window already open keeps its size; a size below the app floor
+(e.g. `"10x5"`) comes back floored, not broken; set an unlisted id (e.g. `"ghost": "100x40"`) and
+confirm it is inert with NO notification; boot a restored session and confirm the windows come back
+at their SAVED geometry, not the config default; drop an exported preset carrying `window.sizes` on
+another box and confirm the values apply once and the report is byte-clean.
+
+Next: the `.bashrc`/PS1 editor → (window.sizes / keys.map panel UI whenever their dict-editor chunk
+lands). The wizard schema-mirror sync landed in THIS chunk (deviation #1, owner-approved), so no
+wizard follow-up is outstanding.

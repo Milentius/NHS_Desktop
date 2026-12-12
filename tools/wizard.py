@@ -19,10 +19,11 @@ this file, and one of those tests cross-checks the schema mirror below against t
 
 The schema mirror (owner ruling W-R9)
 -------------------------------------
-`SCHEMA` transcribes `nhsd/settings.py`'s `Config` (13 sections / 60 fields) as of HEAD `eaa9600` on
-2026-12-10, in schema order, minus three named fields (`EXCLUDED`) → 57 offered knobs. The panel's
-reserved-field precedent is `nhsd/apps/settings/categories.py::RESERVED_PANEL_FIELDS`. When the schema
-grows, the drift test fails and this table grows with it — nothing else.
+`SCHEMA` transcribes `nhsd/settings.py`'s `Config` (14 sections / 61 fields; W-R9's original
+transcription was 13/60 at HEAD `eaa9600` on 2026-12-10, and W1's `window` section grew it by one) as
+of the current tree, in schema order, minus four named fields (`EXCLUDED`) → 57 offered knobs. The
+panel's reserved-field precedent is `nhsd/apps/settings/categories.py::RESERVED_PANEL_FIELDS`. When the
+schema grows, the drift test fails and this table grows with it — nothing else.
 
 What it writes (owner rulings W-R3/R4/R5)
 -----------------------------------------
@@ -140,6 +141,9 @@ EXCLUDED: dict[str, str] = {
     "refuses it); offering it would collect a value that silently vanishes",
     "keys.map": "the panel's own reserved field (RESERVED_PANEL_FIELDS): a dict[str, str] is not "
     "honest as a curses text entry, and the keymap editor is a later chunk",
+    "window.sizes": "the panel's reserved per-app-sizes field (RESERVED_PANEL_FIELDS, W1): a "
+    "dict[str, str] of app id -> 'COLSxROWS' is not honest as a single curses line, and the sizes "
+    "editor is a later chunk — the field persists via the config file and reaches open_spec directly",
 }
 
 #: The schema's `bool` knobs, spelled the way the dataclass annotations are.
@@ -152,9 +156,9 @@ def _f(key: str, label: str, kind: str, default: object, note: str = "") -> Fiel
     return Field(key=key, label=label, kind=kind, default=default, note=note)
 
 
-#: Transcribed from nhsd/settings.py at HEAD eaa9600 (2026-12-10): 13 sections / 60 fields, three
-#: fields excluded by `EXCLUDED` → 57 offered knobs. tests/test_wizard.py pins this table against the
-#: live schema, so a schema change fails a test instead of quietly hiding a knob.
+#: Transcribed from nhsd/settings.py: 14 sections / 61 fields, four fields excluded by `EXCLUDED`
+#: → 57 offered knobs. tests/test_wizard.py pins this table against the live schema, so a schema
+#: change fails a test instead of quietly hiding a knob.
 SCHEMA: tuple[Section, ...] = (
     Section("terminal", "Terminal windows", "The size floor windows obey, and the pty face.", (
         _f("terminal.min_cols", "Minimum columns", "int", 80, "the desktop clamps to the 80 floor"),
@@ -241,8 +245,10 @@ SCHEMA: tuple[Section, ...] = (
            "No explanations, no markdown fences.", "the system prompt the f5 edit sends"),
         _f("ai.inline_context_lines", "Context lines", "int", 10, "0..200"),
     )),
-    # `keys` (KeymapSettings.map) is the one section with no offered knob, so it gets no page: its
-    # whole story is in EXCLUDED. The drift test is the proof that dropping it is deliberate.
+    # `keys` (KeymapSettings.map) and `window` (WindowSettings.sizes) are the two sections with no
+    # offered knob — both a dict[str, str] the curses row cannot paint honestly — so neither gets a
+    # page: their whole story is in EXCLUDED. The drift test is the proof that dropping them is
+    # deliberate.
 )
 
 

@@ -555,6 +555,134 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
             )
 
 
+class PerAppSizeTest(unittest.IsolatedAsyncioTestCase):
+    """W1 (§4 sizing seam): `window.sizes` reaches the WM at `open_spec` — THE one read (§4: geometry
+    has a single authority, no second source). Precedence — caller `cols`/`rows` (which is how session
+    restore's saved geometry arrives, `shell/workspace.py::_restore_one`) > config `window.sizes[spec.id]`
+    > `AppSpec.default_size` > `DEFAULT_SIZE`. The chosen value is then fitted by `open`'s `clamp_size`
+    exactly like any other, so a legal-tiny size floors at the app minimum on the *next* window opened
+    and an already-open window is never re-sized (§5: no `config.changed` subscription, no restart).
+    The schema's shape work is pinned in `tests/test_settings.py`; this class is the consumer's half."""
+
+    def _probe(self, **changes):
+        from nhsd.apps import AppSpec
+
+        defaults = {
+            "id": "probe", "title": "Probe", "category": "test",
+            "glyphs": ("p", "x"), "factory": lambda desktop: PlaceholderBody("probe"),
+        }
+        defaults.update(changes)
+        return AppSpec(**defaults)
+
+    async def test_config_size_wins_over_spec_default(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.config.window.sizes = {"probe": "44x14"}
+            record = await app.screen.window_manager.open_spec(
+                self._probe(default_size=(30, 8)), app.screen.context
+            )
+            await pilot.pause()
+            self.assertEqual((record.cols, record.rows), (44, 14),
+                             "the config entry beats the spec default")
+
+    async def test_caller_size_wins_over_config_and_spec(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.config.window.sizes = {"probe": "44x14"}
+            record = await app.screen.window_manager.open_spec(
+                self._probe(default_size=(30, 8)), app.screen.context, cols=55, rows=15
+            )
+            await pilot.pause()
+            self.assertEqual((record.cols, record.rows), (55, 15),
+                             "the caller's explicit size outranks both config and spec")
+
+    async def test_unlisted_app_falls_back_to_its_spec_default(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.config.window.sizes = {"someone-else": "44x14"}  # not this app's id
+            record = await app.screen.window_manager.open_spec(
+                self._probe(id="unlisted", default_size=(36, 10)), app.screen.context
+            )
+            await pilot.pause()
+            self.assertEqual((record.cols, record.rows), (36, 10),
+                             "an app the map says nothing about is untouched (§3 inert entry)")
+
+    async def test_no_size_anywhere_falls_back_to_the_default_size(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            record = await app.screen.window_manager.open_spec(
+                self._probe(id="bare"), app.screen.context  # default_size None, absent from config
+            )
+            await pilot.pause()
+            self.assertEqual((record.cols, record.rows), geometry.DEFAULT_SIZE)
+
+    async def test_clamping_still_floors_a_tiny_configured_size(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            app.config.window.sizes = {"probe": "10x5"}  # legal config, below every floor
+            record = await manager.open_spec(self._probe(), app.screen.context)
+            await pilot.pause()
+            self.assertEqual((record.cols, record.rows), geometry.MINIMUM_SIZE,
+                             "the WM's clamp, not the schema, does the real fitting (§5)")
+            app.config.window.sizes["probe2"] = "10x5"
+            r2 = await manager.open_spec(
+                self._probe(id="probe2", min_size=(40, 12)), app.screen.context
+            )
+            await pilot.pause()
+            self.assertEqual((r2.cols, r2.rows), (40, 12), "the app's own minimum floors higher")
+
+    async def test_a_config_edit_resizes_no_already_open_window(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            first = await manager.open_spec(
+                self._probe(default_size=(40, 12)), app.screen.context
+            )
+            await pilot.pause()
+            self.assertEqual((first.cols, first.rows), (40, 12))
+            app.config.window.sizes = {"probe": "70x20"}
+            await pilot.pause()
+            self.assertEqual((first.cols, first.rows), (40, 12),
+                             "no retroactive resize: the change is for the next window only (§5)")
+
+    async def test_the_shipped_empty_map_leaves_every_size_as_before(self):
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            self.assertEqual(app.config.window.sizes, {}, "the shipped default is empty")
+            record = await app.screen.window_manager.open_spec(
+                self._probe(id="probe", default_size=(36, 10)), app.screen.context
+            )
+            await pilot.pause()
+            self.assertEqual((record.cols, record.rows), (36, 10),
+                             "empty map = exactly today's behaviour (§6 preserve-everything)")
+
+    async def test_session_restore_outranks_the_config_default(self):
+        # S5, against the REAL restore call path (`WorkspaceScreen._restore_one`, not a hand-made
+        # open): the file's saved geometry is handed to `open_spec` as the caller's explicit cols/rows,
+        # so it wins over a config `window.sizes` entry. Three different numbers — spec default, config
+        # override, saved geometry — and the saved one must be what comes back.
+        from nhsd.services.session import SessionWindow
+
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.config.window.sizes = {"about": "60x20"}
+            entry = SessionWindow(app_id="about", x=2, y=1, cols=44, rows=13)
+            record = await app.screen._restore_one(entry)
+            self.assertIsNotNone(record, "the about window restores through the real path")
+            await pilot.pause()
+            self.assertEqual((record.cols, record.rows), (44, 13),
+                             "the restored, caller-supplied geometry outranks the config default")
+
+
 class InteractionTest(unittest.IsolatedAsyncioTestCase):
     async def test_click_anywhere_in_a_window_activates_it(self):
         app = make_app()

@@ -36,6 +36,35 @@ if TYPE_CHECKING:  # pragma: no cover - typing only: the WM never imports the ap
     from nhsd.shell.context import DesktopContext
 
 
+def _size_from_config(context: "DesktopContext", app_id: str) -> Optional[tuple[int, int]]:
+    """Read `window.sizes[app_id]`, or None. THE one consumer of the map (§4: single geometry authority).
+
+    This is the minimal threading (§4): `DesktopContext.open_app` is the only production caller of
+    `WindowManager.open_spec` and always hands in the live context, which owns `.config`; session
+    restore reaches the same door with its saved geometry as the caller's explicit `cols`/`rows`, which
+    therefore outrank this by precedence. A config that carries no `window` section, an id nobody sized,
+    or a value that somehow fails to parse falls through to `AppSpec.default_size` rather than raising —
+    §6's degrade-never-brick, applied defensively even though the schema already shape-checked the value.
+    """
+    config = getattr(context, "config", None)
+    window = getattr(config, "window", None)
+    sizes = getattr(window, "sizes", None)
+    if not sizes:
+        return None
+    text = sizes.get(app_id)
+    if not isinstance(text, str):
+        return None
+    cols_text, sep, rows_text = text.partition("x")
+    if not sep or not cols_text.isascii() or not rows_text.isascii():
+        return None
+    if not cols_text.isdigit() or not rows_text.isdigit():
+        return None
+    cols, rows = int(cols_text), int(rows_text)
+    if cols < 1 or rows < 1:
+        return None
+    return cols, rows
+
+
 class WindowManager:
     def __init__(self, layer: WindowLayer, workspaces: int = 1, layout: str = FLOATING) -> None:
         self._layer = layer
@@ -679,7 +708,17 @@ class WindowManager:
         target = workspace if workspace is not None else spec.workspace
         if target is not None and target != self._workspace:
             self.switch_workspace(min(max(0, target), self._workspace_count - 1))
+        # W1 (§4 sizing): the per-app default size is consulted at THE one seam, here, and it never
+        # has a second source of truth. Precedence — explicit caller `cols`/`rows` (what session
+        # restore's saved geometry becomes, `WorkspaceScreen._restore_one`) > `window.sizes[spec.id]`
+        # (a shape-validated config value) > `AppSpec.default_size` > `DEFAULT_SIZE`. Nothing else in
+        # the codebase reads the map, and the value is fitted like any other by `open`'s `clamp_size`:
+        # a legal-but-tiny size floors at the app's own minimum on open, and an already-open window is
+        # never resized retroactively — the change is live for the *next* window.
         default_cols, default_rows = spec.default_size or DEFAULT_SIZE
+        sized = _size_from_config(context, spec.id)
+        if sized is not None:
+            default_cols, default_rows = sized
         min_cols, min_rows = spec.min_size or MINIMUM_SIZE
         return await self.open(
             spec.factory(context),
