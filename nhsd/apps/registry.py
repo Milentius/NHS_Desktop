@@ -19,6 +19,7 @@ from textual.command import DiscoveryHit, Hit, Hits, Provider
 from nhsd.apps import (
     AppSpec,
     about,
+    bashrc,
     calculator,
     dashboard,
     editor,
@@ -76,6 +77,15 @@ APPS: tuple[AppSpec, ...] = (
     # covers both). One line here plus the subpackage: the palette row, the start-menu entry, the
     # desktop tile and `open_app` all follow from §3's contract with nothing else touched.
     help.SPEC,
+    # BM1 (2026-12-13): the BashRC Manager joins the tools family — the prompt-block editor
+    # for `~/.bashrc`, MANAGED markers only, every write gated by backup + `bash -n` + diff +
+    # confirm (the rules live in `services/bashrc.py`). No chord (C2 R1's normal state): the
+    # palette, Start menu and tiles are the doors; inside the window every action has a mouse
+    # route and a ctrl/f route (`f7`/`ctrl+d`/`ctrl+l`/`ctrl+y` — the view's docstring carries
+    # the free-key measurement). Its geometry is §14's audited-override kind, named with the
+    # measurement in `tests/test_registry.py`. One line here plus the subpackage: §3's two
+    # places, exactly, verified by `test_the_registry_and_the_app_packages_agree_in_both_directions`.
+    bashrc.SPEC,
 )
 
 

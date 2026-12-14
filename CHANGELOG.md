@@ -7,6 +7,88 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release feature — BashRC Manager: managed-block `~/.bashrc` editing + the PS1 app (2026-12-13)
+
+* **What landed.** BM1: the desktop edits the user's prompt without ever owning their file.
+  `services/bashrc.py` (pure logic, the `spellcheck.py` pattern — zero process contact, spawning
+  stays exclusively with `LauncherService`) ships the marker grammar —
+  `# BEGIN NHSD MANAGED (nhsd:bashrc:<id>; managed-by=nhsd; sha256=<hex>)` /
+  `# END NHSD MANAGED (nhsd:bashrc:<id>)` plus the read-only `NHSD TAKEOVER` kind — and a
+  parser that ONLY REPORTS: unclosed/orphan/mismatched/nested/duplicated markers and TAKEOVER
+  wraps become named findings, a block whose body no longer matches its header hash is
+  `edited-by-user`, a header with a foreign `managed-by` is not ours either; nothing is ever
+  auto-fixed, adopted, or deleted. The planner appends our block AT END OF FILE (bash's
+  last-PS1-wins overrides Debian's earlier default without touching a line of it), replaces
+  in place ONLY an intact same-id block, re-applies byte-identically (`noop`), and on a
+  missing `~/.bashrc` offers to create one holding ONLY our block. Five fixed PS1 presets
+  (plain, user@host, two-line, colour, slim), single-quoted, static escapes with colours
+  inside `\[ \]` — no `$(...)`, no backticks, anywhere we generate; the live preview is pure
+  Python token substitution against sample user/host/path (the file is never sourced or
+  evaluated, tests included). The write pipeline: plan → temp copy (XDG state, outside the
+  repo) → REAL `bash -n` through the launcher (missing/stalled/refusing bash = refusal with
+  the child's verbatim stderr, file untouched — degrade, never brick) → unified diff →
+  explicit `y`/enter confirm → re-check disk sha ("changed on disk — reload") → timestamped
+  backup FIRST (`~/.local/state/nhsd/bashrc-backups/`, 0700/0600, newest 10 of our names,
+  foreign files untouchable) → atomic temp+fsync+`os.replace` preserving the file's own mode
+  bits. `apps/bashrc/` (2 files, the 13th app, §3's two places: subpackage + one `APPS` line):
+  preset list + live preview, block status (present / absent / EDITED BY USER / hand-authored /
+  duplicate + malformed findings), Apply / Remove (intact-only, with the same refusal —
+  "resolve it by hand") / Reload / Restore-from-backups / Details, and the read-only whole-file
+  pane. Keys: app-local `f7` / `ctrl+d` / `ctrl+l` / `ctrl+y` — the last classic-safe free f-key
+  (f1 help-collides, f11 emulator-risk, per the editor's measured inventory) plus ctrl chords,
+  every action also a button, no alt/digit-only door anywhere (SSH rule); the hint strip is
+  DERIVED from `BashrcView.BINDINGS` through `shell/actions.chord_display` — no hand-typed help
+  rows. Folds instead of clipping: <56 cols the source pane moves into `Details`, <14 rows the
+  preview/hints/backups fold away, and at the 40×12 floor status + presets + both button rows
+  survive with every key still answering. No new settings field (v1 is file-only), no new
+  service on the context, no chord on the rails, `app.py` untouched.
+* **Tests.** +80 (0 renamed, 0 removed; BM1a amended +2 label pins on the same landing):
+  `tests/test_bashrc.py` 56 (grammar round trips,
+  idempotent re-apply, the full findings matrix, takeover read-only + never blocking,
+  warn-not-undo hand-authoring, foreign-agent ownership refusal, preview purity — an
+  `$(touch …)` shaped string provably never executes —, backups keep-10 + modes + foreign-file
+  survival, the whole write pipeline including changed-on-disk in both directions, non-UTF-8
+  bytes standing, and no-temp-litter); `tests/test_bashrcview.py` 24 (15 full-desktop flows on
+  a real `LauncherService` and the real `bash -n` in a sandboxed `$HOME` — append/replace/noop/
+  remove/restore, every refusal path byte-checked, the stale-plan door proven after
+  confirmation, the missing-bash degrade, both hint-strip derivation proofs — plus the bare-
+  mount fold ladder at 80×24, 46×13 and the 40×12 floor and the no-launcher refuse; BM1a's two
+  label pins — every button painted whole at 64×18 / 40×12 / 100×30, and the five `_()`-short
+  keys never drifting to blank or icon).
+  Guards retargeted (all ADDITIVE, named in the dev-notes entry): `test_registry`
+  `audited_overrides` +`bashrc: (64, 18)` and `audited_minimums` +`bashrc: (40, 12)`;
+  `test_tiles` serpentine route + short-row probe generalized (strength kept, the 12-app
+  exact-rectangle artifact retired by arithmetic). Everything else — both-directions registry
+  equality, id==package, one-exec-door AST, services purity, `app.py` ≤190, i18n marks, the
+  8.2.8 pin — passed UNTOUCHED. Real bugs the suite caught (fixed here, disclosed): a refused
+  non-UTF-8 load could have been mistaken for an absent file and entered the create path
+  (now gated by `_load_refusal`), `OptionList.clear()` does not exist on 8.2.8 (repaints froze
+  behind the guard), and the original single five-button row clipped `Details` at the floor.
+  One more the suite did NOT catch, found by the owner live (BM1a, 2026-12-14, same landing):
+  the compact one-line-button rule painted BLANK COLOURED BARS — Textual's `Button` ships
+  `min-width: 16` and tall top/bottom borders, so a `height: 1` box had zero label lines at
+  EVERY size and the third action button sat outside the 28-cell pane; fixed in view CSS
+  (border none, min-width 0), pinned by rendering each button and asserting its label is in
+  the painted strip at default/floor/comfortable — the old `region.width > 0` ladder assert
+  proved a box existed, not that a label painted.
+  Carried one-liners: settings.py / shell/actions.py were **already fixed by P3's E-R8** —
+  verified in place, not re-edited. Suite (BM1a-amended): 2525 + 56 + 24 = **predicted 2605
+  OK**; measured full-suite: **Ran 2605 in 6710.674s, OK (skipped=1)** — solaris idle, tmux,
+  14 Dec 2026, zero failures, no flake fired (BM1's first measurement, 2603 in 6987.740s on
+  13 Dec, predates BM1a's two label pins; the arithmetic delta is exactly those two); the skip
+  delta 2→1 is the `test_tiles`
+  short-row guard's rectangle-skip converting to a RUN (16 tiles are no longer an exact
+  3×5 — the retargeted general probe passes; no guard weakened), and BM1's own no-bash
+  conditional never fired on this box.
+* **Docs.** `architecture/development-notes.md` 2026-12-13 BM1 entry (design, both guard
+  retargets, deviations; amended 2026-12-14 with the BM1a blank-label diagnosis+fix under the
+  same entry — one landing, no separate heading); this file gains the P3 retro entry the F2 review flagged (the
+  export/import doors chunk never left a CHANGELOG line) AND the W1 pending-line amendment;
+  the §2 map update lives in `architecture/README.md`'s later-rulings table row per the
+  split-file rule (the frozen mirror body is not edited — recorded as a deviation from the
+  brief's wording, resolved by the README's own disagreement clause).
+
+
 ## Post-release enhancement — per-app default window size: `window.sizes`, the 14th config section (2026-12-12)
 
 * **What landed.** W1: a new `WindowSettings` section with one field `window.sizes`, a `dict`
@@ -31,7 +113,12 @@ dispositions), no new phase number and no rewrite of the historical entries.
   geometry beats config); `tests/test_presets.py` `WindowSizeRoundTripTest` (3, apply-vs-hand-edit
   byte parity + verbatim entry-shape refusal); `tests/test_settings_app.py` `RESERVED_PANEL_FIELDS`
   equality pin grown by one named member. Suite: 2501 + 24 = **predicted 2525 OK (skipped=2)**;
-  full-suite measurement pending the owner's run.
+  measured full-suite: **2525 OK (skipped=2) in 5062.673s**, solaris idle box, 2026-12-12
+  (amended at BM1 land — the pending step skipped twice before; it is now a checklist item).
+  One failure in that run was the known load-sensitive flake
+  `tests/test_searchperf.WarmQueryGate.test_candidate_bound_caps_the_work_not_just_the_page`
+  (556.4 ms vs the 400 ms warm budget), passed standalone idle (4 OK, 8.275 s, p95 176 ms) —
+  recorded, harness lane, not a W1 defect.
 * **Deviation (disclosed).** Adding the 14th section takes the live schema to 61 fields, which turned
   `tests/test_wizard.py::SchemaMirrorTest` (pinned at 60; `test_wizard` was outside W1's run list) red.
   "no wizard changes" is the W1 rule, so this was surfaced to the owner and, on approval, resolved with
@@ -40,6 +127,33 @@ dispositions), no new phase number and no rewrite of the historical entries.
   (offered knobs stay 57). `tests/test_wizard.py` 35 OK. `tools/wizard.py` and `tests/test_wizard.py`
   were touched ONLY for that sync, with the owner's ruling; nothing else in the wizard changed.
 
+
+## Post-release feature — presets export/import doors in the Control Panel (2026-12-11; retro entry, added 2026-12-13)
+
+* **What landed.** P3 (installer-wizard groundwork 3/4, commit `985860d`): the two preset doors
+  inside the Control Panel — **Export** (`PromptScreen` path, blank = `~/nhsd-presets.json` with a
+  confirm that names it; an existing file answers `ChoiceScreen` where enter KEEPS and `r` replaces)
+  and **Import** (`read_batch` off-loop, corrupt/empty/oversize a named refusal that keeps the file
+  bytes whole, then a new `PresetReviewScreen` modal listing every pair with the armed `ai.enabled`
+  door stated and the owner's phrase, decline = zero setattrs/saves/renames, confirm = apply to the
+  LIVE config + one `ConfigService.save()` for the batch). E-R1: boot's batch applier was promoted
+  to the single shared engine `presets.apply_pairs` — the door and the boot path run THE SAME
+  engine (boot-parity round trip proven byte-for-byte, not assumed); E-R4: `ai.api_key` is
+  stripped at export (never crosses machines) and refused at import behind it (defence in depth);
+  E-R2: every non-live knob is named by the panel's own `_APPLIES` buckets (restart/new-window/
+  new-launch, `keys.map` honestly under restart — no hot-reload invented). The rail grows an 11th
+  category "presets" (`Category.doors`, data-only) with the coverage partition untouched. No new
+  app, no new keybinding, no new dependency; `app.py`, `install.sh`, `tools/wizard.py` untouched;
+  the envelope FORMAT stays P1's version 1.
+* **Tests.** +30 (2471 + 16 + 14 = **predicted 2501 OK (skipped=2)**; measured full-suite 2501 OK
+  in 5256 s, solaris idle, 2026-12-12 — the figure carried in the commit message): `test_presets.py`
+  30 → 46 (BatchEngineShared, ExportEnvelope, ExportWrite, DoorRead, DoorPath, RoundTrip — P1/T1's
+  30 UNTOUCHED is the refactor's proof); `test_settings_app.py` 70 → 84 (a dispatch pin plus
+  `PresetDoorsFlowTest` 13 on the file's own full-desktop pattern). Guards retargeted: none —
+  nothing weakened, deleted or renamed. Deviations 1–7 are recorded in
+  `architecture/development-notes.md` (2026-12-11 P3 entry), including the boot-parity-not-in-memory
+  round trip (deviation 3) and the blank-path confirm fixed in the product to the safe reading
+  (deviation 2).
 
 ## Post-release rework — the keybind & palette rethink: one action spine, the palette as the action surface, the Help app (2026-12-08/09)
 

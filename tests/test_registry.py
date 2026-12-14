@@ -187,7 +187,17 @@ class RegistryShapeTest(unittest.TestCase):
         C4 (2026-12-09) adds the seventh, `help`: the tabbed Help app whose parts are a tab rail plus
         a key column beside the longest chord the desktop binds. Its numbers are in the audit list
         below with the measurement, and `tests/test_help.py` proves both the default-size fit and the
-        clamped narrow case — the same rule the panel and the IDE were admitted under."""
+        clamped narrow case — the same rule the panel and the IDE were admitted under.
+
+        BM1 (2026-12-13) adds the eighth override and the second floor: `bashrc`, the BashRC
+        Manager. A 24-cell left column (five presets, two-line preview, sample line, five
+        buttons, derived hint strip, status) beside a read-only source pane and a six-row
+        backups list needs (64, 18) to show both columns and the whole ladder at once; the
+        floor (40, 12) is the Control Panel's proven shape — at 38x9 content the view folds to
+        status + presets + the button row, with preview, hints, source and backups behind the
+        `Details` and `Restore` doors. Both rungs and the fold are measured in
+        `tests/test_bashrcview.py` (default fit at the 80x24 desktop; bare mounts at 46x13
+        and the 40x12 floor)."""
         from nhsd.wm.geometry import DEFAULT_SIZE, MINIMUM_SIZE
 
         audited_overrides = {
@@ -209,12 +219,17 @@ class RegistryShapeTest(unittest.TestCase):
             # pane wraps rather than dropping words (§7's floor; `tests/test_help.py` proves the
             # clamped and tiled cases at the 80×24 desktop).
             "help": (76, 22),
+            # BM1 (2026-12-13): the BashRC Manager — see the audit paragraph above; both
+            # numbers are measured in `tests/test_bashrcview.py`.
+            "bashrc": (64, 18),
         }
         # The Control Panel's own override: a category rail (17 cells) plus grouped rows cannot
         # be read inside the WM's 48×12 default — the same audited rule the IDE's parts earned.
         # `(64, 18)` shows rail, heading, a group's rows and the status line together; the WM's
         # clamp keeps both numbers honest on smaller terminals (§7: no hard-coded screen size).
-        audited_minimums = {"settings": (40, 12)}
+        # BM1 adds `bashrc` with the same floor: 38x9 content is where the fold chain still
+        # shows status, the five-preset list and the whole button row (`tests/test_bashrcview.py`).
+        audited_minimums = {"settings": (40, 12), "bashrc": (40, 12)}
         for app_spec in registry.APPS:
             with self.subTest(app=app_spec.id):
                 self.assertNotEqual(

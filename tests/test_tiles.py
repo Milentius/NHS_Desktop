@@ -187,12 +187,22 @@ class KeyboardTest(DesktopTilesBase):
         columns = self.grid.columns
         # a serpentine that only uses the four arrows: right across row 0, down, left across
         # row 1, down, right across what remains (a short last row simply clamps early)
+        # BM1 retarget (named, ADDITIVE — the visit-every-tile promise is unchanged):
+        # the shipped list is 13 apps + 3 shortcuts = 16, no longer the exact rectangle of
+        # 3x5 the original serpentine assumed. Down from a high column at a short last row
+        # CLAMPS (the clamps test pins that behaviour), so the walk now ends with one
+        # recovery sweep to column 0 and a second descent — extra presses clamp harmlessly
+        # at the grid end, so on an exact rectangle this route visits exactly what it did.
         route = (
             ["right"] * (columns - 1)
             + ["down"]
             + ["left"] * (columns - 1)
             + ["down"]
             + ["right"] * (columns - 1)
+            + ["down"]
+            + ["left"] * (columns + 1)
+            + ["down"]
+            + ["right"] * (columns + 1)
         )
         visited = {self.tiles.index(self.app.focused)}
         for key in route:
@@ -225,10 +235,17 @@ class KeyboardTest(DesktopTilesBase):
         remainder = len(entries) % columns
         if remainder == 0:  # pragma: no cover - the shipped list is not an exact rectangle
             self.skipTest("grid is an exact rectangle")
-        # last cell of a full middle row: the row below has no cell in this column
-        await self._focus(2 * columns - 1)
+        # BM1 retarget (named, ADDITIVE): the probe was hardcoded to `2 * columns - 1`,
+        # which silently assumed 15 entries. The general statement of the guard is the LAST
+        # CELL OF THE LAST FULL ROW: the short final row beneath it has no cell in this
+        # column (a short row always fills from column 0), so "down" must clamp in place,
+        # never teleport to the final row's first cell. Same key, same expected entry,
+        # stronger reach: it holds for any (count, columns) pair.
+        full_rows = len(entries) // columns
+        probe = (full_rows - 1) * columns + (columns - 1)
+        await self._focus(probe)
         await self._press("down")
-        self.assertEqual(self._focused_entry(), entries[2 * columns - 1])
+        self.assertEqual(self._focused_entry(), entries[probe])
 
     async def test_the_desktop_chords_still_work_with_the_grid_focused(self):
         # §0's P6 lesson in reverse: tile bindings are the tile's own, and must not swallow

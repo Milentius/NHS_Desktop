@@ -3523,3 +3523,249 @@ another box and confirm the values apply once and the report is byte-clean.
 Next: the `.bashrc`/PS1 editor → (window.sizes / keys.map panel UI whenever their dict-editor chunk
 lands). The wizard schema-mirror sync landed in THIS chunk (deviation #1, owner-approved), so no
 wizard follow-up is outstanding.
+
+## 2026-12-13 — BM1: BashRC Manager — managed-block service + PS1 editor app
+
+Baseline 2ec8b1f (W1), verified live before any edit: testing @ 2ec8b1f, main + testing,
+both remotes (gitea + origin), tree CLEAN — note: the brief expected an untracked `.agents/`;
+none exists (the tree is *cleaner* than briefed, not dirtier; no STOP). Suite of record at
+baseline: 2525 OK (skipped=2), reconciled against this chunk's fresh predicted arithmetic
+below. Desktop-only chunk: `app.py` 190/190 UNTOUCHED, no new global chord, no Control Panel
+setting, no dependency, no `debian/` change, no launcher/start_nhsd.sh change. The user's
+REAL `~/.bashrc` is never read or written anywhere — tests run in throwaway `$HOME` sandboxes
+and fixtures (§: non-goal 5), and nothing in the feature or the tests ever sources or executes
+the file; the sole external command is `bash -n` on a temp COPY, spawned by
+`LauncherService` from the view (the desktop's one process parent, §5, AST-pinned).
+
+Delivered (six paths + this entry):
+
+- nhsd/services/bashrc.py (NEW, 1071 lines — 39 functions under a rules docstring that carries the safety contract, the spellcheck/presets documentation density): pure logic, zero
+  process contact, no widget imports (spellcheck.py precedent). Marker grammar shipped
+  verbatim: `# BEGIN NHSD MANAGED (nhsd:bashrc:<id>; managed-by=nhsd; sha256=<64hex>)` /
+  `# END NHSD MANAGED (nhsd:bashrc:<id>)` and `# BEGIN/END NHSD TAKEOVER (<id>)`. Whole-line
+  anchored regexes; near-miss marker shapes are user text, not markers. `parse_file` reports
+  named findings ONLY (unclosed-begin, orphan-end, mismatched-end, nested-begin, duplicate-id,
+  edited-by-user, hand-authored, takeover) and fixes nothing: a mismatched pair abandons the
+  region, a duplicated id marks both blocks ambiguous ("nhsd owns neither"), a body that
+  stops matching its header hash is `edited-by-user` (overwrite and removal both REFUSE),
+  and `authored` requires `managed-by=nhsd` itself — a foreign-agent header whose hash matches
+  its own content is still not ours to touch. `plan_apply` APPENDS the block AT END OF FILE
+  (bash's last-PS1-wins beats Debian's earlier default without touching it); replace-in-place
+  only for an intact hash-matching block of the same id; re-apply of the same preset is
+  byte-identical (`noop`); `text=None` plans a CREATE holding ONLY our block. PS1 comes from
+  five fixed presets (plain, user@host, two-line, colour, slim colour) generated with static
+  escapes only — `\[ \]`-wrapped `\e[..m`, no `$(...)`, no backticks, single-quoted
+  assignments (templates contain no apostrophe, pinned). `preview_segments` renders against
+  caller-supplied SAMPLES (user/host/cwd/root) — pure token walk, unknown escapes shown
+  verbatim, the file never evaluated. `syntax_argv` = `[bash, -n, <temp>]` argv DATA.
+  `write_file` is the whole landing pipeline: re-read + sha compare ("changed on disk"),
+  timestamped backup FIRST (0700 dir / 0600 files under `<state>/bashrc-backups/`, newest 10
+  of OUR name pattern pruned by `os.unlink`, foreign files untouchable), then atomic temp +
+  fsync + chmod (original mode preserved; a created file is 0600 per §9) + `os.replace` +
+  dir fsync; every refusal leaves the file byte-unchanged. Non-UTF-8 / NUL / >256 KiB /
+  unreadable all refuse by named reason, never lossy. `restore_backup` walks the identical
+  pipeline.
+- nhsd/apps/bashrc/ (NEW, TWO files — §2's cap; 62 + 841 lines): `__init__.py` SPEC (id `bashrc`, title
+  "BashRC Manager", category tools/Utilities, glyphs `b`/`❯`, no chord, default (64, 18),
+  floor (40, 12)) + `view.py` (the window, the review modal). UI: preset list with live
+  preview, block status (absent/present/EDITED BY USER/hand-authored/duplicate + malformed
+  findings tail), Apply/Remove/Reload/Restore/Details (two button rows — the five-button row
+  clipped at the floor; found and fixed), backups list + restore, the read-only whole-file
+  pane, and a hint strip DERIVED from `BashrcView.BINDINGS` via `shell.actions.chord_display`
+  (no hand-typed rows). Keys: `f7`/`ctrl+d`/`ctrl+l`/`ctrl+y` — f7 is the last classic-safe
+  free function key against the live tables (f1 = help collision, f11 = emulator risk per the
+  editor 2026-12-06 measurement; TextArea's f6/f7 bind only where a TextArea exists, and this
+  window has none; OptionList consumes arrows/enter only, Button enter only — measured on
+  8.2.8); every action has its button twin, no alt/digit-only door anywhere (§7's SSH rule,
+  pinned by name in `tests/test_bashrcview.py::test_every_capability_key_is_classic_wire_safe`).
+  The flow is plan → temp file (XDG state, outside the repo) → REAL launcher-spawned `bash -n`
+  → unified diff → explicit `y`/`enter` confirm (modal, priority class bindings, dialog-family
+  shape) → re-check → backup → atomic swap; bash missing/stalled/refusing = refusal with the
+  child's verbatim stderr and the file untouched; the temp and the child are cleaned on every
+  exit path including cancellation (the editor spellcheck finally/shield pattern).
+- nhsd/apps/registry.py: +1 import +1 APPS line (§3's two places, the second one), dated
+  comment. Nothing else in the shell, WM, or services reads the addition — palette, Start-menu
+  bucket, tile and `open_app` all followed from the contract untouched.
+- nhsd/settings.py / nhsd/shell/actions.py: the two CARRIED one-line fixes were **already
+  landed by P3's E-R8(a)/(b)** (dev-notes 2026-12-11 P3 entry): settings.py:703 already reads
+  "the `_coerce` str branch does not strip" and shell/actions.py:270 already cites root
+  `CHANGELOG.md` (grep for `architecture/CHANGELOG` in `nhsd/` returns zero hits). The brief
+  was stale on both; verified in place, not re-edited — no-op edits would have churned two
+  frozen-shape files for nothing. (The brief's `nhsd/actions.py` is `nhsd/shell/actions.py`.)
+- tests/test_bashrc.py (NEW, 56): grammar round trips (header shape, idempotence, hash
+  tracks content, one-assignment single-quote templates, append-at-end over the Debian
+  default, no-trailing-newline append), the full findings matrix (each anomaly named,
+  takeover read-only + never blocking, hand-authored wrong-kind warn-not-undo, foreign agent,
+  near-miss markers inert), planner refusals (blocked-file names the findings, unknown preset,
+  create-only-ours, replace-in-place leaves every other line, remove cuts exactly the region —
+  the append separator blank survives as honest residue), preview purity (tokens substitute,
+  `\[\]` invisible, unknown escapes verbatim, a substitution-shaped string stays DATA — an
+  `$(touch …)` marker file provably never appears), backups (name regex, newest-first,
+  keep-10, modes 0700/0600, foreign files survive `keep=0`), and the write pipeline (create
+  0600, mode preservation, changed-on-disk both directions, non-UTF-8 bytes stand, NUL, size,
+  unreadable, failed write leaves no temp, restore round-trip + stale refuses, cancel-safe).
+- tests/test_bashrcview.py (NEW, 22): the registry/key-surface pins; 15 full-desktop flows on
+  a real `LauncherService` and the real `bash -n` (sandbox `$HOME` throughout): apply via f7
+  lands block+backup with exactly ONE check and no litter, second apply is a byte-identical
+  noop with no modal, preset change replaces in place (one BEGIN ever, Debian line intact),
+  remove through the same door then refuses absent, edited/non-UTF-8/malformed files refuse
+  with the named sentence and byte-identical disk, a missing bash degrades to a refusal
+  (patched `BASH`, verbatim error), a stale plan is refused AFTER confirmation (the disk
+  re-check proven live), decline writes nothing and leaves no backups, restore walks the
+  ChoiceScreen→review→same-pipeline back to the pre-apply bytes with the post-apply state
+  itself newly backed up, prune-to-10 fires on the next write, the Details modal is read-only,
+  the source pane paints the file (no candidate leak), and both hint-strip derivation proofs
+  (row-for-row equality with BINDINGS; unbind `ctrl+y` and the row leaves with no edit); plus
+  3 bare-mount rungs — no-launcher refuse (the product guard `_load_refusal`), the fold ladder
+  at 80×24 / 54-col fold / 46×13 / the 40×12 floor with every button visible and every key
+  still answering, and the warn-not-undo case at view level.
+
+Guards retargeted (each named; all ADDITIVE or STRENGTHENED, none weakened):
+
+- `tests/test_registry.py::test_specs_do_not_restate_the_geometry_defaults`:
+  `audited_overrides` + `"bashrc": (64, 18)` (eighth member), `audited_minimums` +
+  `"bashrc": (40, 12)` (second member), both with the measurement cited — the lists are
+  equality-pins, so the growth IS the retarget; every other spec still must carry `None`.
+- `tests/test_tiles.py::KeyboardTest.test_arrows_walk_the_grid_and_visit_every_tile`: the
+  route hardwired the 3×5 exact rectangle 12 apps + 3 shortcuts made; the walk gains one
+  recovery sweep (extra presses clamp harmlessly, so the old shape still passes; the visit-
+  EVERY-tile assertion is untouched).
+- `tests/test_tiles.py::KeyboardTest.test_down_from_a_short_last_row_column_does_not_teleport`:
+  the probe index was hardcoded `2 * columns - 1` (a 15-entry artifact); generalized to the
+  last cell of the last FULL row — strictly stronger (holds for any count/columns), same
+  clamp assertion, same skip-on-rectangle branch.
+- Everything else held untouched: both-directions registry equality, SPEC id == package
+  name, `test_only_the_registry_names_an_app` (services never name apps), `app.py`
+  ≤190/190, the one-exec-door AST guard (bash -n goes through the launcher), services-
+  purity, the Textual 8.2.8 pin, i18n literal marks + whole-sentence guard, the Start-menu
+  set-equality (derives from APPS), `RESERVED_PANEL_FIELDS`, the four-flag CLI, and
+  `test_architecture` 66/66 passed with ZERO edits — no new category on the rail, no
+  settings field (the brief permits v1 file-only).
+
+Targeted runs (explicit `.venv/bin/python`, idle board, ledger alone, one module per run):
+`test_bashrc` **56 OK** (0.03 s) / `test_bashrcview` **22 OK** (91.6–96 s per pass, three
+passes to green) / `test_architecture` 66 OK / `test_registry` 31 OK (post-retarget) /
+`test_startmenu` 27 OK / `test_tiles` **23 OK** (121 s, post-retarget) /
+`test_i18n` 41 OK / `test_help` 36 OK / `test_searchperf` **6 OK** standalone idle (30.9 s; warm p95 198 ms vs the
+400 ms gate — the named flake did not fire). Bugs found and fixed BY THESE RUNS (disclosed):
+`Option` import dropped in a rewrite (NameError, compose), a raw `Text` passed to container
+positional args twice, `OptionList.clear()` does not exist on 8.2.8 (`clear_options()` — the
+raised `except` silently froze every repaint), the phantom `highlight` attribute (the reactive
+is `highlighted`), a five-Button row clipping `Details` at the floor (now two rows, 1-tall
+padded buttons; status fixed at 2 rows so the note line cannot push the ops row off a 15-row
+window), and — the one real safety bug — a REFUSED load (`text=None` for a file that EXISTS
+but is non-UTF-8/NUL/oversize) was indistinguishable from an absent file in `_apply`, which
+would have walked into the CREATE path and clobbered an unreadable login file; the view now
+gates every flow on `_load_refusal()` and a test proves the bytes stand.
+
+Suite arithmetic: 2525 (fresh baseline, commit 2ec8b1f's recorded count re-verified by the
+W1 amendment above) + 56 (`test_bashrc`) + 22 (`test_bashrcview`) − 0 removed − 0 renamed =
+**predicted 2603 OK (skipped=2)**. Measured full-suite run: **Ran 2603 tests in 6987.740s —
+OK (skipped=1)**, zero failures, zero errors; started 20:37:50Z, ended 22:34:21Z, 13 Dec 2026,
+tmux, solaris idle box, ledger alone. COUNT matched prediction exactly (2525 + 56 + 22 = 2603;
+no renames, no removals). The skip DELTA (2 → 1) is arithmetic of this chunk, disclosed: one
+of the baseline's two named conditionals was `test_tiles`' `test_down_from_a_short_last_row_column_does_not_teleport`
+skip branch, which fired while 12 apps + 3 shortcuts = 15 tiles formed the exact 3×5 rectangle;
+with bashrc as the 13th app the grid is ragged (16 entries), the branch now RUNS and passes
+(the retargeted general probe) — a skip converting to a pass, never a weakened guard. The
+remaining 1 is the other pre-existing conditional in an untouched file. BM1's own conditionals
+fired zero: `bash` exists here (the no-bash skip did not trigger), and `test_bashrcview`'s 22
+plus `test_bashrc`'s 56 all ran. Suite DURATION (+1925 s vs W1's 5062.673 s) exceeds the ~96 s
+the two new modules cost standalone (56 OK 0.03 s; 22 OK 91.583 s; `test_searchperf` 6 OK
+30.9 s idle standalone): the full-suite process carries the documented whole-heap gen-2
+collection load (helpers.py `quiesced_gc` note: 400–600 ms per collection at suite size) plus
+run-to-run variance; the run was clean (zero failures, no flake fired) and the number is
+reported measured, not explained past what the box proves. Known flakes watched: none fired
+(searchperf gates passed inside the suite this time).
+
+Deviations (disclosed; none weakens a ruling or a guard):
+
+1. **The two carried one-line fixes needed zero edits** — both landed in P3 (E-R8) and were
+   verified verbatim in place; the brief's line numbers (settings.py "validate_pair docstring
+   strings strip" — the claim is already corrected; "nhsd/actions.py around 271" — the file is
+   `nhsd/shell/actions.py` and the line is :270) are stale. Reported, not silently re-applied.
+2. **The brief's "resilience tests that pin every app at 80x24 and 46x13" do not exist** —
+   46×13 is `PaneResilienceTest`'s bare-mount rung for the settings app alone (and the
+   `test_registry` audit docstring cites it as such). BM1 followed that per-app precedent:
+   `tests/test_bashrcview.py` adds the bashrc rungs (80×24 desktop + bare 54-col fold +
+   46×13 + the 40×12 floor). No cross-app pin was found to retarget, because none exists.
+3. **`architecture-and-layout.md` gained no tree line**: its §2 tree is a verbatim mirror the
+   README's split-file rule freezes; the sanctioned map mechanism is the `architecture/README.md`
+   later-rulings table (the row this entry's docs step cites, added 2026-12-13). The brief's
+   doc instruction and README §"Three kinds of document" conflict; README is the rule doc —
+   resolution recorded in the table row, per §14's own disagreement clause.
+4. **Restore runs the same `bash -n` gate as apply** (the brief names only "same backup+atomic
+   path"): a backup is candidate text like any other; one corrupt copy among the ten must not
+   become the user's new login without even a parse check. Declining refuses with the child's
+   verbatim output — refuse-and-warn, never surprise.
+5. **`managed-by` is an OWNERSHIP check, not a label**: a block header naming a foreign agent
+   with a self-consistent hash is treated as hand-authored (refuse all writes to it), beyond
+   the brief's literal "hash mismatch = edited" rule — the hash proves content integrity, not
+   nhsd authorship; the two together are what makes replace-in-place safe next to another tool.
+6. **Create lands at mode 0600** (§9's "anything we write that could later contain
+   credentials"; an existing file's own bits are preserved instead — the brief's requirement).
+7. **The Details/Restore button rows are 1-tall compact buttons** (repo precedent for height
+   discipline: the calculator's pad, the panel chips); the five-in-one-row layout clipped a
+   capability at the floor, which is itself the bug the fold ladder test exists to catch.
+   (Amended 2026-12-14, BM1a below: the compact rule SHIPPED labels that never painted — the
+   rows stayed, the rule was fixed.)
+
+Self-resolved questions (the rulings are silent; the answer is now visible in code):
+
+8. **One block id in v1** (`prompt`); the grammar, planner, status and removal are already
+   generic over `<block-id>` (the brief's "reuse later" requirement) without shipping a second
+   writer. `plan_apply`/`plan_remove` take `block_id=` with the prompt default.
+9. **TAKEOVER ids never enter the managed namespace** even under the same string:
+   `plan_remove(text, "keepme")` answers `block-absent` — the two kinds cannot address each
+   other, which is what makes adoption (out of scope) a later ADDITIVE decision.
+10. **Digit keys appear ONLY inside `ChoiceScreen`** (the shipped dialog's positional picker,
+    never the sole door for anything: the same dialog's rows answer enter and the list answers
+    mouse; the app's own capability keys are f/ctrl only).
+
+2026-12-14, BM1a (owner live-report, same landing as this entry): at the default size the five
+action buttons painted as SOLID COLOURED BARS with no text — a discoverability failure, not
+cosmetic. Diagnosis on the pre-fix tree, measured: Textual 8.2.8's `Button` base CSS ships
+`min-width: 16` and (via `-style-default`, the `flat=False` default) a tall border top AND
+bottom; BM1's compact override set `height: 1` without clearing either. The box model floors
+height at the borders, so each button rendered TWO rows of half-block glyphs (`▔▔▔…`/`▁▁▁…`
+in the variant colours) with `content_region.height = 0` — the label could not paint at ANY
+size, maximized included (which rules out width as the cause), and the 16-cell floor pushed
+`Reload` wholly outside the 28-cell left pane (x=35, w=16) — the width clipping underneath.
+The old ladder test missed it because `region.width > 0` proves a box exists, not a label
+paints. Fix in `view.py` CSS alone: `border: none !important` (the `!important` answers the
+`Button:ansi` `:active`/`:disabled` border rules, which would re-add two border rows mid-press),
+`min-width: 0`, `padding: 0` — `Button.get_content_width` already bakes one cell each side, so
+each box is label+2: rows fold to 1 real line and the whole row (7+8+8 + 3 margins = 26) fits
+the 28-cell pane at every rung from the 40×12 floor up. Labels unchanged — the five `_()`-short
+keys (Apply/Remove/Reload/Restore/Details), so hint strip, Help and buttons stay derived from
+one table. No service/theme change: under the ansi family (nhsd-night + forced `standard`
+color system, real desktop, measured) `Apply` paints bold green on terminal default and the
+rest default-on-default — ink and ground never collide, `bright_black` never parsed. Pins in
+`tests/test_bashrcview.py`: `test_action_buttons_keep_a_readable_label_at_every_size` (renders
+each button's whole box and requires the label string in it at 64×18, 40×12 and 100×30; failed
+verbatim pre-fix on the owner's exact symptom) and `test_the_button_labels_are_the_bound_short_keys`.
+Suite 2603 → 2605: measured full-suite `Ran 2605 in 6710.674s, OK (skipped=1)`, solaris idle,
+tmux, 14 Dec 2026, no flake fired.
+
+Noticed-not-touched: the `files` app's "open with" lists `bashrc` automatically ONLY IF
+`accepts_path` is ever set (it is not — v1 has no path-to-open story; `request_path` would be
+an invented hook); the wizard schema mirror is untouched because no section arrived; the
+`_coerce` string-section hole and keys.map/window.sizes panel UI stay parked (W1 list); the
+session service persists the open window like every app's with nothing special here.
+
+Hand-verify (owner, live): open BashRC Manager from the palette — the read-only pane shows
+your real `~/.bashrc`, the status says `block: absent`; pick a colour preset (watch the
+preview substitute YOUR user/host without touching a shell), `f7` → the diff names the append
+lines → `y` → your next interactive shell (or `. ~/.bashrc` in a spare terminal) shows the new
+prompt; `~/.local/state/nhsd/bashrc-backups/` holds your previous file, 0600, newest ten max;
+hand-edit one line INSIDE the block → status flips to `EDITED BY USER` and both Apply and
+Remove refuse with the "resolve by hand" sentence while your edit survives; Apply over the
+edited block after deleting the two marker lines → fresh append of ONLY the block; restore a
+backup through the list (the pre-restore state itself gets copied first); from a plain xterm
+over SSH confirm f7/ctrl+d/ctrl+l/ctrl+y all arrive and the Help app's "This window" tab lists
+exactly those four rows (derived).
+
+Next: full-suite measurement + amendment (this entry + CHANGELOG) — then, per W1's and this
+chunk's parked list: keys.map / window.sizes panel UI (dict editors), TAKEOVER adoption (if the
+owner ever wants it), and whatever the `.bash_aliases`/profile reuse chunk asks of
+`services/bashrc.py` — the grammar already carries it.
