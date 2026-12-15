@@ -193,11 +193,21 @@ class RegistryShapeTest(unittest.TestCase):
         Manager. A 24-cell left column (five presets, two-line preview, sample line, five
         buttons, derived hint strip, status) beside a read-only source pane and a six-row
         backups list needs (64, 18) to show both columns and the whole ladder at once; the
-        floor (40, 12) is the Control Panel's proven shape — at 38x9 content the view folds to
-        status + presets + the button row, with preview, hints, source and backups behind the
-        `Details` and `Restore` doors. Both rungs and the fold are measured in
-        `tests/test_bashrcview.py` (default fit at the 80x24 desktop; bare mounts at 46x13
-        and the 40x12 floor)."""
+        floor (40, 12) is the Control Panel's proven shape. Both rungs and the fold are
+        measured in `tests/test_bashrcview.py`. (Amended 2026-12-14: BM2's redesign, below,
+        replaces both numbers; BM1's sentence stands as the history it is.)
+
+        BM2 (2026-12-14, owner layout ruling) re-derives `bashrc`: the redesigned window —
+        app-local menu bar (1 row), status pair (2), presets/builder band (7), full-width
+        output (2) and the derived hints pair (2) — costs 14 fixed content rows before the two
+        columns, so the default moves to (92, 28): content 90x25 leaves the columns 11 rows,
+        exactly four button rows plus the backups label and six-row list, all whole. The
+        floor moves to (80, 20): content 78x17 leaves the columns 4 rows — the four button
+        rows whole, with output and backups folding by rule. BELOW the floor the window still
+        opens (never a refusal) with the "widen the window" banner and the builder folded.
+        All rungs, the row budget and the button PAINT are measured in
+        `tests/test_bashrcview.py` (default fit at the desktop; bare mounts at the floor and
+        the sub-floor rungs)."""
         from nhsd.wm.geometry import DEFAULT_SIZE, MINIMUM_SIZE
 
         audited_overrides = {
@@ -219,17 +229,20 @@ class RegistryShapeTest(unittest.TestCase):
             # pane wraps rather than dropping words (§7's floor; `tests/test_help.py` proves the
             # clamped and tiled cases at the 80×24 desktop).
             "help": (76, 22),
-            # BM1 (2026-12-13): the BashRC Manager — see the audit paragraph above; both
-            # numbers are measured in `tests/test_bashrcview.py`.
-            "bashrc": (64, 18),
+            # BM1 (2026-12-13), BM2 (2026-12-14) re-derivation: the BashRC Manager — see the
+            # audit paragraphs above; both numbers are measured in `tests/test_bashrcview.py`.
+            "bashrc": (92, 28),
         }
         # The Control Panel's own override: a category rail (17 cells) plus grouped rows cannot
         # be read inside the WM's 48×12 default — the same audited rule the IDE's parts earned.
         # `(64, 18)` shows rail, heading, a group's rows and the status line together; the WM's
         # clamp keeps both numbers honest on smaller terminals (§7: no hard-coded screen size).
-        # BM1 adds `bashrc` with the same floor: 38x9 content is where the fold chain still
-        # shows status, the five-preset list and the whole button row (`tests/test_bashrcview.py`).
-        audited_minimums = {"settings": (40, 12), "bashrc": (40, 12)}
+        # BM1 added `bashrc` at the settings floor (40, 12); BM2 (2026-12-14, owner ruling A)
+        # raises it to (80, 20): 78x17 content is where the redesigned layout — menu bar,
+        # columns, presets/builder band, full-width output, derived hints — paints whole,
+        # and the sub-floor rungs keep every button visible behind the widen banner
+        # (`tests/test_bashrcview.py`, the floor ladder and the paint pins).
+        audited_minimums = {"settings": (40, 12), "bashrc": (80, 20)}
         for app_spec in registry.APPS:
             with self.subTest(app=app_spec.id):
                 self.assertNotEqual(

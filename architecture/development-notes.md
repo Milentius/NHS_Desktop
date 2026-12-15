@@ -3769,3 +3769,275 @@ Next: full-suite measurement + amendment (this entry + CHANGELOG) — then, per 
 chunk's parked list: keys.map / window.sizes panel UI (dict editors), TAKEOVER adoption (if the
 owner ever wants it), and whatever the `.bash_aliases`/profile reuse chunk asks of
 `services/bashrc.py` — the grammar already carries it.
+
+## 2026-12-14 — BM2: BashRC Manager — layout redesign, preset builder, user-line editing, the promise evolves
+
+Baseline 5d0e9a3 (BM1+BM1a), verified live before any edit: `testing` @ 5d0e9a3, tree CLEAN,
+suite of record 2605 OK (skipped=1), 6710.674s. Ledger: no foreign unreleased claim at start
+(one stale duplicate `released=-` BM1 row of this same lane, superseded by the released row +
+report pointer on the line below it — recorded, not edited; nothing else held the lane).
+Desktop-only chunk: `app.py` 190/190 UNTOUCHED, no desktop key touched (the menu bar is
+APP-LOCAL), no Control Panel field, no settings section (builder state is in-memory; BM3 owns
+persistence), no dependency, no `debian/` change. The user's REAL `~/.bashrc` is never read or
+written by any test — throwaway `$HOME` sandboxes throughout (the one read-only inspection,
+grep of the marker lines of the developer's own file, confirmed the live `NHSD-OWUI-ENV` block
+shape this chunk blacklists; nothing wrote it). Baseline corrections found in Phase 0,
+reported before designing: the brief's `nhsd/services/settings.py` is `nhsd/settings.py`; there
+is no root `AGENTS.md`; **no written "no-menubar ruling" exists anywhere in the repo** — the
+only "no menu" text is P16's "no menu hierarchy UI" (system `.desktop` trees, untouched) — so
+the README records the owner's BM2 authorisation honestly, as an authorisation, not a reversal.
+
+Delivered (four paths + docs):
+
+- nhsd/services/bashrc.py (1071 → **1456** lines, ALL-ADDITIVE — zero BM1 behaviour edits): the
+  module contract reworded to **two-party ownership** (ruling C: nhsd owns MANAGED blocks, the
+  user owns the rest and may DIRECT edits — warning + backup + `bash -n` + diff-confirm on
+  every one). `block_body`'s comment sentence reworded; the **hash migration is the hash's own
+  self-consistency** (header stores sha256 over the body AS WRITTEN, so BM1-era blocks still
+  parse `intact` — pinned against a hand-frozen old-text fixture — the first post-BM2 Apply
+  replaces them with a COMMENTS-ONLY diff through the normal pipeline, idempotent after).
+  New tokens `no-lines-selected`/`inside-managed-block`/`foreign-marker-block`/
+  `unsafe-template`; `foreign_spans` (the `# BEGIN NHSD-<ALLCAPS>` family — the owner's
+  OWUI block — detected CONSERVATIVELY: mismatched/unclosed/orphan shapes each still produce
+  a refuse span; prose markers are not markers) and `owned_region` (the scope guard naming
+  managed/takeover/foreign first-touch). `plan_apply`/`plan_remove` gained `force=` (the
+  Overwrite door: gated on `authored` INSIDE the force paths — a hand-authored or foreign-
+  agent header answers `hand-authored` even forced; `Plan.warnings` added). `plan_user_comment`
+  (whole-line `#`, blank lines never written on, byte-exact round trip incl. CRLF carriage
+  returns, honest noop, and NO force parameter at all — forcing foreign/managed lines is not
+  even expressible: structural, not a default) and `plan_insert_block` (before/after at the
+  user's anchor, MOVES the existing single block — never two BEGINs — `later-ps1` warnings
+  from a `^\s*(export )?PS1=` scan BELOW the landing, blocked-marker graph refuses the move).
+  The builder grammar: `ANSI_16` (classic 16 only — codes 30–37/90–97, table-pinned),
+  `builder_template` (closed segment grammar `\[ \]`-wrapped, colour OFF emits no codes at
+  all, unknown colour names degrade to plain, colon only between present segments),
+  `template_is_safe` (no `$(`, no backtick, no apostrophe, no NUL — true BY CONSTRUCTION for
+  generator output, enforced for any `preset=` handed to the planners), `builder_label`.
+  `_SGR_COLORS` gained the bright row (90–97) for honest builder previews (additive; no BM1
+  template emits those codes). `syntax_argv`/write pipeline/backups UNCHANGED.
+- nhsd/apps/bashrc/ (TWO files → THREE, §2's cap used; 79 + 1464 + 264 lines, measured at
+  delivery): `view.py` rewritten to the owner's
+  mockup — app-local menu bar row (`widgets/menubar.py`, the shared widget: File/Edit/View,
+  `f12` door, every entry an EXISTING action, chords DERIVED from live `BINDINGS`, the
+  one-executor `shell.actions.run`, whole-or-absent chips, sheet-only row probe pinned in the
+  pty leg), controls column beside a **plain read-only `TextArea`** source view (NOT the
+  editor adapter — the no-app-imports guard holds; selection semantics needed NO subclass:
+  measured 8.2.8 `read_only` keeps cursor/shift-selection/`SelectionChanged`, document lines ==
+  `split("\n")`, and the pane never truncates — a fake note row would mis-aim the line-indexed
+  doors), presets bottom-left, builder bottom-right (segments/switch/three ANSI-16 dropdowns
+  that HIDE entirely when colour is off; Update commits to the Output preview + in-memory
+  override only — the file is written by nothing but the Apply pipeline), FULL-WIDTH Output
+  row (the long-username overflow fix). Floor (80, 20) default (92, 28) as §14's audited pair
+  (`test_registry` retargeted both lists); `layout_budget()` is the row arithmetic (14 fixed
+  at full, sums close by construction — pinned) and below the floor the window OPENS ANYWAY
+  with the honest "widen the window" banner (78×17 content numbers, the folds it applies, and
+  "nothing was refused"). Keys (final, after the mid-chunk owner re-review below): BM1's four
+  STAY + `f12`/`ctrl+g`/`ctrl+f`/`ctrl+o`, all now
+  `priority=True` — measured necessity: `TextArea.BINDINGS` owns `f7`/`ctrl+d`/`ctrl+y` and
+  would eat them while the pane holds focus; an ancestor's priority binding fires first (probe
+  + the pty leg). Live status (ruling E): the banner repaints on Reload AND on focus RETURN
+  (the `screen.focused` watch — event-driven, zero new timers/polls per §8; the owner's
+  "had to relaunch" case pinned end-to-end). Mouse honesty: NO Control Panel toggle exists
+  (verified — the live facts are the driver's unconditional enable + terminfo `kmous`, the
+  About panel's read); the status states the `kmous` truth locally re-implemented (§2 forbids
+  app→app imports) and pins a persistent `mouse off` tag into the banner when terminfo denies
+  it. Dynamic Comment/Uncomment label reads the CURRENT selection (whole-line expansion of
+  partial spans; 8.2.8 `Button.label` is a bare reactive — the flip carries its own
+  `refresh(layout=True)`, measured: the PAINT probe caught ' Uncomme ' without it).
+  `editflow.py` (NEW): the dialog family split out (the review modal gained `warning_lines` —
+  the uncomment ACTIVATES warning and the bash-last-wins warning ride it, the diff-confirm
+  never skipped in either direction), `OverwriteScreen` (`o`/`n`/esc, priority, the warning
+  sentence names what dies; the answer is per-action data — the view stores nothing, `
+  _overwrite_count` counts ASKS and the two-refusals-ask-twice pin proves it), and the BM1
+  refusal table with the four new sentences; `view.py` re-exports every name so BM1's test
+  import path stays a door. `__init__.py`: SPEC (92, 28)/(80, 20), the key inventory and the
+  open-anyway rule in the identity docstring.
+- tests: `test_bashrc.py` 56 → **97** (+41: the reword-migration fixture pins, foreign-family
+  grammar (pair/unclosed/mismatched/orphan/prose/own-grammars), `owned_region`, comment round
+  trip byte-exact + CRLF + blanks + noop + boundary-touch + the no-force-parameter structural
+  pin, insert (before/after/move-never-stack/last-wins line numbers/protected anchors/blocked
+  graph/degenerate), force-door boundaries, builder exhaustive 16×16×16-combination safety +
+  the `$(touch)` probe re-aimed at builder output + apostrophe refusal + bright-preview
+  styles). `test_bashrcview.py` 24 → **47** (+23: the eight-key classic-wire set + priority +
+  no-alt/no-digit pins; the menu-table existing-doors/chords-from-BINDINGS pin; f12 opens,
+  enter runs the first row through the review modal, the Edit chip answers a scripted press;
+  Overwrite per-action (asked twice), full-pipeline-after-O (review up, bytes still standing),
+  decline lands BM1's sentence, overwrite lands + foreign OWUI bytes survive EVEN VIA OVERWRITE;
+  comment/uncomment desktop round trip with the ACTIVATES line proven inside the modal and the
+  label flip; the uncomment bash-gate refusal (uncommenting a hidden unterminated quote =
+  `bash -n` refuses, verbatim, no backups written); comment-inside-managed refusal; insert
+  before/after + last-wins warning + move-never-duplicate through the desktop; builder NEVER
+  WRITES (bytes stable under toggles/Update, built template lands only via Apply, the block's
+  `preset:` line says `built:`), colour OFF hides the dropdowns entirely; focus-return status
+  repaint (the owner's case); keys answering WHILE THE TEXTAREA HOLDS FOCUS; the ruling-BM2-3
+  reverse pins (`test_enter_never_fires_the_insert_door_in_app_or_modal`: enter starts no flow
+  with the view focused, and inside the review modal enter still CONFIRMS through the dialog's
+  own priority row); the mouse line
+  stated from terminfo (`xterm` claims, `dumb` says none); the row-budget closure + MIN_CONTENT
+  ↔ CHROME consistency pins; the pane-desync guard (a forced line mismatch refuses, never
+  mis-aims); the new-token sentence coverage pin; and the BM1a paint technique CARRIED to all
+  nine buttons + the builder words + the menu chips at default/floor/max (which CAUGHT the
+  Checkbox/Switch tall-border relapse: same disease as BM1a, same cure — the one CSS rule now
+  covers Button/Checkbox/Switch together). Plus the REAL-PTY leg `BashrcKeysPtyTest`: raw
+  `ESC[18~` opens the review modal, `ESC[24~`+right paints the sheet-only row `Comment /`,
+  `0x07` (ctrl+g) reaches the comment door and a declined modal writes nothing on disk,
+  `0x0C` (ctrl+l) re-reads a file changed OUTSIDE the app (marker only paints after the
+  reload), `0x06` (ctrl+f) reaches the insert-before door, and a raw CR (plain Enter) provably
+  does NOT fire it (the ruling BM2-3 reverse pin), session exits 0 — the keys arrive over the
+  classic wire end-to-end.
+- Guards retargeted (each named; all additive or strength-keeping, none weakened): 
+  `test_registry.py::test_specs_do_not_restate_the_geometry_defaults` — the equality-pins move
+  `bashrc` (64,18)→(92,28) and (40,12)→(80,20) (list growth IS the retarget, BM1's history
+  sentence kept in the docstring); `test_bashrcview.py::test_every_capability_key_is_classic_wire_safe`
+  — the exact-key set grew to eight and the test GREW two stricter clauses (priority required,
+  alt/digit banned by loop not by luck); `test_refuses_an_edited_block_and_touches_nothing` —
+  the refusal now opens the D door first; the test asserts the door, the decline, and then
+  BM1's original byte/note/notification promises UNCHANGED; `test_the_source_pane_and_preview_show_the_truth`
+  — Static→TextArea, `#preview`→`#output`, same claims (file verbatim, no candidate leak,
+  preview rendered not echoed) plus `read_only` and line-count pins; `test_a_binding_removed_from_the_class_leaves_the_strip`
+  — retargeted set (surviving-rows assertion untouched in kind); `test_action_buttons_keep_a_readable_label_at_every_size`
+  / `test_the_button_labels_are_the_bound_short_keys` — 5→9 buttons, new sizes (90,25)/(78,17)/
+  (100,30), same render-the-WHOLE-box technique; `test_the_ladder_folds_before_it_clips` — the
+  fold rungs are the BM2 ladder (80×24 / 78×17 floor / 70×14 / 40×12), every rung keeps the
+  button grid and the keys, and it gained the fold-is-announced assertion (banner) + the
+  folded-panel witness. `test_tiles`/`test_searchperf` untouched (13th app unchanged in the
+  registry list; searchperf stayed green standalone). Everything else held: both-directions
+  registry equality, services-purity (bashrc.py imports no widget — the four new planners are
+  pure), the one-exec-door AST guard (still exactly one spawn door: no new subprocess anywhere),
+  `test_no_app_imports_another_app` (the source view is Textual's, the About kmous read is
+  RE-IMPLEMENTED not imported — the duplication is recorded as the guard's cost), app.py 190,
+  the Textual 8.2.8 pin, i18n literal marks (+whole-sentence msgids for the new directions —
+  no `{verb}`-style composition), the CLI four flags, RESERVED_PANEL_FIELDS, the Start-menu set
+  (no app added or removed).
+
+Measured bugs found by the new tests and fixed on this landing (disclosed): the
+Checkbox/Switch 1-row box painted border glyphs and no label at every size (BM1a relapse,
+caught by the builder-label PAINT pin at the floor); the reactive label flip not re-laying-out
+the button box (PAINT pin ' Uncomme '); `Switch` on 8.2.8 has NO label parameter (measured
+signature — the word is a sibling `Static`); `Select` option VALUES were the SGR codes
+(ANSI_16 pairs name→code — the values are the names; mount-time InvalidSelectValueError caught
+it); containers reject raw `Text` children (BM1's lesson, third landing, now commented);
+`_insert_anchored` was async-called as a door (never-awaited warning caught it).
+
+Binding re-review (owner flags via Helios, 2026-12-14, mid-chunk — both rulings accepted,
+changes landed in one pass): (1) **f12** — the flag claimed the desktop binds f12 (inheriting
+BM1's docstring sentence "the desktop binds f2–f6 and f8–f10 and f12"). Live re-measurement:
+**the shell layer (`shell/actions.py`, `shell/workspace.py`, `NhsdApp.BINDINGS`) binds NO
+function keys at all**; every nhsd f-key is APP-LOCAL (editor/IDE/settings), and Textual
+resolves keys only along the focused widget's ancestor chain, so BashRC's f12 shadows nothing.
+The flag's premise was a DOCUMENTATION error in BM1's wording (retracted by Helios); the
+sentence is corrected in `apps/bashrc/view.py` + `apps/bashrc/__init__.py` to state the model
+ outright, and f12 stays as this window's menu door — the same key carrying the same affordance
+ the editor shipped (owner ruling BM2-1). (2) **ctrl+j → ctrl+f** — the flag was right: 0x0A
+is the line-feed byte; `textual/keys.py` decodes it to `ctrl+j`/`newline` while `enter` is
+0x0D (`_ansi_sequences.py:22`), so an LF-sends-Enter client would fire the insert-before door
+where the user meant Enter — the name-layer tests could not see this, only wire semantics
+decide it. Deeper: the repo's OWN C2 keymap ruling had already refused ctrl+j for remapping
+on exactly this family (`shell/keymap.py:82 _RULING_REFUSED`, with `_ENCODER_EXCEPTIONS`
+naming it in `tests/test_keymap.py`) — the BM2 initial choice consulted the live BINDINGS
+tables but MISSED that recorded ruling; the flag caught what the inventory did not. Owner
+ruling BM2-2: insert_before moves to **ctrl+f** (0x06 ACK — free against every mounted
+widget's table, no Enter-family alias, no flow-control meaning; the editor's app-local
+`ctrl+f` find reclaim coexists in its own focus tree — muscle-memory wrinkle accepted by the
+owner). Reverse-direction pins landed with the move: run_test `test_enter_never_fires_the_insert_door_in_app_or_modal`
+(enter starts no flow while the view is focused; enter INSIDE the review modal still confirms
+through the dialog's own priority row) and the pty leg's raw-CR negative plus raw-0x06
+arrival (both in `BashrcKeysPtyTest`). The full suite result from BEFORE this pass (2668 OK,
+5192.699s) certifies every other byte of the tree; the post-move suite RE-RUNS and its
+measured line, below, certifies the landed one.
+
+Lifecycle finding (documented behaviour, not an incident — this chunk's abort-and-relaunch
+made it visible): **SIGTERM does not kill a running nhsd test suite.** The suite's own tests
+install signal routes (`NhsdApp` maps SIGTERM/SIGINT to the §7 clean-shutdown path) and the
+Textual test harnesses swallow the default action, so `kill <pid>` on a running suite is
+EATEN — the process kept running (`STAT Rl` after TERM). Escalation is `kill -9`, and the
+record must note what that costs: with SIGKILL the tests' own `finally`/cleanup paths (temp
+files, pty legs, workers) never ran; a process-table sweep after the kill found the only
+surviving related child (`llama-server`) was **Ollama's own service child** (ppid = the
+resident `ollama serve` daemon, not the killed suite), so nothing from the killed run
+persisted beyond it. Practical rule for anyone terminating a suite on this repo: plan for
+`kill -9`, then sweep `ps` for orphans by PID lineage before declaring the board clean.
+
+Targeted runs (explicit `.venv/bin/python`, idle board, ledger alone):
+PRE-re-review tree: `test_bashrc` **97 OK** (0.198 s standalone) / `test_bashrcview` **46 OK**
+(252.2 s; four passes to green, every failure named above and fixed) / combined **143 OK
+(266.037 s)** / `test_registry + test_architecture + test_i18n` **138 OK** (134.9 s; re-run
+after the CSS/layout fixes 138 OK, 141.7 s) / `test_tiles + test_help` **59 OK** (254.4 s) /
+`test_searchperf` standalone idle **6 OK** (30.5 s; cold 100k in 15.28 s vs 30 budget, p95
+overshoot 29.9 ms vs 500, warm median 53 ms / p95 135 ms vs 400) / AI trio
+`test_ai + test_ai_inline + test_ai_region` **114 OK** (231.8 s, run to interpret the aborted
+launch's early-E lines — none reproduced standalone). POST-re-review tree (final code):
+`test_bashrcview` **47 OK** (255.064 s, incl. the extended PTY leg) / `test_bashrc +
+test_registry + test_tiles` **151 OK** (230.775 s) / `test_searchperf` standalone idle **6 OK**
+(32.029 s).
+
+FULL SUITE, two measurement runs (the labels matter — the owner re-review landed between them):
+**Run A** (pre-re-review tree): launched 17:20:32Z, tmux `bm2-suite`, alone on idle solaris —
+an earlier 17:08:56Z launch was ABORTED after late code edits made its scope stale; terminating
+it needed SIGKILL (the suite installs SIGTERM handlers — recorded under the lifecycle finding
+above); ~90 s overlap meant relaunch only after the load fell to 0.28. Measured: **Ran 2668
+tests in 5192.699s — OK (skipped=1)**, 17:20:32Z→18:47:08Z 14-Dec-2026, zero failures/errors,
+no known flake fired. Prediction was 2605 + 41 + 22 = 2668, discovery-verified pre-launch —
+matched exactly; the single skip is the 2605 baseline's own pre-existing conditional.
+**Run B** (FINAL tree, post-rulings — this is the line that certifies what landed): prediction
+2668 + 1 new method (`test_enter_never_fires_the_insert_door_in_app_or_modal`) = **2669**,
+discovery-verified 2669 pre-launch; launched 19:08:22Z tmux `bm2-suite-final`, alone, load
+0.53→idle. Measured: **Ran 2669 tests in 5187.638s — OK (skipped=1)**, 19:08:22Z→20:34:53Z
+14-Dec-2026, zero failures, zero errors, no flake fired. Reconciliation: 2605 baseline + 41
+(`test_bashrc`) + 23 (`test_bashrcview`) − 0 removed − 0 renamed (one BM2-OWN new method was
+renamed mid-chunk; no pre-existing test changed name) = 2669, exact. Duration watch: 5192.699 s
+and 5187.638 s vs the prior two points 6987.740 s / 6710.674 s — two consecutive ~86-min runs
+despite +64 tests and `-v`; reported measured, unexplained further; the measurement-lane signal
+flagged at "a third ~2h point" did NOT fire. Post-run sweep: no surviving suite/pty/nhsd
+processes, tmux server gone; the only leaked temp dir owned by this chunk
+(`nhsd-bashrc-app-j1avtph6`, 17:18) is exactly the SIGKILLed-run casualty its cleanup never
+handled — removed; 1997 pre-existing suite-leaked `/tmp/nhsd-*` dirs (p16/installer prefixes,
+dated back to Dec 8) are recorded as standing test-suite debt, NOT this chunk's to prune.
+
+Deviations (disclosed; none weakens a ruling or a guard):
+
+1. **No written no-menubar ruling exists to reverse** — Phase 0 searched README, decisions,
+   dev-notes, all frozen records, docs/, CHANGELOG and the BM1/BM1a reports. The later-rulings
+   row records the owner's BM2 authorisation as an authorisation, citing the editor's
+   2026-12-06 precedent as the shipped shape this generalises.
+2. **[name] in the builder row is a display, not an editable field** — a free-text name Input
+   would collide with the no-apostrophe single-quote discipline and the no-`$(...)` guarantee
+   (names flow into a comment line), and naming belongs to BM3's persisted presets; the row
+   reads `Builder: <selected preset label> (edited)` and the block's file line says
+   `preset: <id> (built: <segments>)`.
+3. **The BM2 app never executes preset content by id for built presets**: `plan_apply`
+   accepts an explicit `preset=` whose `template_is_safe` is re-checked — the builder cannot
+   bypass the guard even through its own door (defence-in-depth beyond the closed grammar).
+4. **The mouse read is duplicated from `apps/about`, not shared** — §2's app-import guard
+   forbids reaching into About; promoting the probe to `util/` or a service would be a
+   refactor of a working app nobody asked about this chunk. The duplication (~12 lines,
+   terminfo read only) is the guard's named cost.
+5. **A forced insert onto an edited block REMOVES the edited body at the old position** —
+   that is what "move" means and the user authorised exactly it via the D door + diff (the
+   diff shows the removal); inventing a keep-the-edited-lines-while-moving mode would be a
+   second grammar.
+6. **CR-only files refuse the line doors by name** (the pane-desync guard): the document
+   splits `\n` alone; rather than compute a second mapping, the view refuses with a named
+   sentence. Honest-stop beats guessed-edit (§9's spirit).
+7. **The hint strip keeps BM1's `height: 2`; the `compact` rung folds it below the floor**
+   where the widen banner takes its rows — the strip's content is also carried by the menu
+   sheets and the Help app, so folding loses no reach.
+
+Hand-verify (owner, live): open BashRC Manager — the menu bar row sits under the title, f12
+opens File/Edit/View (a plain xterm over SSH sends `ESC[24~`; the pty leg proves the byte
+arrives); click a preset (Output row previews YOUR user/host full-width), click a line in the
+source pane, press `ctrl+g` → the review modal (uncomment direction names the ACTIVATES
+warning) → `y` → backed up, landed; select lines, `ctrl+f`/`ctrl+o` → the block moves there,
+and a PS1 below warns by line number; hand-edit one line INSIDE the block, click another
+window, come back → the banner reads EDITED BY USER without a relaunch; `f7` over it → the
+Overwrite dialog → `o` → the diff → `y` → block repaired, your other lines byte-stand, and
+the OWUI block survives all of it; toggle colour OFF in the builder → the dropdowns vanish;
+Update → Output refreshes, `ls -l --full-time ~/.bashrc` says the file never moved; shrink the
+window below 80×20 → it opened anyway and says so. `~/.local/state/nhsd/bashrc-backups/`
+carries each step.
+
+Next: BM3 (saved presets: the config section + wizard SchemaMirror sync + category pin) — the
+builder's state and `overrides` map are the shape BM3 persists; the keys.map/window.sizes
+panel UI and TAKEOVER adoption stay parked; the foreign-block blacklist lifts only with its
+owner ruling + backup/restore story (the grammar's detection half — `foreign_spans` — already
+lands this chunk).

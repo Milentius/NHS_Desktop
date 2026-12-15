@@ -9,8 +9,19 @@ view drives it the way the Editor drives spellcheck. The reason NHSD touches `~/
 all is that it is the one file a wrong byte in can cost the user their login over SSH, so
 every rule below exists to fail *safe*:
 
-* **We touch only what we created**, inside a pair of markers (§9's boundary spirit, aimed at
-  the home directory):
+* **Two-party ownership (BM2 owner ruling, 2026-12-14; supersedes BM1's "we touch only what
+  we created")**: nhsd owns its MANAGED blocks — hash-tracked as below — and the user owns
+  everything else. The user may DIRECT nhsd to edit their own lines (comment/uncomment,
+  insert the block at a chosen position), and every such act runs the same full pipeline:
+  explicit warning, backup, `bash -n` on the candidate, unified diff, confirm. Rewrites of
+  user lines happen ONLY as the answer to a user action in this app — never as a side effect
+  of Apply, never automatically, never remembered between actions. FOREIGN marker blocks
+  (`# BEGIN NHSD-OWUI-ENV`-style pairs) and TAKEOVER blocks are BLACKLISTED from every
+  user-line feature, overwrite included; MANAGED interiors go through the managed pipeline,
+  never the user-line one. The BM1 promise survives where it always applied: *untouched, an
+  nhsd file edit never happens without backup + syntax gate + confirm*.
+  Inside its own block, nhsd writes only its own lines, marked by a pair of markers
+  (§9's boundary spirit, aimed at the home directory):
 
       # BEGIN NHSD MANAGED (nhsd:bashrc:<block-id>; managed-by=nhsd; sha256=<hex>)
       ...lines we own...
@@ -33,8 +44,11 @@ every rule below exists to fail *safe*:
   region, marker-shaped lines other than a BEGIN (which is a named nesting finding) are
   content of that region and ride its hash — the parser refuses to guess which marker a
   confused file "meant". A MANAGED block whose hash does not match its body is
-  `edited-by-user`: the planner REFUSES to overwrite it and says why — the user's lines are
-  theirs.
+  `edited-by-user`: the planner REFUSES to overwrite it by default and says why — the
+  user's lines are theirs. BM2's one door past that refusal is `force=True` on the managed
+  planners, set per-action by the user answering the app's Overwrite dialog: never automatic,
+  never remembered, and structurally unable to reach a hand-authored or foreign-agent header
+  (`authored` is re-checked inside every force path; foreign blocks stay excluded even so).
 * **The file is never executed** anywhere, not even for a preview: `preview_segments`
   substitutes the static prompt escapes (`\\u \\h \\w \\$ \\n \\e[..m` — and only those we
   generate) against caller-supplied sample values in pure Python. Generated content contains
@@ -116,6 +130,12 @@ REASON_UNREADABLE = "unreadable"
 REASON_CHANGED = "changed-on-disk"
 REASON_WRITE_FAILED = "write-failed"
 REASON_BACKUP_FAILED = "backup-failed"
+# BM2 (2026-12-14): the user-line editing doors refuse by these names. Every one of them
+# leaves the file byte-unchanged, exactly like the BM1 set.
+REASON_BAD_RANGE = "no-lines-selected"
+REASON_INSIDE_MANAGED = "inside-managed-block"
+REASON_FOREIGN_BLOCK = "foreign-marker-block"
+REASON_UNSAFE_TEMPLATE = "unsafe-template"
 
 
 # -- marker grammar -----------------------------------------------------------------------------
@@ -135,6 +155,18 @@ _MANAGED_TAIL = re.compile("^# END NHSD MANAGED \\(" + re.escape(BLOCK_NAMESPACE
 _TAKEOVER_ID = r"([A-Za-z0-9._-]{1,64})"
 _TAKEOVER_HEAD = re.compile("^# BEGIN NHSD TAKEOVER \\(" + _TAKEOVER_ID + r"\)$")
 _TAKEOVER_TAIL = re.compile("^# END NHSD TAKEOVER \\(" + _TAKEOVER_ID + r"\)$")
+
+# BM2: the FOREIGN marker family — marker pairs that carry the `NHSD-` prefix but are not our
+# grammar (the owner's live `# BEGIN NHSD-OWUI-ENV` block is the named case). These blocks hold
+# environment sourcing nhsd must never disturb; the BM2 ruling blacklists them from *every*
+# user-line feature, overwrite included. The shape is deliberately narrow — an ALL-CAPS
+# `NHSD-<TOKEN>` word alone on a BEGIN/END comment line — so ordinary prose ("# BEGIN my
+# section") stays user text. A mismatched close, an unclosed open, or an orphan end is read
+# CONSERVATIVELY (the region runs to end of file / the stray line is itself foreign): refusing
+# too much is the safe direction when the question is "may I rewrite this line?".
+_FOREIGN_ID = r"(NHSD-[A-Z][A-Z0-9_-]*)"
+_FOREIGN_HEAD = re.compile("^#[ \t]*BEGIN[ \t]+" + _FOREIGN_ID + r"[ \t]*$")
+_FOREIGN_TAIL = re.compile("^#[ \t]*END[ \t]+" + _FOREIGN_ID + r"[ \t]*$")
 
 MANAGED = "managed"
 TAKEOVER = "takeover"
@@ -370,6 +402,70 @@ def parse_file(text: str) -> Parse:
     return Parse(managed=tuple(managed), takeover=tuple(takeover), findings=tuple(findings))
 
 
+@dataclass(frozen=True)
+class ForeignSpan:
+    """A recognised FOREIGN `NHSD-*` marker region: first line, last line (both inclusive), tag."""
+
+    tag: str
+    start: int
+    end: int
+
+
+def foreign_spans(text: str) -> tuple[ForeignSpan, ...]:
+    """BM2: every foreign `# BEGIN NHSD-<TOKEN>` / matching-END region in the text, 0-based.
+
+    Independent of `parse_file` (which knows only our two grammars) and deliberately
+    conservative, as the grammar comment says: an open whose close names a different tag, an
+    open never closed, and an orphan close each still produce a span. This is the blacklist
+    source for the user-line planners — an area listed here is untouchable by comment,
+    uncomment, and insert alike, overwrite included (owner ruling BM2 F: foreign marker blocks
+    stay excluded "until a later chunk proves them working with a backup/restore story").
+    """
+    lines = _split_lines(text)
+    spans: list[ForeignSpan] = []
+    open_tag: Optional[str] = None
+    open_index = 0
+    for index, line in enumerate(lines):
+        head = _FOREIGN_HEAD.match(line)
+        if head and open_tag is None:
+            open_tag, open_index = head.group(1), index
+            continue
+        if open_tag is not None:
+            tail = _FOREIGN_TAIL.match(line)
+            if tail and tail.group(1) == open_tag:
+                spans.append(ForeignSpan(open_tag, open_index, index))
+                open_tag = None
+            continue
+        tail = _FOREIGN_TAIL.match(line) if not head else None
+        if tail:
+            spans.append(ForeignSpan(tail.group(1), index, index))  # orphan end: the line itself
+    if open_tag is not None:
+        spans.append(ForeignSpan(open_tag, open_index, len(lines) - 1))  # runs to end of file
+    return tuple(spans)
+
+
+def owned_region(text: str, start: int, end: int) -> Optional[tuple[str, str]]:
+    """BM2: does line range [start, end] (0-based, inclusive) touch a protected region?
+
+    Returns `(kind, detail)` for the FIRST protected span it touches — `managed` (any MANAGED
+    block, markers included: its interior goes through the managed pipeline, never through the
+    user-line one), `takeover`, or `foreign:<TAG>` — or None when every line in the range is
+    plain user text. This is the scope guard of ruling C: user-line edits act on the user's own
+    lines ONLY, and the foreign blacklist is absolute in this chunk.
+    """
+    parsed = parse_file(text)
+    for block in parsed.managed:
+        if start <= block.end and end >= block.start:
+            return ("managed", block.block_id)
+    for block in parsed.takeover:
+        if start <= block.end and end >= block.start:
+            return ("takeover", block.block_id)
+    for span in foreign_spans(text):
+        if start <= span.end and end >= span.start:
+            return ("foreign:" + span.tag, span.tag)
+    return None
+
+
 # -- prompt presets -------------------------------------------------------------------------------
 
 
@@ -410,17 +506,116 @@ def preset_by_id(preset_id: str) -> Optional[Preset]:
     return None
 
 
+#: BM2 (owner ruling B): the ONLY colours the builder may emit are the classic ANSI-16 names,
+#: as `(name, SGR parameter)`. No 256-colour, no truecolour — the same argument §-pins the
+#: preset table: a generated PS1 must degrade on its own, and the `\\[ \\]`-wrapped `\\e[...m`
+#: shape is what every tier of terminal renders. `default` (no colour codes at all) is the
+#: view's fifth option per slot, not a member of the 16; it is spelled by absence here.
+ANSI_16: tuple[tuple[str, str], ...] = (
+    ("black", "30"), ("red", "31"), ("green", "32"), ("yellow", "33"),
+    ("blue", "34"), ("magenta", "35"), ("cyan", "36"), ("white", "37"),
+    ("bright black", "90"), ("bright red", "91"), ("bright green", "92"),
+    ("bright yellow", "93"), ("bright blue", "94"), ("bright magenta", "95"),
+    ("bright cyan", "96"), ("bright white", "97"),
+)
+
+_ANSI_16_BY_NAME = {name: code for name, code in ANSI_16}
+
+
+def template_is_safe(template: str) -> bool:
+    """BM2's hard no: a PS1 value we will WRITE must carry no executable shape.
+
+    Bash expands `$(` and backticks inside PS1 *at prompt time*, so both are refused even
+    quoted — this is the same guarantee BM1 pinned with the `$(touch)` probe, extended to
+    every template any caller hands the planners (the builder's output included). An
+    apostrophe is refused too: our single-quote discipline (`_quote`) has no escaping story,
+    and inventing one for arbitrary text is a bigger promise than this feature makes.
+    """
+    return not any(bad in template for bad in ("$(", "`", "'", "\x00"))
+
+
+def builder_template(
+    *,
+    userhost: bool = False,
+    path: bool = False,
+    dollar: bool = False,
+    colour: bool = False,
+    userhost_color: Optional[str] = None,
+    path_color: Optional[str] = None,
+    dollar_color: Optional[str] = None,
+) -> str:
+    """BM2 (ruling B): generate a PS1 template from the builder's closed grammar.
+
+    Segments: `\\u@\\h` (user@host), `\\w` (path), the trailing `\\$`; a `:` joiner appears only
+    between two present leading segments; colours wrap their segment in the non-printing
+    `\\[ \\]` marks around `\\e[0;<code>m` … `\\e[0m` — exactly the shape `PRESETS` ships, and for
+    the same cursor-width reason (Readline miscounts an unmarked colour sequence). Colour names
+    come from `ANSI_16` ONLY; anything else (including `None`/`"default"`) means "no colour on
+    this segment". The output cannot contain `$(`, a backtick, or an apostrophe: every byte is
+    one of the fixed literals below or a code from the table — `template_is_safe` is re-checked
+    by the planners anyway, but here it is true BY CONSTRUCTION, and a test enumerates every
+    combination to prove it. Returns "" when no segment is selected (the view refuses that
+    state with its own sentence rather than writing an empty prompt).
+    """
+    if not (userhost or path or dollar):
+        return ""
+
+    def wrap(part: str, color: Optional[str]) -> str:
+        code = _ANSI_16_BY_NAME.get(color or "")
+        if not colour or code is None:
+            return part
+        return f"\\[\\e[0;{code}m\\]{part}\\[\\e[0m\\]"
+
+    out = ""
+    if userhost:
+        out += wrap(r"\u@\h", userhost_color)
+    if path:
+        if userhost:
+            out += ":"
+        out += wrap(r"\w", path_color)
+    if dollar:
+        out += " "
+        out += wrap(r"\$", dollar_color)
+    return out + " "
+
+
+def builder_label(**state: bool) -> str:
+    """The one-line description of a builder state, for the block body's `preset:` line.
+
+    Built from fixed words, never from user text (i18n-free by design: it lands in the FILE,
+    not the UI — the file is machine-adjacent data and says `built:` + the segment words).
+    """
+    parts = [word for flag, word in (("userhost", "user@host"), ("path", "path"),
+                                     ("dollar", "dollar")) if state.get(flag)]
+    if state.get("colour"):
+        parts.append("colour")
+    return "built: " + "+".join(parts)
+
+
 def block_body(preset: Preset) -> list[str]:
     """The lines we own inside the markers, for one preset. No apostrophe, no backtick, no `$(`.
 
-    The `preset:` line is what a human grepping their file reads first; the two safety lines
-    state the contract *in the file*, where the user is when it matters. Nothing here is
-    executed by parsing — bash reads only the PS1 assignment.
+    The `preset:` line is what a human grepping their file reads first; the safety lines state
+    the contract *in the file*, where the user is when it matters. Nothing here is executed by
+    parsing — bash reads only the PS1 assignment.
+
+    BM2 MIGRATION NOTE (owner ruling, 2026-12-14): the promise changed from "nhsd never deletes
+    or rewrites lines it did not write" to TWO-PARTY OWNERSHIP — nhsd owns the managed block,
+    the user owns everything else and may DIRECT nhsd to edit their own lines (comment,
+    uncomment, insert) through the app, always through the same pipeline (warning, backup,
+    `bash -n`, diff confirm). The rewording below is what NEW blocks carry. It migrates old
+    BM1-era files for free: the ownership hash is self-consistent (header over body-as-written),
+    so an existing block with the OLD sentences still parses `intact` — it is not falsely
+    flagged edited — and the first post-BM2 Apply replaces it through the full pipeline, with
+    the diff showing only these comment lines changing. No parser or hash change was needed,
+    and none is allowed without a fresh owner ruling.
     """
     return [
         f"# NHS Desktop BashRC Manager - prompt preset: {preset.id} ({preset.label})",
-        "# These lines are managed by nhsd: editing them makes nhsd report this block as",
-        "# edited and refuse to overwrite it. nhsd never deletes or rewrites lines it did not write.",
+        "# This block belongs to nhsd: hand-editing it makes nhsd report the block as edited",
+        "# and refuse to overwrite it unless you tell it to. Outside the markers this file is",
+        "# yours: nhsd rewrites your own lines only when you direct it to, after backup and a",
+        "# diff you confirm. See the BashRC Manager app (palette: BashRC Manager).",
         f"PS1={_quote(preset.template)}",
     ]
 
@@ -449,6 +644,11 @@ def render_block(block_id: str, preset: Preset) -> list[str]:
 _SGR_COLORS = {
     "30": "grey", "31": "red", "32": "green", "33": "yellow",
     "34": "blue", "35": "magenta", "36": "cyan", "37": "white",
+    # BM2 (2026-12-14): the bright half of the classic 16, so the builder's own output
+    # previews honestly. Additive: no BM1 template emits 90..97, the word "grey" is kept as
+    # the 30 mapping (the style word exists and the black-on-dark case renders as before).
+    "90": "bright grey", "91": "bright red", "92": "bright green", "93": "bright yellow",
+    "94": "bright blue", "95": "bright magenta", "96": "bright cyan", "97": "bright white",
 }
 
 _SGR = re.compile(r"\\e\[([0-9;]*)m")
@@ -551,10 +751,15 @@ class Plan:
     findings: tuple[Finding, ...] = ()
     snapshot: str = MISSING_SNAPSHOT
     block_id: str = ""
+    #: BM2 (ruling C): advisory warnings that do NOT block the action but MUST appear in the
+    #: confirm modal — `(kind, 1-based line)` tuples, e.g. ("later-ps1", 88) when a PS1
+    #: assignment sits below an insertion point (bash is last-wins). Empty for every BM1 plan.
+    warnings: tuple[tuple[str, int], ...] = ()
 
 
 def plan_apply(
-    text: Optional[str], preset_id: str, block_id: str = PROMPT_BLOCK
+    text: Optional[str], preset_id: str, block_id: str = PROMPT_BLOCK,
+    *, preset: Optional[Preset] = None, force: bool = False,
 ) -> Plan:
     """Plan the candidate file for one preset. Our block is APPENDED AT END of file.
 
@@ -567,12 +772,16 @@ def plan_apply(
     absence in the original is preserved (we add exactly the separator newline the append
     needs, never a re-write of someone's last line).
     """
-    preset = preset_by_id(preset_id)
-    if preset is None:
+    # BM2: an explicit `preset=` object is the builder's door (its id must still equal
+    # `preset_id`, one template per slot); without it the shipped table answers, unchanged.
+    chosen = preset if preset is not None else preset_by_id(preset_id)
+    if chosen is None:
         return Plan(False, "none", None, REASON_UNKNOWN_PRESET, block_id=block_id)
+    if preset is not None and not template_is_safe(chosen.template):
+        return Plan(False, "none", None, REASON_UNSAFE_TEMPLATE, block_id=block_id)
     if text is None:
         return Plan(
-            True, "create", "\n".join(render_block(block_id, preset)) + "\n",
+            True, "create", "\n".join(render_block(block_id, chosen)) + "\n",
             snapshot=MISSING_SNAPSHOT, block_id=block_id,
         )
     if len(text.encode("utf-8")) > MAX_FILE_BYTES:
@@ -585,11 +794,16 @@ def plan_apply(
             return Plan(False, "none", None, REASON_BLOCKED_FILE,
                         _findings_for(parsed, block_id), snapshot, block_id)
         if not block.intact:
-            reason = REASON_EDITED if block.authored else REASON_HAND_AUTHORED
-            return Plan(False, "none", None, reason, _findings_for(parsed, block_id),
-                        snapshot, block_id)
-        replacement = render_block(block_id, preset)
-        if list(block.body) == block_body(preset):
+            # BM2 ruling D: the Overwrite door is per-action and reaches ONLY an authored
+            # nhsd block (a hand-authored or foreign-agent header stays a hard refusal —
+            # foreign blocks are excluded "even via Overwrite"). Without `force` the BM1
+            # refusal answers exactly as before.
+            if not (force and block.authored):
+                reason = REASON_EDITED if block.authored else REASON_HAND_AUTHORED
+                return Plan(False, "none", None, reason, _findings_for(parsed, block_id),
+                            snapshot, block_id)
+        replacement = render_block(block_id, chosen)
+        if list(block.body) == block_body(chosen):
             return Plan(True, "noop", text, REASON_NOTHING, (), snapshot, block_id)
         lines = _split_lines(text)
         new_lines = lines[: block.start] + replacement + lines[block.end + 1 :]
@@ -599,7 +813,7 @@ def plan_apply(
         # Our block is absent, but the file's marker graph is broken: appending into it could
         # land our lines inside someone's unclosed region and make the next parse worse.
         return Plan(False, "none", None, REASON_BLOCKED_FILE, parsed.findings, snapshot, block_id)
-    candidate = _join(text, render_block(block_id, preset))
+    candidate = _join(text, render_block(block_id, chosen))
     return Plan(True, "append", candidate, (), parsed.findings, snapshot, block_id)
 
 
@@ -619,7 +833,7 @@ def _findings_for(parsed: Parse, block_id: str) -> tuple[Finding, ...]:
     return tuple(f for f in parsed.findings if f.block_id in ("", block_id))
 
 
-def plan_remove(text: Optional[str], block_id: str = PROMPT_BLOCK) -> Plan:
+def plan_remove(text: Optional[str], block_id: str = PROMPT_BLOCK, *, force: bool = False) -> Plan:
     """Plan removal of ONLY our intact block. An edited or hand-authored block refuses (§9).
 
     The refusal is the feature: a block whose content no longer matches the header may carry
@@ -628,6 +842,11 @@ def plan_remove(text: Optional[str], block_id: str = PROMPT_BLOCK) -> Plan:
     cuts exactly the marker-to-marker region we own and tidies nothing else — the separator
     blank line an append once added may survive as a blank line, which is honest residue
     rather than a second guess about the user's file.
+
+    BM2 ruling D: `force=True` opens the Overwrite door — but only for OUR OWN block (an
+    authored header whose hash mismatched). Hand-authored and foreign-agent headers refuse
+    exactly as before, never forceable: the purpose of the door is repairing a hand-broken
+    PS1 nhsd wrote, never deleting what nhsd never wrote.
     """
     if text is None:
         return Plan(False, "none", None, REASON_ABSENT, block_id=block_id)
@@ -642,11 +861,165 @@ def plan_remove(text: Optional[str], block_id: str = PROMPT_BLOCK) -> Plan:
         return Plan(False, "none", None, REASON_BLOCKED_FILE, _findings_for(parsed, block_id),
                     snapshot, block_id)
     if not block.intact:
-        reason = REASON_EDITED if block.authored else REASON_HAND_AUTHORED
-        return Plan(False, "none", None, reason, _findings_for(parsed, block_id), snapshot, block_id)
+        if not (force and block.authored):  # BM2 ruling D — per-action door, ours-only, never foreign
+            reason = REASON_EDITED if block.authored else REASON_HAND_AUTHORED
+            return Plan(False, "none", None, reason, _findings_for(parsed, block_id), snapshot, block_id)
     lines = _split_lines(text)
     candidate = _rejoin(lines[: block.start] + lines[block.end + 1 :], text.endswith("\n") or not text)
     return Plan(True, "remove", candidate, (), (), snapshot, block_id)
+
+
+def _split_eol(line: str) -> tuple[str, str]:
+    """BM2 helper: a line's text without its trailing CR, plus the CR (kept verbatim).
+
+    The planners act on `text.split("\\n")` line indices — the same split `parse_file` and the
+    TextArea document agree on — so a CRLF file's carriage return rides along untouched at the
+    line's end while the comment marker lands where bash reads it, at the line's start.
+    """
+    return (line[:-1], "\r") if line.endswith("\r") else (line, "")
+
+
+def _is_comment(core: str) -> bool:
+    return core.lstrip(" \t").startswith("#")
+
+
+def plan_user_comment(
+    text: Optional[str], start: int, end: int, comment: bool
+) -> Plan:
+    """BM2 (ruling C): plan commenting/uncommenting the user's OWN whole lines [start, end].
+
+    The pipeline promise lives in the view (warning + backup + `bash -n` + diff confirm); this
+    function only computes candidate text, and it refuses BEFORE ever proposing one:
+      * invalid or inverted range -> `no-lines-selected`;
+      * any touch of a MANAGED block (markers included), a TAKEOVER block, or a foreign
+        `NHSD-*` marker region -> `inside-managed-block` / `foreign-marker-block` — the scope
+        guard: managed interiors go through the managed pipeline, foreign blocks are
+        untouchable by EVERY feature in this chunk, there is no force parameter here at all;
+      * whitespace-only lines are never written on (a comment on a blank line is noise, and
+        uncommenting it would invent text); they neither block nor change.
+    `comment=True` prepends exactly one `#` (no space — round-trips byte-exactly through
+    `comment=False`, which strips exactly the first `#` wherever it sits in the leading
+    whitespace). When the operation would change nothing, the plan is an honest noop.
+    """
+    if text is None:
+        return Plan(False, "none", None, REASON_ABSENT)
+    if len(text.encode("utf-8")) > MAX_FILE_BYTES:
+        return Plan(False, "none", None, REASON_TOO_LARGE, (), _snapshot(text))
+    lines = _split_lines(text)
+    if not (0 <= start <= end < len(lines)):
+        return Plan(False, "none", None, REASON_BAD_RANGE, (), _snapshot(text))
+    touched = owned_region(text, start, end)
+    if touched is not None:
+        kind = touched[0]
+        reason = REASON_INSIDE_MANAGED if kind == "managed" else REASON_FOREIGN_BLOCK
+        return Plan(False, "none", None, reason, (), _snapshot(text))
+    changed: list[str] = []
+    new_lines = list(lines)
+    for index in range(start, end + 1):
+        core, cr = _split_eol(lines[index])
+        if not core.strip():
+            continue  # a whitespace-only line is never written on, in either direction
+        if comment:
+            if _is_comment(core):
+                continue
+            new_lines[index] = "#" + core + cr
+            changed.append("#")
+        else:
+            if not _is_comment(core):
+                continue
+            stripped = core.replace("#", "", 1)
+            if stripped == core:
+                continue
+            new_lines[index] = stripped + cr
+            changed.append("#")
+    snapshot = _snapshot(text)
+    if not changed:
+        return Plan(True, "noop", text, REASON_NOTHING, (), snapshot)
+    candidate = _rejoin(new_lines, text.endswith("\n") or not text)
+    return Plan(True, "comment" if comment else "uncomment", candidate, "", (), snapshot)
+
+
+def plan_insert_block(
+    text: Optional[str], at_line: int, *, where: str = "before",
+    preset_id: str, preset: Optional[Preset] = None, force: bool = False,
+    block_id: str = PROMPT_BLOCK,
+) -> Plan:
+    """BM2 (ruling C): place the managed block at a USER-CHOSEN position, moving any old one.
+
+    `where` is "before" or "after" the whole-line selection anchored at `at_line` (0-based).
+    The block is a single object: if an nhsd block already exists elsewhere it is CUT (its
+    marker-to-marker region removed) and re-written at the new position in the same candidate
+    — never two BEGINs (a duplicate id would make both ambiguous, "nhsd owns neither"). The
+    refusal rules are `plan_apply`'s, and so is the Overwrite door (`force`, ours-only):
+      * an edited existing block refuses `edited-by-user` unless forced;
+      * a hand-authored/foreign-agent header, a duplicated id, or any structural marker
+        breakage refuses, never forceable — foreign blocks stay excluded even via Overwrite;
+      * the anchored line itself must be plain user text: choosing a position inside a
+        MANAGED, TAKEOVER, or foreign region refuses by name.
+    After building the candidate, the planner scans for a `PS1=`/`export PS1=` assignment
+    BELOW the inserted block and reports it as a `("later-ps1", line)` warning (1-based) —
+    bash keeps the LAST assignment, so the view must show this in the confirm modal; it is
+    advisory, never a refusal, and it is the honest half of the owner's "last-wins" ruling.
+    `text=None` degrades to a create holding only our block (position needs nowhere to land).
+    """
+    chosen = preset if preset is not None else preset_by_id(preset_id)
+    if chosen is None:
+        return Plan(False, "none", None, REASON_UNKNOWN_PRESET, block_id=block_id)
+    if preset is not None and not template_is_safe(chosen.template):
+        return Plan(False, "none", None, REASON_UNSAFE_TEMPLATE, block_id=block_id)
+    if where not in ("before", "after"):
+        return Plan(False, "none", None, REASON_BAD_RANGE, block_id=block_id)
+    if text is None:
+        return Plan(True, "create", "\n".join(render_block(block_id, chosen)) + "\n",
+                    snapshot=MISSING_SNAPSHOT, block_id=block_id)
+    if len(text.encode("utf-8")) > MAX_FILE_BYTES:
+        return Plan(False, "none", None, REASON_TOO_LARGE, (), _snapshot(text), block_id)
+    parsed = parse_file(text)
+    snapshot = _snapshot(text)
+    lines = _split_lines(text)
+    if not (0 <= at_line < max(1, len(lines))):
+        return Plan(False, "none", None, REASON_BAD_RANGE, (), snapshot, block_id)
+    touched = owned_region(text, at_line, at_line)
+    if touched is not None:
+        kind = touched[0]
+        reason = REASON_INSIDE_MANAGED if kind == "managed" else REASON_FOREIGN_BLOCK
+        return Plan(False, "none", None, reason, (), snapshot, block_id)
+    block = parsed.block(block_id)
+    cut_start = cut_end = -1
+    if block is not None or parsed.blocked:
+        if block is not None and block.ambiguous:
+            return Plan(False, "none", None, REASON_BLOCKED_FILE,
+                        _findings_for(parsed, block_id), snapshot, block_id)
+        if parsed.blocked:
+            # A broken marker graph means we cannot prove what cutting "the old block" would
+            # take with it. Refuse by name; nothing moves, nothing changes.
+            return Plan(False, "none", None, REASON_BLOCKED_FILE, parsed.findings,
+                        snapshot, block_id)
+        if block is not None and not block.intact:
+            if not (force and block.authored):  # BM2 ruling D again: ours-only, per-action
+                reason = REASON_EDITED if block.authored else REASON_HAND_AUTHORED
+                return Plan(False, "none", None, reason, _findings_for(parsed, block_id),
+                            snapshot, block_id)
+        if block is not None:  # an intact (or forced-accepted) block: cut it, move it
+            cut_start, cut_end = block.start, block.end
+    anchor = at_line if where == "before" else at_line + 1
+    if cut_start >= 0:
+        kept = lines[:cut_start] + lines[cut_end + 1:]
+        if anchor > cut_end:
+            anchor -= (cut_end - cut_start + 1)
+    else:
+        kept = list(lines)
+    anchor = max(0, min(anchor, len(kept)))
+    inserted = render_block(block_id, chosen)
+    new_lines = kept[:anchor] + inserted + kept[anchor:]
+    candidate = _rejoin(new_lines, text.endswith("\n") or not text)
+    warnings: list[tuple[str, int]] = []
+    tail_start = anchor + len(inserted)
+    for index in range(tail_start, len(new_lines)):
+        core, _cr = _split_eol(new_lines[index])
+        if re.match(r"^\s*(?:export\s+)?PS1=", core):
+            warnings.append(("later-ps1", index + 1))
+    return Plan(True, "insert", candidate, "", (), snapshot, block_id, tuple(warnings))
 
 
 def plan_status(text: Optional[str], block_id: str = PROMPT_BLOCK) -> str:
@@ -1002,6 +1375,7 @@ def restore_backup(
 
 __all__ = [
     "AGENT",
+    "ANSI_16",
     "BACKUP_DIR_NAME",
     "BACKUP_KEEP",
     "BACKUP_PREFIX",
@@ -1029,7 +1403,11 @@ __all__ = [
     "REASON_NOTHING",
     "REASON_NOT_UTF8",
     "REASON_TOO_LARGE",
+    "REASON_BAD_RANGE",
+    "REASON_FOREIGN_BLOCK",
+    "REASON_INSIDE_MANAGED",
     "REASON_UNKNOWN_PRESET",
+    "REASON_UNSAFE_TEMPLATE",
     "REASON_UNREADABLE",
     "REASON_WRITE_FAILED",
     "TAKEOVER",
@@ -1037,6 +1415,7 @@ __all__ = [
     "UNCLOSED_BEGIN",
     "Backup",
     "Finding",
+    "ForeignSpan",
     "Loaded",
     "ManagedBlock",
     "Parse",
@@ -1047,17 +1426,23 @@ __all__ = [
     "backups_dir",
     "block_body",
     "block_lines",
+    "builder_label",
+    "builder_template",
     "check_dir",
+    "foreign_spans",
     "compute_hash",
     "create_backup",
     "default_file",
     "diff_lines",
     "list_backups",
     "load_file",
+    "owned_region",
     "parse_file",
     "plan_apply",
+    "plan_insert_block",
     "plan_remove",
     "plan_status",
+    "plan_user_comment",
     "preset_by_id",
     "preview_segments",
     "preview_text",

@@ -7,6 +7,74 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release feature — BashRC Manager BM2: redesigned layout, preset builder, user-line editing, the promise evolves (2026-12-14)
+
+* **What landed.** BM2, owner-authorised. `apps/bashrc/` (now three files, §2's cap) ships the
+  owner's mockup: titlebar, an **app-local menu bar** (File/Edit/View — the editor's shared
+  `widgets/menubar.py`; mouse-clickable, `f12` door, every entry an existing action with its
+  chord derived from the live `BINDINGS`, one executor), controls beside a **selectable
+  read-only plain `TextArea`** of the file (no editor-adapter import; selection semantics need
+  no subclass — 8.2.8 measured), presets bottom-left, **preset builder** bottom-right (segments
+  user@host/path/$ toggles, colour switch that HIDES the three ANSI-16 dropdowns when off —
+  classic 16 only, no 256/truecolour), and a **full-width Output preview row** (the
+  long-username overflow fix). Floor (80, 20), default (92, 28) as §14's audited pair; below
+  the floor the window **opens anyway** with an honest "widen the window" banner — never a
+  refusal; `layout_budget()` states the row arithmetic and a test pins it closes at every rung.
+  **The promise evolved** (owner ruling): two-party ownership — nhsd owns its hash-tracked
+  MANAGED block, the user owns everything else and may DIRECT edits: **Comment/Uncomment**
+  (dynamic label from the selection, whole-line expansion, the ACTIVATES warning line inside
+  the confirm modal, diff-confirm never skipped either direction) and **Insert before/after**
+  (moves the single block, never stacks, warns when a later PS1 would override it — bash
+  last-wins). Every directed edit runs the FULL pipeline: warning + backup + `bash -n` +
+  diff confirm. The edited-block refusal gained the per-action **Overwrite** door (`o`; never
+  automatic, never remembered — refused twice, asked twice, pinned), and the service gates
+  force on `authored`: hand-authored and foreign-agent headers stay hard refusals. The
+  foreign `NHSD-*` marker family (the owner's live OWUI block) and TAKEOVER interiors are
+  BLACKLISTED from every user-line feature **even via Overwrite** (end-to-end pinned). The
+  block comment sentence now states the new promise; the ownership-hash migration is the
+  hash's self-consistency — BM1-era blocks stay `intact`, the first Apply replaces them with
+  a comments-only diff (pinned against a frozen old-text fixture). **Live status**: the banner
+  repaints on Reload AND on focus return (screen-focus watch, no poll loop); mouse honesty: no
+  Control Panel toggle exists, so the status states the terminfo `kmous` truth and tags
+  `mouse off` persistently when the terminal denies it. Keys: f7/ctrl+d/ctrl+l/ctrl+y STAY,
+  f12/ctrl+g/ctrl+f/ctrl+o arrive — all app-local, all `priority=True` (the source TextArea
+  binds f7/ctrl+d/ctrl+y and would eat them otherwise), all classic-wire-safe. Owner re-review
+  mid-chunk (both rulings landed): insert-before MOVED ctrl+j→ctrl+f — 0x0A is the line-feed
+  byte (`keys.py` decodes it `ctrl+j`/`newline`; enter is 0x0D), so an LF-sends-Enter client
+  must never fire an edit door, and the repo's own C2 keymap ruling (`shell/keymap.py`) had
+  already refused ctrl+j on that family; the f12 "collision" flag was a documentation phantom —
+  the shell binds no f-keys at all, every nhsd f-key is app-local, BM1's sentence is corrected.
+  The raw-pty leg drives f7/f12/ctrl+g/ctrl+f/ctrl+l over real bytes, a declined modal writes
+  nothing on disk, and a raw CR provably does NOT fire the insert door (reverse pin).
+  Builder state stays in-memory (persistence is BM3); no settings section, no Control Panel
+  field, no desktop key, no dependency, `app.py` untouched.
+
+* **Tests.** +64 (0 removed, 0 renamed): `test_bashrc.py` 56 → 97 (migration fixture, foreign
+  grammar, comment/insert planners, force boundaries, exhaustive builder-grammar safety + the
+  `$(touch)` probe re-aimed at builder output), `test_bashrcview.py` 24 → 47 (eight-key wire
+  pins, menu-door pins, the Overwrite semantics incl. foreign-exclusion, the desktop comment
+  round trip with the modal warning, the builder never-writes proof, focus-return repaint,
+  keys answering under TextArea focus, the enter↛insert reverse pins (run_test + raw-CR wire),
+  the row-budget and pane-desync guards, BM1a's PAINT technique carried to all nine buttons +
+  builder words + menu chips at default/floor/max, and the real-PTY leg). Nine BM1-era
+  assertions retargeted (eight view methods + the registry geometry test's two bashrc entries
+  — each named in the dev-notes entry and the chunk report; every claim kept or strengthened).
+  The PAINT pins caught two real relapses the suite had to
+  fix: Checkbox/Switch tall borders (BM1a's disease, one CSS rule now covers the family) and
+  the reactive label flip not re-laying-out its auto-width box. Full suite (tmux, alone, idle
+  solaris): the pre-re-review tree measured **Ran 2668 in 5192.699s, OK (skipped=1)** (Run A —
+  14 Dec, zero failures, exact prediction); the final tree after the owner's binding rulings
+  measured **Ran 2669 tests in 5187.638s — OK (skipped=1)**, 19:08:22Z→20:34:53Z 14 Dec 2026,
+  zero failures, zero errors, no known flake fired, prediction (2668 + 1 reverse-pin method)
+  matched exactly. Termination note documented as lifecycle behaviour: SIGTERM is eaten by the
+  suite's own installed handlers — killing a run needs SIGKILL, whose cost (skipped cleanups,
+  one orphaned temp dir) is recorded in the dev-notes entry.
+
+* **Docs.** README "later rulings" gained three BM2 rows (the promise evolution; the app-local
+  menubar authorisation — with the honest finding that NO written no-menubar prohibition ever
+  existed to reverse; the 3-file inventory); `architecture/development-notes.md` carries the
+  full BM2 entry.
+
 ## Post-release feature — BashRC Manager: managed-block `~/.bashrc` editing + the PS1 app (2026-12-13)
 
 * **What landed.** BM1: the desktop edits the user's prompt without ever owning their file.

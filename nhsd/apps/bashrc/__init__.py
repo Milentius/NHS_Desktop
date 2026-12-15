@@ -1,8 +1,10 @@
-"""BashRC Manager (BM1): the app half of the ~/.bashrc prompt feature.
+"""BashRC Manager (BM1, layout redesigned in BM2): the app half of the ~/.bashrc prompt feature.
 
 §3's two places, the second one: this subpackage plus exactly one `APPS` line in
-`apps/registry.py`. Two files (§2's cap of three, the calculator/about shape): this identity,
-and `view.py` — the window body, the confirmation modal, and the launcher-driven apply flow.
+`apps/registry.py`. Three files (§2's cap, used whole): this identity, `view.py` — the window
+body, the app-local menu bar, the preset builder, the selection-driven edit doors — and
+`editflow.py`, the dialog family it confirms through (the review modal, the Overwrite door,
+the refusal sentences).
 
 What the app *is* is decided by the service (`nhsd/services/bashrc.py`): nhsd writes only its
 own hash-tagged MANAGED block, appended at end of file so bash's last-PS1-wins behaviour
@@ -15,15 +17,28 @@ parsed, never sourced, anywhere including the tests (non-goal 5 of the chunk).
 
 The category is `tools` — the start-menu bucket calculator joined (Utilities). The SPEC
 carries no chord (C2 ruling R1's normal state: the palette, Start menu and tiles are the
-doors); every *capability inside* the window has a mouse route and a ctrl/f-key route
-(`f7`, `ctrl+d`, `ctrl+l`, `ctrl+y` — the app-local f-family precedent, each verified free
-against the live BINDINGS tables in `view.py`), and no door is alt-only or digit-only:
-over NHSD's SSH wire those cannot be trusted to arrive.
+doors); every *capability inside* the window has a mouse route, a menu route and a ctrl/f-key
+route. BM1's four keys STAY (`f7`, `ctrl+d`, `ctrl+l`, `ctrl+y` — now `priority`, because the
+BM2 source `TextArea` binds `f7`/`ctrl+d`/`ctrl+y` itself and plain ancestor bindings would be
+eaten); BM2 adds `f12` (the app-local menu bar door, the editor's measured precedent),
+`ctrl+g` (Comment/Uncomment the selection), `ctrl+f`/`ctrl+o` (Insert block before/after —
+ctrl+f by owner ruling 2026-12-14, replacing ctrl+j, which is the line-feed byte and sits in
+the Enter family the C2 keymap ruling already refused). All eight were verified free against
+the live 8.2.8 tables (TextArea/Input/Select/Checkbox/Switch/OptionList/Button) and the shell
+layer binds NO function keys at all (every nhsd f-key is app-local, resolved per focused
+window; `view.py`'s docstring carries the full inventory and this model). No door is alt-only
+or digit-only: over NHSD's SSH wire those cannot be trusted to arrive, and no desktop-level
+key is claimed (the menu bar is APP-LOCAL).
 
 `default_size`/`min_size` are §14's audited-override kind and are named in
-`tests/test_registry.py`'s lists with their measurement; at the floor the view folds to one
-column (the source pane moves to a modal) and, when rows run out, keeps status, presets and
-the action buttons — the degradation ladder `tests/test_bashrcview.py` pins at 80×24 and 46×13.
+`tests/test_registry.py`'s lists with their measurement. BM2 (owner ruling A) raises the floor
+to (80, 20) and the default to (92, 28): the redesigned layout — menu bar row, controls beside
+a selectable read-only source view, presets bottom-left, builder bottom-right, full-width
+Output along the bottom — costs 14 fixed content rows before the two columns (row budget:
+`view.layout_budget`), and the floor is where the four button rows, the presets list and the
+output line still paint whole. BELOW the floor the window still OPENS (ruling A: never a
+refusal) and shows the honest "widen the window" banner with the builder folded; the fold
+ladder is pinned in `tests/test_bashrcview.py` at the 80×20 floor and the rungs under it.
 """
 
 from nhsd.apps import AppSpec
@@ -48,14 +63,16 @@ SPEC = AppSpec(
     category="tools",  # start-menu label "Utilities" — the calculator/files/search family
     glyphs=("b", "❯"),  # (collapsed, expanded): the palette reads this as `❯ BashRC Manager`
     factory=create,
-    # Audited override (§14/§11, named in test_registry): two columns — a 24-cell preset/
-    # action column beside the read-only source pane — plus status, preview, backups and the
-    # hint strip need 16 content rows; the WM's 48x12 default (46x9 content) cannot carry the
-    # ladder without the fold chain starting immediately. The floor (40, 12) is the settings
-    # panel's proven minimum: at 38x9 the fold is status + presets + buttons, everything else
-    # reachable through buttons and modals (measured, tests/test_bashrcview.py).
-    default_size=(64, 18),
-    min_size=(40, 12),
+    # Audited override (§14/§11, named in test_registry). BM1 shipped (64,18)/(40,12); BM2
+    # (owner ruling A) re-derives both against the redesigned tree: menu bar (1) + status (2)
+    # + presets/builder band (7) + full-width output (2) + derived hints (2) = 14 fixed rows,
+    # leaving the two columns 11 rows at (92,28) — four button rows, the backups pair and a
+    # source view with visible lines all whole — and 4 rows at the (80,20) floor, which is
+    # exactly the four button rows (backups/output fold by rule, modals answer). A user
+    # `window.sizes` entry (settings.py's 14th section) still outranks this at the one seam
+    # `wm/manager.py:open_spec` already owns — no second sizing mechanism exists here.
+    default_size=(92, 28),
+    min_size=(80, 20),
     key="",  # no chord: the palette (C3), the Start menu and the tiles open it
 )
 

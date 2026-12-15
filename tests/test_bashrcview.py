@@ -1,4 +1,4 @@
-"""BM1 view tests: the apply pipeline on a live desktop, the refusal doors, the fold ladder.
+"""BM1/BM2 view tests: pipelines, refusal doors, the fold ladder, the new edit doors.
 
 The desktop-facing flows run against a **real** `LauncherService` and the **real** `bash -n`
 (spawned only through the launcher, the desktop's one process parent — §5): this chunk's
@@ -8,9 +8,21 @@ throwaway `$HOME` + XDG sandbox (the `isolated_env` pattern of `tests/test_setti
 so the machine's actual `~/.bashrc` is never in reach (BM1 non-goal 5), and the fixture files
 are throwaway bytes — parsed by bash only via `-n`, never sourced.
 
+BM2 (2026-12-14) retargets four surfaces (each NAMED in the chunk report, none weakened):
+the capability key set (four keys stay, four arrive, all priority and classic-wire-safe);
+the button grid and its PAINT pins (the BM1a technique — render the whole box, require the
+label — now at the 80×20 floor and the sub-floor rungs); the source pane (Static → read-only
+TextArea, same "the file is what it paints" assertion); and the edited-block refusal (now a
+door that asks every time). New pins: Overwrite per-action semantics, the foreign-block
+blacklist even through Overwrite, the uncomment warning line, whole-line selection expansion,
+the insert last-wins warning, the builder's never-writes promise, the widen message below
+the floor (opens anyway), live status repaint on Reload AND on focus return, and the mouse-
+state line stated from terminfo.
+
 Bare-mount classes (no desktop) prove the degrade path (`_syntax_pass` refuses without a
-launcher), the derived hint strip, and the fold ladder at 46×13 / the 40×12 floor — the same
-resilience shape `PaneResilienceTest` pins for the Control Panel.
+launcher), the derived hint strip, and the fold ladder at the (80, 20) floor plus the
+sub-floor rungs (70×14, 46×13, 40×12) — the same resilience shape `PaneResilienceTest`
+pins for the Control Panel.
 """
 
 from __future__ import annotations
@@ -25,16 +37,23 @@ from unittest import mock
 
 from textual.app import App
 from textual.geometry import Region
+from textual.widgets import Static, TextArea
 
 from nhsd.app import NhsdApp
 from nhsd.apps import registry
+from nhsd.apps.bashrc.editflow import OverwriteScreen
 from nhsd.apps.bashrc.view import (
+    MIN_CONTENT,
     REFUSAL_ABSENT,
     REFUSAL_CHANGED,
     REFUSAL_EDITED,
+    REFUSAL_FOREIGN,
+    REFUSAL_INSIDE_MANAGED,
     REFUSAL_NOT_UTF8,
     BashrcView,
     ScrollReviewScreen,
+    layout_budget,
+    mouse_note,
 )
 from nhsd.services import bashrc
 from nhsd.util.i18n import _
@@ -68,6 +87,21 @@ def shown(widget) -> str:
     return str(getattr(content, "plain", None) or content)
 
 
+def row_visible(widget) -> bool:
+    """True only if the widget AND every container above it (to the view) are displayed.
+
+    The fold ladder hides PANELS (`display: none` on the builder/backups containers), which
+    leaves the child button's own `.display` flag True — a region probe must ask the whole
+    chain or it reads folded-away controls as clipped ones.
+    """
+    node = widget
+    while node is not None and not isinstance(node, BashrcView):
+        if not node.display:
+            return False
+        node = node.parent
+    return True
+
+
 class BashrcSpecTest(unittest.TestCase):
     """§3's contract for the thirteenth app, asserted without a desktop boot."""
 
@@ -82,12 +116,27 @@ class BashrcSpecTest(unittest.TestCase):
         self.assertFalse(spec.accepts_path)
 
     def test_every_capability_key_is_classic_wire_safe(self):
-        """The SSH hard rule: no alt-chords, no bare digits — f-family and ctrl only (§7)."""
+        """The SSH hard rule: no alt-chords, no bare digits — f-family and ctrl only (§7).
+
+        BM1's four keys STAY (owner ruling F) and BM2 adds four; every one is a classic wire
+        byte: `f7`/`f12` are CSI-tilde (`ESC[18~`/`ESC[24~`, the same family already pty-proven
+        for this app), and ctrl+letter is a control byte. f12 is app-local — the editor binds
+        the same key in its own focus subtree, and Textual only consults bindings above the
+        focused widget, so two windows can never hear each other.
+        """
         self.assertEqual(
             {binding.key for binding in BashrcView.BINDINGS},
-            {"f7", "ctrl+d", "ctrl+l", "ctrl+y"},
+            {"f7", "ctrl+d", "ctrl+l", "ctrl+y", "f12", "ctrl+g", "ctrl+f", "ctrl+o"},
             "BashRC keys are exactly the measured-free classic-wire set (view module docstring)",
         )
+        for binding in BashrcView.BINDINGS:
+            self.assertNotIn("alt+", binding.key, "alt does not survive the SSH wire (§7)")
+            self.assertFalse(binding.key.isdigit(), "no bare-digit door outside a dialog")
+            # BM2: a TextArea now lives in this window and binds f7/ctrl+d/ctrl+y itself;
+            # the view's doors must be priority bindings or focus in the pane eats them.
+            self.assertTrue(binding.priority, f"{binding.key} must out-rank the source TextArea")
+
+
 
 
 class DesktopBashrcTest(unittest.IsolatedAsyncioTestCase):
@@ -210,15 +259,22 @@ class DesktopBashrcTest(unittest.IsolatedAsyncioTestCase):
     # -- the refusals -------------------------------------------------------------------------
 
     async def test_refuses_an_edited_block_and_touches_nothing(self) -> None:
+        """Retargeted (BM2 ruling D): the refusal is now a DOOR. The edited block still refuses
+        by default — the first thing the user meets is the Overwrite question, and DECLINING it
+        lands exactly where BM1's refusal sentence landed: bytes intact, note named."""
         tampered = SEED + plain_block().replace("PS1='\\w \\$ '", "PS1='\\w \\$ '  # mine now")
         self.file.write_text(tampered, encoding="utf-8")
         raw_before = self.file.read_bytes()
         view = await self._open()
         self.assertEqual(bashrc.plan_status(view.text), "edited")
         await self.pilot.press("f7")
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, OverwriteScreen),
+                                         self.pilot, timeout=10),
+                        "the edited-block door did not open")
+        self.assertNotIsInstance(self.app.screen, ScrollReviewScreen)  # refused BEFORE any diff
+        await self.pilot.press("n")
         self.assertTrue(await wait_until(lambda: view.last_op == "refused", self.pilot, timeout=10))
         self.assertEqual(view._note, REFUSAL_EDITED)
-        self.assertNotIsInstance(self.app.screen, ScrollReviewScreen)  # refused BEFORE any confirm
         self.assertEqual(self.file.read_bytes(), raw_before)
         self.assertIn(REFUSAL_EDITED, view.notes)  # the notification route carried it too (§5)
 
@@ -274,6 +330,327 @@ class DesktopBashrcTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.file.read_bytes(), raw_before)
         self.assertEqual(bashrc.list_backups(bashrc.backups_dir()), ())  # cancel leaves no copies
 
+    # -- BM2: the Overwrite door (ruling D) --------------------------------------------------------
+
+    async def _edited_block_file(self) -> bytes:
+        tampered = SEED + plain_block().replace("PS1='\\w \\$ '", "PS1='oops by hand")
+        self.file.write_text(tampered, encoding="utf-8")
+        return tampered.encode("utf-8")
+
+    async def test_overwrite_is_per_action_never_remembered(self) -> None:
+        """Two refusals of the same kind ask the same question TWICE (ruling D's core): no
+        answer is stored anywhere — `o` unlocks one pipeline, the next flow starts clean."""
+        raw = await self._edited_block_file()
+        view = await self._open()
+        await self.pilot.press("f7")
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, OverwriteScreen),
+                                         self.pilot, timeout=10))
+        await self.pilot.press("n")
+        await wait_until(lambda: view.last_op == "refused", self.pilot, timeout=10)
+        await self.pilot.press("f7")  # asked AGAIN — a remembered answer would skip this
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, OverwriteScreen),
+                                         self.pilot, timeout=10))
+        self.assertEqual(view._overwrite_count, 2, "the door asked twice, as a door must")
+        # `o` still runs the FULL pipeline: the review modal follows, and declining IT writes
+        # nothing — the overwrite answer only unlocks planning, never the write itself.
+        await self.pilot.press("o")
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen),
+                                         self.pilot, timeout=10))
+        self.assertEqual(self.file.read_bytes(), raw)  # untouched between the two modals
+        await self.pilot.press("n")
+        self.assertTrue(await wait_until(lambda: view.last_op == "cancel", self.pilot, timeout=10))
+        self.assertEqual(self.file.read_bytes(), raw)
+        self.assertEqual(bashrc.list_backups(bashrc.backups_dir()), ())  # cancel: no copies
+
+    async def test_overwrite_lands_and_rejects_nothing_foreign(self) -> None:
+        """Choose `o`, confirm the diff: the edited block is REPLACED through the full gate —
+        backup made, bash -n run once, the user's other lines byte-verbatim — and the file is
+        honest again (`intact`)."""
+        raw = await self._edited_block_file()
+        view = await self._open()
+        await self.pilot.press("f7")
+        await wait_until(lambda: isinstance(self.app.screen, OverwriteScreen), self.pilot, timeout=10)
+        await self.pilot.press("o")
+        await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen), self.pilot, timeout=10)
+        await self.pilot.press("y")
+        self.assertTrue(await wait_until(lambda: view.last_op == "replace", self.pilot, timeout=15),
+                        view._note)
+        text = self.file.read_text(encoding="utf-8")
+        self.assertIn(bashrc.PRESETS[0].template, text)   # the chosen preset is in
+        self.assertIn('PS1="\\u@\\h:\\w\\$ "', text)      # Debian's line survives
+        self.assertNotIn("oops by hand", text)            # the hand-broken line is gone (was asked)
+        self.assertEqual(bashrc.plan_status(text), "intact")
+        self.assertEqual(view.checks, 1, "exactly one bash -n for one overwrite")
+        self.assertEqual([Path(b.path).read_text(encoding="utf-8").encode("utf-8")
+                          for b in bashrc.list_backups(bashrc.backups_dir())], [raw])
+
+    async def test_overwrite_never_reaches_a_foreign_block(self) -> None:
+        """The owner's hardest line: foreign blocks stay excluded EVEN VIA Overwrite. The door
+        force-replans the MANAGED block; the OWUI-shaped region survives byte-for-byte, and a
+        user-line edit inside it is still refused with its own named sentence."""
+        owui = "# BEGIN NHSD-OWUI-ENV\nexport OWUI=1\n# END NHSD-OWUI-ENV\n"
+        self.file.write_text(owui + SEED + plain_block().replace(
+            "PS1='\\w \\$ '", "PS1='oops by hand"), encoding="utf-8")
+        view = await self._open()
+        await self.pilot.press("f7")
+        await wait_until(lambda: isinstance(self.app.screen, OverwriteScreen), self.pilot, timeout=10)
+        await self.pilot.press("o")
+        await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen), self.pilot, timeout=10)
+        await self.pilot.press("y")
+        self.assertTrue(await wait_until(lambda: view.last_op == "replace", self.pilot, timeout=15))
+        self.assertIn(owui, self.file.read_text(encoding="utf-8"))  # the blacklist held
+        # and touching it from the user-line door is refused by name, overwrite or not:
+        area = view.query_one("#source", TextArea)
+        area.selection = ((1, 0), (1, 4))
+        await self.pilot.pause()
+        await self.pilot.press("ctrl+g")
+        self.assertTrue(await wait_until(lambda: view.last_op == "refused", self.pilot, timeout=10))
+        self.assertIn("foreign", view._note)
+
+    # -- BM2: comment / uncomment (ruling C) --------------------------------------------------------
+
+    async def test_comment_round_trip_and_the_activates_warning(self) -> None:
+        """Comment lands with backup + diff confirm; the label flips dynamically; UNCOMMENT —
+        the dangerous direction — carries its explicit warning line INSIDE the confirm modal,
+        and the diff-confirm is present in both directions (never skipped)."""
+        self.file.write_text("# head\necho one\necho two\n", encoding="utf-8")
+        view = await self._open()
+        area = view.query_one("#source", TextArea)
+        area.selection = ((1, 2), (2, 6))  # mid-words of lines 1 and 2: WHOLE lines it touches
+        await self.pilot.pause()
+        self.assertEqual(str(view.query_one("#comment").label.plain), "Comment")
+        await self.pilot.press("ctrl+g")
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen),
+                                         self.pilot, timeout=10))
+        texts = " ".join(str(s.content.plain) for s in self.app.screen.query(Static))
+        self.assertNotIn("ACTIVATES", texts)  # the warning belongs to the other direction only
+        await self.pilot.press("y")
+        self.assertTrue(await wait_until(lambda: view.last_op == "comment", self.pilot, timeout=15),
+                        view._note)
+        self.assertEqual(self.file.read_text(encoding="utf-8"),
+                         "# head\n#echo one\n#echo two\n")
+        self.assertEqual(len(bashrc.list_backups(bashrc.backups_dir())), 1)  # backed up first
+        area = view.query_one("#source", TextArea)
+        area.selection = ((1, 0), (2, 3))
+        await self.pilot.pause()
+        self.assertEqual(str(view.query_one("#comment").label.plain), "Uncomment",
+                         "the label reads the selection, dynamically")
+        await self.pilot.press("ctrl+g")
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen),
+                                         self.pilot, timeout=10))
+        texts = " ".join(str(s.content.plain) for s in self.app.screen.query(Static))
+        self.assertIn("ACTIVATES", texts, "uncomment must WARN in the modal it confirms through")
+        await self.pilot.press("y")
+        self.assertTrue(await wait_until(lambda: view.last_op == "uncomment", self.pilot, timeout=15))
+        self.assertEqual(self.file.read_text(encoding="utf-8"), "# head\necho one\necho two\n")
+
+    async def test_uncomment_still_passes_the_bash_gate(self) -> None:
+        """The pipeline promise covers the user-line doors: uncommenting a line that makes the
+        FILE unparseable (an unterminated quote the comment was hiding) is refused by bash -n
+        verbatim, and the bytes stand — the gate is not apply-only."""
+        self.file.write_text('# echo "unclosed\n', encoding="utf-8")
+        view = await self._open()
+        raw = self.file.read_bytes()
+        area = view.query_one("#source", TextArea)
+        area.selection = ((0, 0), (0, 3))
+        await self.pilot.pause()
+        await self.pilot.press("ctrl+g")
+        self.assertTrue(await wait_until(lambda: view.last_op == "refused", self.pilot, timeout=10),
+                        f"the gate did not refuse the broken candidate: {view.last_op!r} {view._note!r}")
+        self.assertIn("bash -n", view._note)
+        self.assertEqual(self.file.read_bytes(), raw)
+        self.assertEqual(bashrc.list_backups(bashrc.backups_dir()), ())  # refused before backup
+
+    async def test_comment_inside_the_managed_block_refuses_by_name(self) -> None:
+        """Scope guard: the block interior answers through ITS doors (presets), not the
+        user-line one; the refusal names itself and changes nothing."""
+        self.file.write_text(SEED + plain_block(), encoding="utf-8")
+        view = await self._open()
+        lines = (SEED + plain_block()).split("\n")
+        inner = next(i for i, line in enumerate(lines) if line.startswith("PS1='"))
+        raw = self.file.read_bytes()
+        area = view.query_one("#source", TextArea)
+        area.selection = ((inner, 0), (inner, 2))
+        await self.pilot.pause()
+        await self.pilot.press("ctrl+g")
+        self.assertTrue(await wait_until(lambda: view.last_op == "refused", self.pilot, timeout=10))
+        self.assertIn("its own doors", view._note)
+        self.assertEqual(self.file.read_bytes(), raw)
+        self.assertEqual(REFUSAL_INSIDE_MANAGED, view._note)
+
+    # -- BM2: insert before/after (ruling C, last-wins warning) --------------------------------------
+
+    async def test_insert_before_lands_and_warns_about_last_wins(self) -> None:
+        """The block lands at the CHOSEN position (moving an existing one — never two BEGINs);
+        a PS1 assignment below the anchor warns inside the modal before the write is possible."""
+        self.file.write_text(SEED, encoding="utf-8")
+        view = await self._open()
+        area = view.query_one("#source", TextArea)
+        area.selection = ((1, 0), (1, 4))  # the Debian PS1 line itself
+        await self.pilot.pause()
+        await self.pilot.press("ctrl+o")   # AFTER it: ours is last, no warning expected
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen),
+                                         self.pilot, timeout=10))
+        texts = " ".join(str(s.content.plain) for s in self.app.screen.query(Static))
+        self.assertNotIn("OVERRIDES", texts)
+        await self.pilot.press("y")
+        self.assertTrue(await wait_until(lambda: view.last_op == "insert", self.pilot, timeout=15),
+                        view._note)
+        text = self.file.read_text(encoding="utf-8")
+        self.assertEqual(text.count("# BEGIN NHSD MANAGED"), 1)
+        self.assertGreater(text.index("# BEGIN NHSD MANAGED"), text.index('PS1="\\u@\\h'))
+        # Now insert ABOVE everything: the Debian line is below -> bash last-wins must warn.
+        area = view.query_one("#source", TextArea)
+        area.selection = ((0, 0), (0, 2))
+        await self.pilot.pause()
+        await self.pilot.press("ctrl+f")
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen),
+                                         self.pilot, timeout=10))
+        texts = " ".join(str(s.content.plain) for s in self.app.screen.query(Static))
+        self.assertIn("OVERRIDES", texts, "the last-wins warning must be in the confirm modal")
+        await self.pilot.press("y")
+        self.assertTrue(await wait_until(lambda: view.last_op == "insert", self.pilot, timeout=15))
+        text = self.file.read_text(encoding="utf-8")
+        self.assertEqual(text.count("# BEGIN NHSD MANAGED"), 1, "moved, never duplicated")
+        self.assertTrue(text.startswith("# BEGIN NHSD MANAGED") or
+                        text.splitlines()[0].startswith("# user"),
+                        "the block now sits at the chosen anchor")
+        self.assertEqual(bashrc.plan_status(text), "intact")
+
+    # -- BM2: the builder never writes (ruling B) -----------------------------------------------------
+
+    async def test_the_builder_previews_and_never_writes(self) -> None:
+        """Segment toggles + colour dropdowns + Update: the Output row answers in REALTIME and
+        the file bytes never move — not once — until the Apply pipeline confirms. The preview
+        also stays pure data: BM1's `$(touch)` guarantee extends to builder output (the
+        generator is a closed grammar; the probe re-aims at the whole panel)."""
+        view = await self._open()
+        raw = self.file.read_bytes()
+        marker = Path(tempfile.gettempdir()) / "nhsd-bm2-builder-should-not-exist"
+        self.assertFalse(marker.exists())
+        # toggle a segment off, colour off, back on — no file touch, no preview commit yet
+        seg = view.query_one("#seg-userhost")
+        seg.value = False
+        await self.pilot.pause()
+        colour = view.query_one("#seg-colour")
+        colour.value = False
+        await self.pilot.pause()
+        self.assertFalse(view.query_one("#colors").display, "colour OFF hides the dropdowns entirely")
+        colour.value = True
+        await self.pilot.pause()
+        self.assertTrue(view.query_one("#colors").display)
+        self.assertEqual(self.file.read_bytes(), raw)
+        # Update commits the builder state to the IN-MEMORY override + realtime Output:
+        path_sel = view.query_one("#color-path")
+        path_sel.value = "bright blue"
+        await self.pilot.pause()
+        await self.pilot.click("#update")
+        self.assertTrue(await wait_until(lambda: view.last_op == "built", self.pilot, timeout=10))
+        self.assertEqual(self.file.read_bytes(), raw, "the builder wrote to the file — never")
+        self.assertIn("plain", view.overrides, "Update edits the CURRENTLY SELECTED preset")
+        out = str(view.query_one("#output").content.plain)
+        self.assertIn("~/projects", out)
+        self.assertNotIn("\\w", out.split("Output")[1].split("PS1=")[0])  # rendered, not echoed
+        # Apply carries the BUILT template into the real block through the full pipeline:
+        await self.pilot.press("f7")
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen),
+                                         self.pilot, timeout=10))
+        await self.pilot.press("y")
+        self.assertTrue(await wait_until(lambda: view.last_op == "append", self.pilot, timeout=15),
+                        view._note)
+        text = self.file.read_text(encoding="utf-8")
+        self.assertIn(view.overrides["plain"].template, text)  # the BUILT template is what landed
+        self.assertIn("# NHS Desktop BashRC Manager - prompt preset: plain (built:", text,
+                      "the block line tells a human this body was built, not stock")
+        self.assertNotIn("$(", text)  # substitution never entered anything we generated
+        self.assertFalse(marker.exists(), "the builder's preview never executed anything")
+
+    # -- BM2: live status and honest state (ruling E) -------------------------------------------------
+
+    async def test_status_repaints_on_focus_return_without_relaunch(self) -> None:
+        """The owner's hand-verify finding, killed: editing the file OUTSIDE the app must
+        become visible when the window regains focus — no relaunch, no polling loop, no
+        undiscoverable safety state. (ctrl+l already answered it; focus is the second seam.)"""
+        view = await self._open()
+        self.assertIn("block: absent", shown(view.query_one("#status")))
+        await self.pilot.press("f7")
+        await self._confirm("y")
+        self.assertTrue(await wait_until(lambda: view.last_op == "append", self.pilot, timeout=15))
+        self.assertIn("block: present", shown(view.query_one("#status")))
+        # A shell (the test, honestly) hand-edits the block interior while another window has
+        # the focus:
+        await self.app.screen.context.open_app("about")
+        await self.pilot.pause()
+        text = self.file.read_text(encoding="utf-8")
+        self.file.write_text(text.replace("PS1='\\w \\$ '", "PS1='oops by hand"), encoding="utf-8")
+        app_screen_record = self.app.screen.window_manager.record_for_app("bashrc")
+        self.app.screen.window_manager.focus(app_screen_record)  # the window comes back
+        self.assertTrue(await wait_until(
+            lambda: "EDITED BY USER" in shown(view.query_one("#status")), self.pilot, timeout=10),
+            "the safety state stayed hidden after refocus — the BM1 defect")
+
+    async def test_keys_answer_while_the_source_view_has_focus(self) -> None:
+        """The BM2 binding hazard, pinned live: the source TextArea's OWN f7/ctrl+d/ctrl+y
+        cannot eat the app's doors while it holds focus (priority beats the descendant)."""
+        view = await self._open()
+        area = view.query_one("#source", TextArea)
+        area.focus()
+        await self.pilot.pause()
+        self.assertIs(self.app.focused, area)
+        await self.pilot.press("ctrl+l")
+        self.assertTrue(await wait_until(lambda: view.last_op == "reload", self.pilot, timeout=10))
+        await self.pilot.press("f7")
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen),
+                                         self.pilot, timeout=10),
+                        "f7 died in the TextArea instead of reaching the apply pipeline")
+        await self.pilot.press("n")
+
+    async def test_enter_never_fires_the_insert_door_in_app_or_modal(self) -> None:
+        """The reverse direction of owner ruling BM2-3, at the event-name layer: `enter` must
+        NOT fire the insert-before binding, and inside the review modal `enter` must still
+        CONFIRM (the modal's own priority row) without the view's door intruding.
+
+        Why this layer matters: 8.2.8 decodes 0x0D as `enter` and 0x0A as `ctrl+j`/"newline"
+        (`keys.py`), so a key NAME named "enter" can never route to a `ctrl+f`/former-ctrl+j
+        binding — but the insert door used to sit on `ctrl+j` and the alias family is the
+        reason it moved; this pin locks the separation at both focus depths, while the PTY leg
+        (`BashrcKeysPtyTest`) locks the same promise on real wire bytes.
+        """
+        view = await self._open()
+        area = view.query_one("#source", TextArea)
+        area.focus()
+        await self.pilot.pause()
+        raw = self.file.read_bytes()
+        # (1) plain enter with the view's tree focused: no flow may start.
+        await self.pilot.press("enter")
+        await self.pilot.pause()
+        await self.pilot.pause()
+        self.assertNotIsInstance(self.app.screen, ScrollReviewScreen)
+        self.assertNotIsInstance(self.app.screen, OverwriteScreen)
+        self.assertEqual(view.last_op, "reload", "enter started a flow")
+        self.assertEqual(self.file.read_bytes(), raw)
+        # (2) enter inside the review modal: confirms (the dialog's own binding), and the
+        # confirm it runs is APPLY — not a second insert door fired alongside.
+        await self.pilot.press("f7")
+        self.assertTrue(await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen),
+                                         self.pilot, timeout=10))
+        await self.pilot.press("enter")
+        self.assertTrue(await wait_until(lambda: view.last_op == "append", self.pilot, timeout=15),
+                        view._note)
+        self.assertEqual(view.checks, 1, "enter-confirm ran the gate more than once")
+        self.assertNotIsInstance(self.app.screen, ScrollReviewScreen)
+
+    async def test_mouse_state_is_stated_from_terminfo(self) -> None:
+        """Ruling E honesty: the note line states the LOCAL mouse truth. TERM=xterm claims
+        kmous (probe asserts the claim too); a terminal with no mouse entry must READ
+        'mouse support is off' without anyone guessing, and both wordings survive refresh."""
+        self.assertIn(mouse_note("xterm"), ("yes", "legacy"))  # this box's real xterm claims it
+        self.assertEqual(mouse_note("dumb"), "none")
+        view = await self._open()
+        note_line = shown(view.query_one("#status"))
+        self.assertTrue("mouse" in note_line.lower() and "accelerators" in note_line,
+                        f"no honest mouse line in the status: {note_line!r}")
+
     # -- backups and restore ---------------------------------------------------------------------
 
     async def test_restore_walks_the_same_door_back(self) -> None:
@@ -327,16 +704,37 @@ class DesktopBashrcTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.file.read_bytes(), raw)
 
     async def test_the_source_pane_and_preview_show_the_truth(self) -> None:
+        """Retargeted (BM2): the pane is now a read-only TextArea (ruling B: a plain widget,
+        never the editor app's adapter), and the preview moved to the full-width Output row
+        (the long-username overflow fix). Same assertions, new doors."""
         view = await self._open()
         await self.pilot.pause()
-        source = shown(view.query_one("#source"))
-        self.assertIn("Debian default", source)          # the read-only pane paints the real file
+        area = view.query_one("#source", TextArea)
+        self.assertTrue(area.read_only, "the source view must not be an editor")
+        self.assertEqual(area.document.line_count, len(SEED.split("\n")),
+                         "pane rows index the same lines the service plans on")
+        source = area.text
+        self.assertIn("Debian default", source)          # the pane paints the real file
         self.assertIn('PS1="\\u@\\h:\\w\\$ "', source)  # every line, verbatim, quoting intact
         self.assertNotIn("PS1='", source)                # no candidate text leaks into the pane
-        preview = shown(view.query_one("#preview"))
+        preview = shown(view.query_one("#output"))
         self.assertIn("~/projects $", preview)           # plain preset, sample-substituted, not raw
-        self.assertNotIn("\\w", preview)                 # escapes were RENDERED, not echoed
+        self.assertNotIn("\\w $", preview)               # escapes were RENDERED, not echoed
         self.assertIn("block: absent", shown(view.query_one("#status")))
+
+    async def test_the_source_view_survives_typing_attempts(self) -> None:
+        """Read-only means read-only: keys that would edit (TextArea's ctrl+d delete, typing)
+        cannot change the pane's text — and the file behind it is never in reach anyway."""
+        view = await self._open()
+        area = view.query_one("#source", TextArea)
+        before = area.text
+        area.focus()
+        await self.pilot.pause()
+        await self.pilot.press("a", "b", "enter", "delete", "ctrl+d")
+        await self.pilot.pause()
+        self.assertEqual(area.text, before, "the read-only pane took an edit")
+        # ctrl+d is the view's PRIORITY remove door — it opened a flow, not deleted a char:
+        self.assertIn(view.last_op, ("refused", "remove"), "the pane swallowed the door key")
 
     # -- the hint strip is derived, never hand-typed ------------------------------------------------
 
@@ -350,15 +748,65 @@ class DesktopBashrcTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(description, text)  # descriptions come from the Binding objects
 
     async def test_a_binding_removed_from_the_class_leaves_the_strip(self) -> None:
-        """Derivation proof: unbind and the strip follows with no edit to the view."""
+        """Derivation proof: unbind and the strip follows with no edit to the view (BM2 set)."""
         kept = [binding for binding in BashrcView.BINDINGS if binding.key != "ctrl+y"]
         self.assertLess(len(kept), len(BashrcView.BINDINGS))
         with mock.patch.object(BashrcView, "BINDINGS", kept):
             rows = BashrcView.hints()
         keys = {key for key, _what in rows}
         self.assertNotIn("ctrl+y", keys)
-        self.assertEqual({"f7", "ctrl+d", "ctrl+l"}, keys, "the surviving rows ride along")
-        self.assertIn("Apply preset", " ".join(what for _key, what in rows))
+        self.assertEqual({"f7", "ctrl+d", "ctrl+l", "f12", "ctrl+g", "ctrl+f", "ctrl+o"}, keys,
+                         "the surviving rows ride along")
+        self.assertIn("Apply", " ".join(what for _key, what in rows))
+
+    async def test_the_menu_bar_items_are_existing_doors(self) -> None:
+        """§1's menu rule (the editor's, adopted whole): every row names an action this view
+        already has, its chord comes from the live BINDINGS, and every chordless row has a
+        button twin — no affordance is mouse-only (ruling A's keyboard-everywhere clause)."""
+        view = await self._open()
+        keys = {b.key for b in BashrcView.BINDINGS}
+        twins = {"apply_preset": "apply", "remove_block": "remove", "reload_file": "reload",
+                 "restore_backup": "restore", "toggle_comment": "comment",
+                 "insert_before": "before", "insert_after": "after", "show_details": "details"}
+        tables = view._menu_tables()
+        self.assertEqual([title for title, _items in tables], ["File", "Edit", "View"])
+        for _title, items in tables:
+            for action, _label, chord, target in items:
+                self.assertEqual(target, "view")
+                self.assertTrue(hasattr(view, f"action_{action}"),
+                                f"menu row {action!r} has no action on the view")
+                if chord:
+                    self.assertIn(chord, keys, f"menu advertises {chord!r} the bindings never claim")
+                else:
+                    self.assertIn(action, twins, f"chordless row {action!r} lacks a button twin")
+        for action, button_id in twins.items():
+            self.assertTrue(view.query_one(f"#{button_id}"), f"twin button #{button_id} absent")
+
+    async def test_the_menu_bar_opens_by_key_and_runs_its_first_item(self) -> None:
+        """f12 (plain wire byte ESC[24~, the editor's measured door) opens the strip; enter on
+        the highlighted row routes through the SAME action the chord runs — one executor."""
+        view = await self._open()
+        await self.pilot.press("f12")
+        self.assertTrue(await wait_until(lambda: view._menubar.is_open, self.pilot, timeout=5))
+        self.assertIs(self.app.focused, view._menubar, "the bar owns the keyboard while open")
+        await self.pilot.press("enter")  # first File row: Apply
+        self.assertTrue(
+            await wait_until(lambda: isinstance(self.app.screen, ScrollReviewScreen),
+                             self.pilot, timeout=10),
+            "the menu row did not reach the apply pipeline",
+        )
+        await self.pilot.press("n")
+        self.assertTrue(await wait_until(lambda: view.last_op == "cancel", self.pilot, timeout=10))
+        self.assertFalse(view._menubar.is_open, "close first, act second (the editor's order)")
+
+    async def test_menu_chips_answer_the_mouse(self) -> None:
+        """Mouse-clickable menubar (ruling A): a press on the Edit chip opens its sheet."""
+        view = await self._open()
+        edit_chip = view._menubar.chips[1]
+        edit_chip.press()  # the scripted press — the widget's own documented surface
+        self.assertTrue(await wait_until(lambda: view._menubar.open_index == 1, self.pilot, timeout=5))
+        await self.pilot.press("escape")
+        self.assertTrue(await wait_until(lambda: not view._menubar.is_open, self.pilot, timeout=5))
 
 class BareMountTest(unittest.IsolatedAsyncioTestCase):
     """No desktop, no launcher: the degrade path and the fold ladder, at the real floors.
@@ -405,45 +853,80 @@ class BareMountTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view._path.read_bytes(), raw)
 
     async def test_the_ladder_folds_before_it_clips(self) -> None:
-        view = await self._mount((80, 24))  # full house: both columns and the hint strip
-        self.assertTrue(view.query_one("#right").display)
-        self.assertTrue(view.query_one("#preview").display)
-        narrow = await self._mount((54, 20))  # < 56 columns: the source pane goes, buttons stay
-        self.assertFalse(narrow.query_one("#right").display)
-        for button in list(narrow.query("#actions Button")) + list(narrow.query("#ops Button")):
-            self.assertGreater(button.region.width, 0, f"{button.id} clipped away")
-        floor = await self._mount((46, 13))  # the documented floor rung
-        self.assertFalse(floor.query_one("#preview").display)  # short fold
+        """Retargeted (BM2) to the redesigned tree: the (78,17) content floor, then the
+        sub-floor rungs. Every rung OPENS (ruling A: never a refusal) and every rung keeps
+        the whole button grid visible; what folds (builder, hints, source, backups) is
+        announced by the widen banner at the sub-floor rungs, never silently clipped."""
+        full = await self._mount((80, 24))  # ≥ floor: no widen, presets + builder + source all in
+        self.assertTrue(full.query_one("#presets").display)
+        self.assertTrue(full.query_one("#builder").display)
+        self.assertTrue(full.query_one("#source", TextArea).display)
+        self.assertFalse(shown(full.query_one("#widen")))
+        floor = await self._mount(MIN_CONTENT)  # (78, 17) exactly: full layout, compact folds
+        self.assertFalse(floor.has_class("tiny"))
+        self.assertTrue(floor.has_class("compact"))  # backups fold (Restore's chooser answers)
+        self.assertFalse(floor.query_one("#backups").display)
+        self.assertTrue(floor.query_one("#builder").display)  # the builder lives AT the floor
         self.assertTrue(floor.query_one("#presets").display)
-        self.assertTrue(floor.query_one("#status").display)
-        for button in list(floor.query("#actions Button")) + list(floor.query("#ops Button")):
-            self.assertGreater(button.region.width, 0, f"{button.id} clipped at the floor")
-        # and every capability still answers at the floor (keys are keys at any size):
-        raw = floor._path.read_bytes()
-        await floor._harness_pilot.press("ctrl+l")
-        self.assertTrue(await wait_until(
-            lambda: floor.last_op == "reload", floor._harness_pilot, timeout=10))
-        await floor._harness_pilot.press("ctrl+d")
-        self.assertTrue(await wait_until(
-            lambda: floor.last_op in ("refused",), floor._harness_pilot, timeout=10))
-        self.assertEqual(floor._path.read_bytes(), raw)
+        tiny = await self._mount((70, 14))  # below the floor: opens anyway, banner states the folds
+        self.assertTrue(tiny.has_class("tiny"))
+        self.assertTrue(tiny.query_one("#widen").display)
+        self.assertIn("widen the window", shown(tiny.query_one("#widen")))
+        self.assertIn("70×14", shown(tiny.query_one("#widen")))  # the honest actual numbers
+        self.assertFalse(tiny.query_one("#builder").display)
+        self.assertFalse(tiny.query_one("#hints").display)
+        self.assertTrue(tiny.query_one("#presets").display)
+        for button in tiny.query("Button"):
+            if not row_visible(button):
+                continue  # folded-away panels are announced by the banner, not clipped mid-row
+            self.assertGreater(button.region.width, 0, f"{button.id} clipped at {tiny.size}")
+        self.assertTrue(any(not row_visible(b) for b in tiny.query("Button")),
+                        "the builder's Update should be folded at this rung, not hidden by luck")
+        narrow = await self._mount((40, 12))  # deep rung: source folds too, keys still answer
+        self.assertTrue(narrow.has_class("tiny") and narrow.has_class("narrow"))
+        self.assertFalse(narrow.query_one("#source", TextArea).display)
+        for rung, pilot_key in ((floor, floor._harness_pilot), (tiny, tiny._harness_pilot),
+                                (narrow, narrow._harness_pilot)):
+            raw = rung._path.read_bytes()
+            await pilot_key.press("ctrl+l")
+            self.assertTrue(await wait_until(
+                lambda: rung.last_op == "reload", pilot_key, timeout=10),
+                f"reload died at rung {rung.size}")
+            await pilot_key.press("ctrl+d")
+            self.assertTrue(await wait_until(
+                lambda: rung.last_op in ("refused", "cancel"), pilot_key, timeout=10),
+                f"remove door silent at rung {rung.size}")
+            await pilot_key.press("ctrl+g")
+            # narrow folds the source (refused by name); floor/tiny have the line under the
+            # cursor already commented (an honest noop). Both are answers, not silence.
+            self.assertTrue(await wait_until(
+                lambda: rung.last_op in ("refused", "noop"), pilot_key, timeout=10),
+                f"comment door silent at rung {rung.size}")
+            self.assertEqual(rung._path.read_bytes(), raw, f"bytes moved at rung {rung.size}")
+        # and the narrow rung says WHY, naming the fold rather than the empty selection:
+        self.assertIn("folded away", narrow._note)
+        self.assertIn("Nothing was changed", narrow._note)
 
     async def test_action_buttons_keep_a_readable_label_at_every_size(self) -> None:
-        """BM1a pin: the 1-line box must paint its label, not a blank coloured bar.
+        """BM1a pin, carried to the BM2 grid (the lesson the brief names: PAINT, not region).
 
-        Measured on the BM1 tree (development-notes 2026-12-14): Textual's own Button CSS
-        brings a tall border top AND bottom and `min-width: 16`; BM1's compact override set
-        `height: 1` without clearing them, so `content_region.height` was **0 at every size
-        — maximized included** — and the painted button was the two border lines only
-        (`▔▔▔…`/`▁▁▁…` over the variant colour). The 16-cell floor also pushed the third
-        action button outside the 28-cell left pane (x=35, width=16 in a 28-wide row).
-        This test is the defect switch: it fails on that tree and passes on the fixed one.
+        The old defect was size-without-labels — Textual's Button ships a tall border pair and
+        `min-width: 16`, and a 1-row box over those paints glyph bars, no text. Every button in
+        the redesigned tree (the eight doors plus the builder's Update) must paint its WHOLE
+        label at the DEFAULT size, at the 80×20 FLOOR, and maximized — same render-the-box
+        technique, same `height == 1` budget, same inside-the-row bound.
         """
-        for size in ((64, 18), (40, 12), (100, 30)):  # default, floor, comfortable
+        for size in ((90, 25), MIN_CONTENT, (100, 30)):  # default, floor, comfortable
             with self.subTest(size=size):
                 view = await self._mount(size)
-                buttons = list(view.query("#actions Button")) + list(view.query("#ops Button"))
-                self.assertEqual(len(buttons), 5, "both action rows mount at every size")
+                # One extra settle: the Comment button's label is DYNAMIC (ruling C) and at
+                # these sizes it flips to "Uncomment" over SEED's commented line 0 — the
+                # auto-width re-layout must land before a paint probe, or we would measure a
+                # box still sized for the old word (measured: ' Uncomme ' at width 9).
+                await view._harness_pilot.pause()
+                await view._harness_pilot.pause()
+                buttons = list(view.query("Button"))
+                self.assertEqual(len(buttons), 9, "the full button grid mounts at every size")
                 for button in buttons:
                     label = str(button.label.plain)
                     self.assertTrue(label, f"{button.id} has an empty label key")
@@ -462,22 +945,59 @@ class BareMountTest(unittest.IsolatedAsyncioTestCase):
                                      f"{button.id} left the one-line budget at {size}")
 
     async def test_the_button_labels_are_the_bound_short_keys(self) -> None:
-        """Labels stay `_()` literals (i18n guard) and never drift to icon-only or blank."""
-        view = await self._mount((64, 18))
-        labels = {button.id: str(button.label.plain)
-                  for button in list(view.query("#actions Button")) + list(view.query("#ops Button"))}
+        """Labels stay `_()` literals (i18n guard) and never drift to icon-only or blank.
+
+        Mounted over a file whose first line is NOT a comment: the Comment button's label is
+        dynamic by design (ruling C), and the cursor lands on line 0 at mount — with SEED's
+        commented line 0 it would honestly read "Uncomment" (the round-trip desktop test
+        pins that flip). Here the static nine must read as bound.
+        """
+        view = await self._mount((90, 25), text="run me\n")
+        labels = {button.id: str(button.label.plain) for button in view.query("Button")}
         self.assertEqual(
             labels,
             {"apply": _("Apply"), "remove": _("Remove"), "reload": _("Reload"),
-             "restore": _("Restore"), "details": _("Details")},
-            "the five doors keep their short bound labels at the default size",
+             "restore": _("Restore"), "details": _("Details"), "comment": _("Comment"),
+             "before": _("Before"), "after": _("After"), "update": _("Update")},
+            "the nine doors keep their short bound labels at the default size",
         )
         # Every keyed action's button twin exists and names its BINDINGS row (hint/Help parity):
-        keyed = {_("Apply preset"): "apply", _("Remove block"): "remove",
-                 _("Reload"): "reload", _("Restore backup"): "restore"}
+        keyed = {_("Apply"): "apply", _("Remove"): "remove",
+                 _("Reload"): "reload", _("Restore"): "restore",
+                 _("Comment"): "comment", _("Insert block before"): "before",
+                 _("Insert block after"): "after"}
         described = {binding.description: binding for binding in BashrcView.BINDINGS}
-        self.assertEqual(set(keyed), set(described), "binding descriptions unchanged")
+        self.assertEqual(set(keyed), set(described) - {_("Menu bar")},
+                         "binding descriptions unchanged (f12 is the strip's own door)")
         self.assertTrue(all(labels.values()), "no blank label anywhere")
+
+    async def test_the_builder_labels_paint_at_the_floor(self) -> None:
+        """BM1a's lesson applied to the NEW pieces: the builder's word widgets (segment
+        checkboxes, the colour switch label, the name line) must paint at the 78×17 floor —
+        a control whose caption clipped there would be an undiscoverable door."""
+        view = await self._mount(MIN_CONTENT)
+        boxes = {
+            "#seg-userhost": "user@host", "#seg-path": "path", "#seg-dollar": "$",
+            "#colour-label": "Enable coloured prompt",
+        }
+        for selector, text in boxes.items():
+            widget = view.query_one(selector)
+            box = widget.render_lines(Region(0, 0, widget.region.width, widget.region.height))
+            painted = "".join(seg.text for strip in box for seg in strip)
+            self.assertIn(text, painted, f"{selector}: {text!r} not painted at the floor")
+        name = view.query_one("#builder-name")
+        self.assertIn("Builder:", shown(name))
+
+    async def test_the_menu_bar_chips_paint_at_the_floor(self) -> None:
+        """The menu row is 1 row of chips; the whole-or-absent rule (editor precedent) says
+        File/Edit/View paint WHOLE at the floor (titles need 21 cells of 78) — never cut."""
+        view = await self._mount(MIN_CONTENT)
+        bar = view._menubar
+        self.assertFalse(bar.collapsed)
+        for chip, title in zip(bar.chips, ("File", "Edit", "View")):
+            box = chip.render_lines(Region(0, 0, chip.region.width, chip.region.height))
+            painted = "".join(seg.text for strip in box for seg in strip)
+            self.assertIn(title, painted, f"{title} chip does not paint at the floor")
 
     async def test_a_hand_written_managed_block_is_warned_not_undone(self) -> None:
         wrong_kind = ("# BEGIN NHSD MANAGED (nhsd:bashrc:prompt)\n"
@@ -491,6 +1011,179 @@ class BareMountTest(unittest.IsolatedAsyncioTestCase):
         await view._harness_pilot.press("ctrl+d")
         self.assertTrue(await wait_until(lambda: "not written by nhsd" in view._note, view._harness_pilot, timeout=10))
         self.assertEqual(view._path.read_bytes(), raw)  # warned, never undone
+
+
+class SentenceAndBudgetTest(unittest.TestCase):
+    """Module-level pins: every BM2 token has its sentence, every rung has its arithmetic."""
+
+    def test_every_service_refusal_token_has_a_sentence(self) -> None:
+        """The new refusal paths answer with named, 'nothing was changed' sentences — the BM1
+        discipline extended to BM2's four new tokens (no bare enum reaches the user)."""
+        from nhsd.apps.bashrc.view import _REFUSALS
+        for token in (bashrc.REASON_BAD_RANGE, bashrc.REASON_INSIDE_MANAGED,
+                      bashrc.REASON_FOREIGN_BLOCK, bashrc.REASON_UNSAFE_TEMPLATE):
+            self.assertIn(token, _REFUSALS, f"{token} has no user sentence")
+            sentence = _REFUSALS[token].lower()
+            self.assertTrue("nothing was changed" in sentence or "file is unchanged" in sentence,
+                            f"{token}'s sentence does not state the file stands: {_REFUSALS[token]}")
+        # every BM1 token survived the split into editflow.py:
+        for token in (bashrc.REASON_UNKNOWN_PRESET, bashrc.REASON_CHANGED, bashrc.REASON_EDITED,
+                      bashrc.REASON_HAND_AUTHORED, bashrc.REASON_BLOCKED_FILE,
+                      bashrc.REASON_NOT_UTF8, bashrc.REASON_BINARY, bashrc.REASON_TOO_LARGE,
+                      bashrc.REASON_UNREADABLE, bashrc.REASON_BACKUP_FAILED,
+                      bashrc.REASON_WRITE_FAILED, bashrc.REASON_ABSENT):
+            self.assertIn(token, _REFUSALS)
+
+    def test_layout_budget_closes_at_every_rung(self) -> None:
+        """The row budget is arithmetic, not prose: the regions sum to the height, the floor
+        leaves the columns exactly the four button rows, and the default leaves the whole
+        controls column (4 buttons + label + 6 backups). If a CSS row changes without the
+        budget, this test is the drift gate the brief demands."""
+        floor = layout_budget(*MIN_CONTENT)                      # 78×17
+        self.assertEqual(floor["menubar"] + floor["status"] + floor["lower"]
+                         + floor["output"] + floor["hints"] + floor["main"], 17)
+        self.assertEqual(floor["main"], 4, "the floor shows exactly the four button rows")
+        self.assertEqual(floor["output"], 1, "the floor folds the template echo line")
+        default = layout_budget(90, 25)                          # the (92, 28) window's content
+        self.assertEqual(default["main"], 11, "buttons + backups label + six-row list")
+        self.assertEqual(default["output"], 2)
+        self.assertNotIn("widen", default)
+        tiny = layout_budget(70, 14)
+        self.assertEqual(tiny["widen"], 2, "below the floor the banner takes the freed rows")
+        self.assertEqual(tiny["hints"], 0)
+        self.assertGreaterEqual(tiny["main"], 3, "the controls column keeps its scroll space")
+        self.assertEqual(tiny["menubar"], 1, "the menu bar row is always whole (editor rule)")
+
+    def test_min_content_matches_the_window_floor(self) -> None:
+        """MIN_CONTENT is the (80, 20) window minus the WM's CHROME_COLS/CHROME_ROWS — the two
+        numbers may not drift apart silently (the SPEC pins 80×20 in test_registry)."""
+        from nhsd.wm.geometry import CHROME_COLS, CHROME_ROWS
+        from nhsd.apps.bashrc.view import MIN_WINDOW
+        self.assertEqual(MIN_WINDOW, (80, 20), "ruling A's floor, stated as the window size")
+        self.assertEqual(MIN_CONTENT, (MIN_WINDOW[0] - CHROME_COLS, MIN_WINDOW[1] - CHROME_ROWS))
+
+
+class BashrcKeysPtyTest(unittest.TestCase):
+    """The BM2 keys over a REAL pty at TERM=xterm (the `MenuBarPtyTest` standard of proof):
+    raw `ESC[18~` (f7), `ESC[24~` (f12), `0x07` (ctrl+g) and `0x06` (ctrl+f) drive the shipped
+    desktop — the doors answer on the wire, not just in `run_test` — and a raw CR (plain
+    Enter) provably does NOT fire the insert door (the reverse direction of owner ruling
+    BM2-3, the alias class that moved that door off ctrl+j/0x0A). The whole run lives in a
+    sandboxed `$HOME`; the file under test is the sandbox's own, never the machine's (BM1
+    non-goal 5).
+    """
+
+    def test_f7_f12_ctrl_g_and_ctrl_f_arrive_on_the_classic_wire(self) -> None:
+        from tests.test_ai_region import _PtyNhsd
+
+        root = Path(tempfile.mkdtemp(prefix="nhsd-pty-bashrc-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / ".bashrc").write_text("# pty seed\nrun=1\n", encoding="utf-8")
+        pty = _PtyNhsd(root, cols=100, rows=30)
+        try:
+            pty.pump(6.0)
+            pty.write(b"\x10")                       # ctrl+p — the palette (the C2 door)
+            self.assertTrue(pty.wait_for_text(b"Search", 8.0), "the palette never opened")
+            pty.out.clear()
+            pty.write(b"bashrc")                     # the app row exists on the wire
+            pty.pump(0.8)
+            pty.write(b"\r")
+            self.assertTrue(pty.wait_for_text(b"block: absent", 10.0),
+                            "the BashRC window never painted its status")
+            pty.out.clear()
+            pty.write(b"\x1b[18~")                   # ESC[18~ — f7 on the classic wire
+            self.assertTrue(pty.wait_for_text(b"y/enter apply", 8.0),
+                            "raw f7 never reached the apply pipeline")
+            pty.write(b"\x1b")                       # esc — decline, nothing writes
+            pty.pump(1.5)
+            pty.out.clear()
+            pty.write(b"\x1b[24~")                   # ESC[24~ — f12: the app-local menu bar
+            pty.pump(0.6)
+            pty.write(b"\x1b[C")                     # right arrow: walk File -> Edit (the bar owns
+            pty.pump(0.6)                            # the keyboard ONLY while open — the pin)
+            # the Edit sheet's row is a sheet-only string (the buttons spell "Comment"/"Remove"
+            # too, and a cell already painted may not re-travel the wire — diff repaint)
+            self.assertTrue(pty.wait_for_text(b"Comment /", 6.0),
+                            "raw f12+right never painted the Edit sheet")
+            pty.write(b"\x1b")
+            pty.pump(1.0)
+            pty.out.clear()
+            pty.write(b"\x07")                       # BEL-byte ctrl+g — the comment door
+            # the cursor rests on the seed's plain line: Comment opens the SAME review modal
+            # (fresh after out.clear()), proving the chord reached THIS view's action and was
+            # not eaten by the source TextArea's own key table.
+            self.assertTrue(pty.wait_for_text(b"y/enter apply", 8.0),
+                            "raw ctrl+g never reached the comment door")
+            pty.write(b"\x1b")                       # decline — the modal must not have written
+            pty.pump(1.0)
+            self.assertEqual((root / ".bashrc").read_text(encoding="utf-8"), "# pty seed\nrun=1\n")
+            pty.out.clear()
+            # ctrl+l reload, proven by an EXTERNAL change the pane cannot show without it:
+            (root / ".bashrc").write_text("# after-reload-marker\n", encoding="utf-8")
+            pty.write(b"\x0c")                       # ctrl+l — BM1's key still lands
+            self.assertTrue(pty.wait_for_text(b"after-reload-marker", 8.0),
+                            "raw ctrl+l never re-read the file")
+            pty.out.clear()
+            pty.write(b"\x06")                       # ctrl+f (ACK) — insert-before, BM2's move
+            self.assertTrue(pty.wait_for_text(b"y/enter apply", 8.0),
+                            "raw ctrl+f never reached the insert-before door")
+            pty.write(b"\x1b")                       # esc — decline the insert review
+            pty.pump(1.5)
+            pty.out.clear()
+            # THE REVERSE DIRECTION ON THE WIRE (owner ruling BM2-3): a real CR — plain Enter —
+            # must NOT fire the insert door. This is the alias class that moved the door off
+            # ctrl+j (0x0A, the line-feed byte some clients send for Enter): enter decodes to
+            # `enter`, never to `ctrl+f`.
+            pty.write(b"\r")
+            self.assertFalse(pty.wait_for_text(b"y/enter apply", 2.5),
+                             "a wire Enter fired the insert door")
+            self.assertEqual((root / ".bashrc").read_text(encoding="utf-8"),
+                             "# after-reload-marker\n")
+        finally:
+            rc = pty.close()
+        self.assertEqual(rc, 0, "the pty session exited unhealthy")
+
+
+class PaneDesyncTest(unittest.IsolatedAsyncioTestCase):
+    """The last honest corner of selection semantics: if the pane and the file ever STOP
+    agreeing on line indices, the line doors refuse — they never edit a shifted target."""
+
+    async def test_desynced_pane_refuses_instead_of_misaiming(self) -> None:
+        import os
+        import shutil
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp(prefix="nhsd-bm2-desync-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "home").mkdir()
+        file = tmp / "home" / ".bashrc"
+        file.write_text("a\nb\nc\n", encoding="utf-8")
+        patches = mock.patch.dict(os.environ, isolated_env(tmp), clear=False)
+        patches.start()
+        self.addCleanup(patches.stop)
+
+        class Harness(App[None]):
+            ENABLE_COMMAND_PALETTE = False
+
+            async def on_mount(self) -> None:
+                await self.screen.mount(BashrcView(None, path=file, backups_dir=tmp / "b"))
+
+        app = Harness()
+        async with app.run_test(size=(90, 25)) as pilot:
+            await pilot.pause()
+            view = app.query_one(BashrcView)
+            self.assertTrue(await wait_until(lambda: view.last_op == "reload", pilot, timeout=10))
+            area = view.query_one("#source", TextArea)
+            area.load_text("only one line")  # force the pane out of step with the file
+            await pilot.pause()
+            raw = file.read_bytes()
+            await pilot.press("ctrl+g")
+            self.assertTrue(await wait_until(lambda: view.last_op == "refused", pilot, timeout=10))
+            self.assertEqual(file.read_bytes(), raw, "a desynced pane still wrote")
+            await pilot.press("ctrl+f")  # insert-before door: same desync guard applies
+            self.assertTrue(await wait_until(lambda: view.last_op == "refused", pilot, timeout=10))
+            self.assertEqual(file.read_bytes(), raw)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -1,41 +1,84 @@
-"""The BashRC Manager window: presets + live preview, status, backups, read-only source.
+"""The BashRC Manager window (BM2): source view + presets + builder + full-width output.
 
 Every decision the UI can make is the service's (`nhsd/services/bashrc.py` — grammar, parse,
-plan, preview, backup, atomic write); this module composes it and owns exactly three things
-§2 leaves to the view: the widget tree, the confirmation modal, and the `bash -n` gate. The
-gate is the spellcheck pattern carried over verbatim in spirit — `LauncherService` (the
-desktop's only process parent, §5) runs `bash -n <temp>` on the CANDIDATE copy, the child is
-one-shot and timeout-bounded, cancelled workers leave no child and no temp file, and a bash
-that is missing or refuses turns into a REFUSED write with the child's verbatim stderr —
-degrade, never brick (§6). `bash -n` parses; nothing in this feature ever executes the user's
-file, and the preview is pure-Python token substitution against sample values (§9: no eval,
-no exec anywhere).
+plan, preview, backup, atomic write); this module composes it and owns the widget tree, the
+confirmation doors, and the `bash -n` gate. The gate is the spellcheck pattern carried over
+verbatim in spirit — `LauncherService` (the desktop's only process parent, §5) runs
+`bash -n <temp>` on the CANDIDATE copy, the child is one-shot and timeout-bounded, cancelled
+workers leave no child and no temp file, and a bash that is missing or refuses turns into a
+REFUSED write with the child's verbatim stderr — degrade, never brick (§6). Nothing here ever
+executes the user's file; the preview is pure-Python token substitution (§9: no eval, no exec).
 
-The safety pipeline, in the order the user sees it:
+The safety pipeline, in the order the user sees it, is IDENTICAL for every write direction —
+preset apply, block removal, restore, comment/uncomment, insert:
 plan (in memory, off-loop) → `bash -n` on the candidate → unified diff → explicit confirm
-(`y`/`enter`, the dialog family's shape) → re-check on-disk snapshot → timestamped backup →
-atomic swap preserving the file's own mode bits. Any refusal names itself and leaves the
-file byte-unchanged.
+(`y`/`enter`; the diff-confirm is NEVER skipped, in either comment direction) → re-check
+on-disk snapshot → timestamped backup → atomic swap. Any refusal names itself and leaves the
+file byte-unchanged. BM2's two promise changes ride the same rails: the Overwrite door
+(ruling D) answers one refusal one action at a time — never automatic, never remembered — and
+then re-plans with `force=True`, which the service still gates on `authored`; the user-line
+doors (ruling C) each carry their explicit warning lines into the confirm modal (uncomment
+activates commands; a PS1 below an insertion overrides it — bash is last-wins).
 
-Keys are app-local bindings in the editor's f-family precedent, verified free against the
-live tables (development-notes 2026-12-05/06's key inventory): of f1–f12 the desktop binds
-f2–f6 and f8–f10 and f12, `f1` collides with Textual's help, and `f11` is emulator-risk —
-`f7` is the last classic-safe free key, and it travels the wire as `ESC[18~` (the same
-single-tilde CSI family as f5/f12). The ctrl trio (`ctrl+d`/`ctrl+l`/`ctrl+y`) names no
-desktop chord and no widget here consumes it (`OptionList` takes arrows/enter only, `Button`
-only enter — measured on 8.2.8). Every action also has a plain mouse route: buttons and
-lists, no alt-chord or bare-digit door anywhere (§7's SSH rule).
+Layout (BM2, owner mockup): title bar (the WM's), then an app-local menu bar row
+(`widgets/menubar.py`, the editor's shared widget — File/Edit/View, every entry an existing
+action with its chord DERIVED from this class's `BINDINGS`, mouse and f12 both open it), then
+two columns — controls left, a selectable READ-ONLY plain `TextArea` of the file right — then
+the presets list bottom-left beside the preset builder bottom-right, and a FULL-WIDTH Output
+preview row along the bottom (this is the long-username overflow fix: nothing prompt-shaped
+lives in a 28-cell column any more). The app imports no other app (§2, pinned by
+`test_architecture.py`): the source view is Textual's stock `TextArea`, not the editor's.
+
+Row budget (honest, computed — `layout_budget`; the floor is the WINDOW's 80×20 = content
+78×17 after the WM's CHROME_COLS=2 / CHROME_ROWS=3): menu bar 1 + status 2 + columns + lower
+7 (presets five rows plus border, beside the builder's name/segments/switch/colour-rows) +
+output 2 + hints 2. At the default (92×28) the columns get 11 rows — the four button rows,
+the backups label and a six-row backups list all whole. At the 80×20 floor the output folds
+to one row and the backups list folds (the `Restore` door's chooser modal answers instead),
+leaving the columns 4 rows: the four button rows, whole. Below the floor the window opens
+ANYWAY with a `widen the window` banner replacing the hints row's space and the builder
+folding away — never a refusal, never a silent clip: every action keeps its key.
+
+Keys are app-local and now PRIORITY, because BM2 puts a TextArea in this window and
+`TextArea.BINDINGS` (measured on 8.2.8) owns `f7`, `ctrl+d` and `ctrl+y`: a plain ancestor
+binding would be eaten the moment the source view holds focus. Priority on an ancestor fires
+BEFORE the focused descendant's non-priority bindings (proven by `tests/test_menubar.py` for
+the editor's `f12` and re-pinned here for bashrc), so f7/ctrl+d/ctrl+l/ctrl+y keep answering
+from anywhere in the window — the BM1 keys STAY, exactly as ruled. The new doors are the
+classic-wire-safe ctrl trio `ctrl+g` (Comment/Uncomment), `ctrl+f`/`ctrl+o` (Insert
+before/after) and `f12` (menu bar). THE F-KEY MODEL, stated plainly because BM1's docstring
+once blurred it: **every f-key binding in nhsd is APP-LOCAL — the shell layer (`shell/actions.py`,
+`shell/workspace.py`, `NhsdApp.BINDINGS`) binds NO function keys at all** (measured again
+2026-12-14: the global table is ctrl/symbol chords only). f2-f6/f8-f10/f12 appear in the
+EDITOR/IDE/SETTINGS windows' own `BINDINGS`; Textual resolves a key only by walking the
+FOCUSED widget's ancestors + screen + app (`screen.py:_binding_chain`), so two windows may
+bind the same key and neither can shadow the other. `f12` therefore repeats the EDITOR'S door
+affordance in this window — same key, same meaning ("this window's menu bar"), disjoint trees,
+no collision — and `ctrl+f` here likewise coexists with the editor's app-local find reclaim
+(owner ruling BM2: the muscle-memory wrinkle accepted). Inventory (live 8.2.8 + shell tables,
+2026-12-14, corrected mid-chunk by owner ruling): `ctrl+g`, `ctrl+f`, `ctrl+o`, `f12` are
+bound by no widget mounted here (TextArea/Input/Select/Checkbox/Switch/OptionList/Button all
+checked) and collide with no screen-level or app-level chord (workspace `GLOBAL`, App
+`q`/`ctrl+p`). `ctrl+j` was the original insert-before choice and was MOVED: 0x0A is the
+line-feed byte — `keys.py` decodes it to `ctrl+j`/`newline` while `enter` is 0x0D
+(`_ansi_sequences.py`), and the repo's OWN C2 keymap ruling had already refused ctrl+j for
+remapping for exactly that family (`shell/keymap.py:_RULING_REFUSED`) — a client that sends
+LF for Enter must never fire an edit door. No alt door anywhere (§7's SSH rule), and the Help
+app's "This window" tab reads THIS table, so the strip, the menu and the help cannot drift.
+
+Mouse honesty (ruling E): there is no Control Panel mouse toggle (verified 2026-12-14 — the
+only mouse facts the box can state are (1) the driver requests mouse reporting unconditionally
+and (2) what the terminal's own terminfo claims, the `kmous` read `apps/about` performs).
+`_mouse_note` repeats that terminfo read locally (the no-app-imports guard forbids reaching
+into `about`) and states it in the status note line: when terminfo has no mouse entry the UI
+says mouse support is off and points at the accelerators; when it does, it says the emulator
+may still not forward clicks.
 
 The hint strip is DERIVED from `BashrcView.BINDINGS` (the same rule the post-P23 help table
-runs on — no second hand-maintained key list); the Help app's "This window" tab reads the
-class table too, so one list governs both.
-
-Small windows fold rather than clip: below 56 columns the source pane leaves (its full text
-stays reachable through `Details`), below 14 rows the preview, sample, backups and hint strip
-fold away — status, presets and the button row remain, and every capability still has its
-key. Button rows stay label-readable at every rung (BM1a): the one-line box kills Textual's
-button border/min-width instead of eating its label. `tests/test_bashrcview.py` measures the
-ladder — and paints each button — at the window's floor.
+runs on — no second hand-maintained key list); the menu sheet derives its chords from the
+same table via the same `chord_display`. Button rows are 1-tall with BM1a's paint rule
+(`border: none !important`, `min-width: 0`, `padding: 0`): a 1-line box that keeps its label.
+`tests/test_bashrcview.py` measures the ladder — and PAINTS each button — at the floor.
 """
 
 from __future__ import annotations
@@ -52,15 +95,46 @@ from rich.markup import escape
 from rich.text import Text
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
-from textual.widgets import Button, OptionList, Static
+from textual.widgets import Button, Checkbox, OptionList, Select, Static, Switch, TextArea
 from textual.widgets.option_list import Option
 
+from nhsd.apps.bashrc.editflow import (  # the dialog family lives next door (BM2 split)
+    REFUSAL_ABSENT,
+    REFUSAL_BACKUP,
+    REFUSAL_BAD_RANGE,
+    REFUSAL_BINARY,
+    REFUSAL_BLOCKED,
+    REFUSAL_CHANGED,
+    REFUSAL_EDITED,
+    REFUSAL_FOREIGN,
+    REFUSAL_HAND_AUTHORED,
+    REFUSAL_INSIDE_MANAGED,
+    REFUSAL_NOT_UTF8,
+    REFUSAL_NO_SOURCE,
+    REFUSAL_TOO_LARGE,
+    REFUSAL_UNREADABLE,
+    REFUSAL_UNKNOWN_PRESET,
+    REFUSAL_UNSAFE_TEMPLATE,
+    REFUSAL_WRITE,
+    SOURCE_INLINE_LINES,
+    STATUS_LABELS,
+    OverwriteScreen,
+    ScrollReviewScreen,
+    _REFUSALS,
+)
 from nhsd.services import bashrc
 from nhsd.shell import actions
 from nhsd.util.i18n import _
 from nhsd.util.text import human_bytes, strip_control
 from nhsd.widgets.dialog import ChoiceScreen
+from nhsd.widgets.menubar import (
+    MENUBAR_ROWS,
+    MenuBar,
+    MenuOverlay,
+    MenuRow,
+    MenuSheet,
+    chord_display,
+)
 
 LOG = logging.getLogger("nhsd.bashrc.view")
 
@@ -68,9 +142,58 @@ LOG = logging.getLogger("nhsd.bashrc.view")
 #: SBC is a stalled child and gets killed (the spellcheck timeout rule, §8).
 CHECK_TIMEOUT_SECONDS = 3.0
 
-#: The inline source pane shows this many lines and says so; `Details` (a modal scroll) is the
-#: whole file. One `Static` holds the text either way — never one widget per line (§8).
-SOURCE_INLINE_LINES = 400
+#: The source view holds the WHOLE file (bounded by the service's 256 KiB read cap, which the
+#: editor's P18 5 MB work has already proven this widget handles): selection rows must index
+#: the same lines the service plans on, so no pane-side truncation is allowed — a fake
+#: "… truncated" row would shift every row below it. The `Details` modal keeps BM1's ceiling.
+
+#: The layout floors, in WINDOW cells (owner ruling A: 80×20) and the content rows each part
+#: of the tree costs — CHROME_COLS=2 / CHROME_ROWS=3 (`wm/geometry.py`) turn 80×20 into the
+#: view's own 78×17. `layout_budget()` is the single honest source of these numbers; a test
+#: pins it against the CSS.
+MIN_WINDOW = (80, 20)
+MIN_CONTENT = (MIN_WINDOW[0] - 2, MIN_WINDOW[1] - 3)
+
+#: The builder colour dropdowns: the classic 16 plus an explicit `default` (no colour codes).
+#: Select's option tuple is `(prompt, value)` — the VALUE is the name (the service maps name to
+#: SGR code itself; the codes in bashrc.ANSI_16 are never option values here).
+_COLOR_CHOICES: tuple[tuple[str, str], ...] = (("default", "default"),) + tuple(
+    (name, name) for name, _code in bashrc.ANSI_16
+)
+
+#: Dynamic labels for the one door that changes meaning with the selection (ruling C).
+COMMENT_LABEL = _("Comment")
+UNCOMMENT_LABEL = _("Uncomment")
+
+_MOUSE_STATE: dict[str, str] = {}
+
+
+def mouse_note(term: str) -> str:
+    """Is the mouse real here? The only locally-observable answer: terminfo's `kmous`.
+
+    Mirrors `apps/about`'s capability read (same §7 question, same stdlib `curses` probe,
+    same memoise-per-TERM shape) WITHOUT importing it — the no-app-imports guard (§2) is
+    exactly why this seam is duplicated here rather than reached across; the duplication is
+    this view's, not a second capability service. Values name themselves: `"none"` for a TERM
+    that never claims mouse reporting (the honest `mouse support is off` case), `"yes"` when
+    terminfo carries kmous (the emulator may STILL not forward clicks — the note says so),
+    `"unknown"` when terminfo cannot be read (reported, never guessed, §6).
+    """
+    if not term or term in ("dumb", "unknown"):
+        return "none"
+    cached = _MOUSE_STATE.get(term)
+    if cached is not None:
+        return cached
+    result = "unknown"
+    try:
+        import curses
+
+        curses.setupterm(term, 0)
+        result = "yes" if curses.tigetstr("kmous") is not None else "none"
+    except Exception:  # noqa: BLE001 - a missing/broken terminfo is an answer, not a crash (§6)
+        pass
+    _MOUSE_STATE[term] = result
+    return result
 
 
 def _safe(text: str) -> str:
@@ -83,6 +206,21 @@ def _word(text: str) -> str:
     return escape(strip_control(text))
 
 
+def _first_chord(bindings, action: str) -> str:
+    """The binding a menu entry mirrors, as display text — "" when nothing binds it.
+
+    The editor's rule carried verbatim (its copy is app-local and unimportable): a `shift`
+    sibling loses while a plain match exists (classic control bytes cannot carry
+    Ctrl+Shift+letter, §0 P6), and the first table match wins otherwise. Menu sheets may
+    never advertise a chord the app does not answer.
+    """
+    matches = [b.key for b in bindings if getattr(b, "action", "") == action]
+    if not matches:
+        return ""
+    plain = [k for k in matches if "shift+" not in k] or matches
+    return chord_display(plain[0])
+
+
 def _backup_when(name: str) -> str:
     """`bashrc-20261213T194637Z-00000.bak` → `2026-12-13 19:46Z`; foreign names pass through."""
     try:
@@ -92,193 +230,99 @@ def _backup_when(name: str) -> str:
         return name
 
 
-# -- user-facing text for every refusal path (the service answers in tokens; sentences live here) --
+def layout_budget(width: int, height: int) -> dict[str, int]:
+    """The honest row budget of the current view size (content cells in, content rows out).
 
-REFUSAL_UNKNOWN_PRESET = _("Unknown preset — nothing was changed.")
-REFUSAL_CHANGED = _("The file changed on disk — reload and try again. Nothing was changed.")
-REFUSAL_EDITED = _(
-    "The nhsd block was edited by hand, so nhsd refuses to overwrite your lines. "
-    "Delete the two marker lines yourself to hand it back, or restore a backup. "
-    "Nothing was changed."
-)
-REFUSAL_HAND_AUTHORED = _(
-    "A MANAGED block in this file was not written by nhsd (its header has no nhsd hash), "
-    "so nhsd will not touch it. Nothing was changed."
-)
-REFUSAL_BLOCKED = _(
-    "Marker blocks in this file are malformed, so nhsd will not write until you resolve "
-    "them by hand. Nothing was changed."
-)
-REFUSAL_NOT_UTF8 = _(
-    "The file is not valid UTF-8 — nhsd will not rewrite a file it cannot read exactly. "
-    "Nothing was changed."
-)
-REFUSAL_BINARY = _(
-    "The file contains NUL bytes, which bash cannot read as a script — nhsd will not "
-    "write it. Nothing was changed."
-)
-REFUSAL_TOO_LARGE = _("The file is over 256 KiB — too large to manage safely. Nothing was changed.")
-REFUSAL_UNREADABLE = _("The file could not be read (permissions?) — nothing was changed.")
-REFUSAL_BACKUP = _(
-    "The backup copy could not be written, so nhsd did not write the file. Nothing was changed."
-)
-REFUSAL_WRITE = _("The write failed — your file is unchanged.")
-REFUSAL_ABSENT = _("There is no nhsd block in this file — nothing to remove.")
-
-#: Service reason token → the sentence the user gets. Every refusal ends in the same clause on
-#: purpose: "nothing was changed" is the promise this whole feature is built on.
-_REFUSALS = {
-    bashrc.REASON_UNKNOWN_PRESET: REFUSAL_UNKNOWN_PRESET,
-    bashrc.REASON_CHANGED: REFUSAL_CHANGED,
-    bashrc.REASON_EDITED: REFUSAL_EDITED,
-    bashrc.REASON_HAND_AUTHORED: REFUSAL_HAND_AUTHORED,
-    bashrc.REASON_BLOCKED_FILE: REFUSAL_BLOCKED,
-    bashrc.REASON_NOT_UTF8: REFUSAL_NOT_UTF8,
-    bashrc.REASON_BINARY: REFUSAL_BINARY,
-    bashrc.REASON_TOO_LARGE: REFUSAL_TOO_LARGE,
-    bashrc.REASON_UNREADABLE: REFUSAL_UNREADABLE,
-    bashrc.REASON_BACKUP_FAILED: REFUSAL_BACKUP,
-    bashrc.REASON_WRITE_FAILED: REFUSAL_WRITE,
-    bashrc.REASON_ABSENT: REFUSAL_ABSENT,
-}
-
-#: The block-state vocabulary for the status line: present / absent / edited-by-user /
-#: hand-authored / ambiguous, plus the file-level malformed tail.
-STATUS_LABELS = {
-    "absent": _("block: absent"),
-    "intact": _("block: present (managed by nhsd)"),
-    "edited": _("block: EDITED BY USER — nhsd will not overwrite it"),
-    "hand-authored": _("block: markers not written by nhsd — left untouched"),
-    "ambiguous": _("block: duplicate id — nhsd owns neither"),
-}
-
-
-# -- the modal screen (dialog-family shape; §2's rule, no second framework) ------------------------
-
-
-class ScrollReviewScreen(ModalScreen[bool]):
-    """The explicit-apply door: the unified diff, the check result, y/enter or n/esc.
-
-    One class answers apply, remove and restore because all three are the same act: candidate
-    text that already passed `bash -n`, shown verbatim against the current file.
-    `confirm=False` turns it into a read-only viewer (the `Details` door) whose only answer is
-    close — the folded source pane's replacement. Diff lines carry the user's own file text,
-    so every line is control-stripped and markup-escaped before it reaches the screen (§9).
+    `height` rows are allocated: menu bar (always), status (banner + note/mouse line), the
+    columns (`main`: controls + source side by side), the lower band (presets beside the
+    builder), the full-width output, and the derived hints strip. Below the 78×17 content
+    floor the ladder is the `tiny` rung: a widen banner replaces hints, the builder folds,
+    output and presets shrink — and `main` can go as low as 3 rows (the controls column is a
+    scroll, so no button or capability is ever CLIPPED away silently). Sum equals `height`
+    by construction; a test pins every rung so a CSS change cannot drift past the docs.
     """
-
-    DEFAULT_CSS = """
-    ScrollReviewScreen {
-        align: center middle;
-    }
-    ScrollReviewScreen > #review-box {
-        width: 90%;
-        max-width: 100;
-        min-width: 40;
-        height: 80%;
-        padding: 0 1;
-        border: round $warning;
-        background: $surface;
-    }
-    ScrollReviewScreen > #review-box > #review-body {
-        height: 1fr;
-    }
-    """
-
-    # 8.2.8 collects bindings from the CLASS __dict__ (the ChoiceScreen lesson, widgets/dialog.py):
-    # priority so the dialog answers its keys, not whatever window it rides above.
-    BINDINGS = [
-        Binding("y", "review_yes", _("Apply"), priority=True),
-        Binding("enter", "review_yes", _("Apply"), priority=True),
-        Binding("n", "review_no", _("Cancel"), priority=True),
-        Binding("escape", "review_no", _("Cancel"), priority=True),
-    ]
-
-    def __init__(self, headline: Text, note: str, lines: Sequence[str], *, confirm: bool = True) -> None:
-        super().__init__()
-        self._headline = headline
-        self._note = note
-        self._confirm = confirm
-        body = Text()
-        for line in lines[: SOURCE_INLINE_LINES * 2]:  # modal ceiling; the note states the cut
-            colour = "green" if line.startswith("+") else "red" if line.startswith("-") else ""
-            body.append(_safe(line) + "\n", style=colour)
-        self._body = body
-
-    def compose(self):
-        hint = _("y/enter apply · n/esc cancel") if self._confirm else _("esc closes")
-        yield Vertical(
-            Static(self._headline),
-            Static(Text(_word(self._note), style="dim")),
-            VerticalScroll(Static(self._body), id="review-body"),
-            Static(Text(hint, style="dim"), id="review-hint"),
-            id="review-box",
-        )
-
-    def action_review_yes(self) -> None:
-        if self._confirm:
-            self.dismiss(True)
-
-    def action_review_no(self) -> None:
-        self.dismiss(False)
-
-
-# -- the window body --------------------------------------------------------------------------------
+    tiny = width < MIN_CONTENT[0] or height < MIN_CONTENT[1]
+    compact = tiny or height < 25  # the default (92×28 → content 25) is where output/backups unfold
+    budget = {"menubar": MENUBAR_ROWS, "status": 2, "main": 0, "lower": 5 if tiny else 7,
+              "output": 1 if compact else 2, "hints": 0 if tiny else 2}
+    if tiny:
+        budget["widen"] = 2
+    budget["main"] = max(3, height - sum(v for k, v in budget.items() if k != "main"))
+    return budget
 
 
 class BashrcView(Vertical):
-    """The BashRC Manager window: pick a preset, watch the preview, apply through the pipeline."""
+    """The BashRC Manager window: source view, presets, builder, and every door through the gate."""
 
     window_title = "BashRC Manager"
 
     DEFAULT_CSS = """
     BashrcView {
-        padding: 0 1;
+        padding: 0;
         height: 1fr;
     }
     BashrcView #status { height: 2; }
-    BashrcView #cols { height: 1fr; }
-    BashrcView #left { width: 28; min-width: 24; height: 1fr; }
-    BashrcView #presets { height: 7; margin-bottom: 0; }
-    BashrcView #preview { height: 2; }
-    BashrcView #sample { height: 1; }
-    BashrcView #actions { height: auto; }
-    BashrcView #ops { height: auto; }
-    BashrcView #actions Button, BashrcView #ops Button {
-        /* BM1a: Textual's Button brings `border-top/bottom: tall` (two border rows) and a
-           `min-width: 16` floor; a one-line box over those paints ▔▔/▁▁ glyphs and NO label,
-           and 3x16 cannot fit the 28-cell left pane. Clear both: `height: 1` with no vertical
-           border gives one real content line, and auto width (label + the class's 1-cell
-           inset) keeps all three buttons whole. `!important` matches the ansi theme's
-           `:active`/`:disabled` border rules, which would otherwise re-add two border rows
-           mid-press. */
+    BashrcView #widen { height: 2; display: none; }
+    BashrcView #main { height: 1fr; min-height: 3; }
+    BashrcView #controls { width: 27; min-width: 22; height: 1fr; }
+    BashrcView #source { width: 1fr; min-width: 16; }
+    BashrcView #lower { height: 7; }
+    BashrcView #presets { width: 26; min-width: 20; height: 1fr; margin-bottom: 0; }
+    BashrcView #builder { width: 1fr; height: 1fr; }
+    BashrcView #builder-top { height: 1; }
+    BashrcView #builder-name { width: 1fr; height: 1; }
+    BashrcView #seg-row { height: 1; }
+    BashrcView #colour-row { height: 1; }
+    BashrcView #colour-label { width: auto; height: 1; margin-right: 1; }
+    BashrcView #colors { height: 3; }
+    BashrcView #colors Select { width: 1fr; margin-right: 1; }
+    BashrcView #output { height: 2; }
+    BashrcView #hints { height: 2; }
+    BashrcView #backup-label { height: 1; }
+    BashrcView #backups { height: 6; }
+    BashrcView Button, BashrcView Checkbox, BashrcView Switch {
+        /* BM1a's paint rule for every 1-row control here — and BM2 MEASURED that it is not
+           only Button: Textual's Checkbox/Switch (ButtonWidget family) ship `border: tall`
+           too, so a `height: 1` box over them painted ▊▔▔/▊▁▁ glyph bars and NO label at ANY
+           size (the builder-label floor pin caught it, exactly as BM1a's caught Button).
+           Same cure for the same disease: clear the border (`!important` answers the ansi
+           theme's `:active`/`:disabled` rules mid-press), clear the min-width floor, no
+           vertical padding, one row. */
         margin-right: 1;
         padding: 0;
         height: 1;
         min-width: 0;
         border: none !important;
     }
-    BashrcView #hints { height: 1; }
-    BashrcView #right { width: 1fr; min-width: 16; height: 1fr; padding-left: 1; }
-    BashrcView #source-label { height: 1; }
-    BashrcView #srcscroll { height: 1fr; border: round $panel; }
-    BashrcView #backup-label { height: 1; }
-    BashrcView #backups { height: 6; }
-    BashrcView.folded #right { display: none; }
-    BashrcView.folded #left { width: 1fr; padding-left: 0; }
-    BashrcView.short #preview, BashrcView.short #sample,
-    BashrcView.short #hints, BashrcView.short #right { display: none; }
-    BashrcView.short #left { width: 1fr; padding-left: 0; }
-    BashrcView.short #presets { height: 6; }
-    BashrcView.short #status { height: 1; }
+    /* rungs: compact (<25 rows) folds the backups pair and shrinks output; tiny (<78×17)
+       adds the widen banner and folds builder and hints; narrow (<46) folds the source. */
+    BashrcView.compact #backups, BashrcView.compact #backup-label { display: none; }
+    BashrcView.compact #output { height: 1; }
+    BashrcView.tiny #widen { display: block; }
+    BashrcView.tiny #builder, BashrcView.tiny #hints { display: none; }
+    BashrcView.tiny #lower { height: 5; }
+    BashrcView.narrow #source { display: none; }
+    BashrcView.narrow #presets { width: 1fr; }
     """
 
-    #: App-local doors (editor f-family precedent; the module docstring carries the free-key
-    #: measurement). Every action here also has its button twin in `#actions`.
+    #: App-local doors, PRIORITY so the source `TextArea`'s own f5/f6/f7/ctrl+d/ctrl+y cannot
+    #: eat them (the module docstring carries the measured inventory). BM1's keys stay:
+    #: f7 / ctrl+d / ctrl+l / ctrl+y. Every action also has its button or menu twin.
     BINDINGS = [
-        Binding("f7", "apply_preset", _("Apply preset")),
-        Binding("ctrl+d", "remove_block", _("Remove block")),
-        Binding("ctrl+l", "reload_file", _("Reload")),
-        Binding("ctrl+y", "restore_backup", _("Restore backup")),
+        Binding("f7", "apply_preset", _("Apply"), priority=True),
+        Binding("ctrl+d", "remove_block", _("Remove"), priority=True),
+        Binding("ctrl+l", "reload_file", _("Reload"), priority=True),
+        Binding("ctrl+y", "restore_backup", _("Restore"), priority=True),
+        Binding("f12", "toggle_menu_bar", _("Menu bar"), priority=True),
+        Binding("ctrl+g", "toggle_comment", _("Comment"), priority=True),
+        # BM2 owner ruling (2026-12-14): insert-before moved ctrl+j -> ctrl+f. ctrl+j is the
+        # 0x0A line-feed byte (keys.py decodes it to ctrl+j/"newline", enter is 0x0D), so an
+        # LF-sends-Enter client would fire an edit door where the user meant Enter; the C2
+        # keymap ruling had ALREADY refused ctrl+j for remapping on that ground
+        # (shell/keymap.py:_RULING_REFUSED). ctrl+f (0x06 ACK) is flow-control-free, bound by
+        # nothing mounted here, and no Enter-family alias exists for it.
+        Binding("ctrl+f", "insert_before", _("Insert block before"), priority=True),
+        Binding("ctrl+o", "insert_after", _("Insert block after"), priority=True),
     ]
 
     def __init__(
@@ -302,61 +346,142 @@ class BashrcView(Vertical):
         self.parsed: bashrc.Parse = bashrc.Parse()
         self.backups: tuple[bashrc.Backup, ...] = ()
         self.notes: list[str] = []  # every report handed to the notification route (§5)
-        self.last_op: str = ""      # apply|remove|restore|reload|cancel|noop|refused — test seam
+        self.last_op: str = ""      # apply|remove|restore|reload|cancel|noop|refused|built|... seam
         self.checks: int = 0        # bash -n runs so far (the "did it go through the gate" pin)
         self._busy = False
         self._modal_open = False
         self._torn_down = False
         self._note = ""
+        # BM2 state. `overrides` is the builder's IN-MEMORY-ONLY working set (ruling: BM3 owns
+        # persistence) — a preset id -> edited Preset. It never reaches disk except through
+        # the Apply pipeline. `_shown_snapshot` gates source reloads so a repaint mid-selection
+        # does not wipe the user's selection for no reason.
+        self.overrides: dict[str, bashrc.Preset] = {}
+        self._shown_snapshot: Optional[str] = None
+        self._menubar: Optional[MenuBar] = None
+        self._menu_return = None
+        self._overwrite_count = 0  # test seam: how many times the D door was ASKED (never remembered)
 
     # -- composition --------------------------------------------------------------------------
 
     def compose(self):
+        tables = self._menu_tables()
+        sheet = MenuSheet(tables)
+        overlay = MenuOverlay(sheet)
+        bar = MenuBar(tables, overlay, door_hint=_first_chord(BashrcView.BINDINGS, "toggle_menu_bar"))
+        bar.id = "menubar"
+        self._menubar = bar
         presets = OptionList(id="presets")
         for preset in bashrc.PRESETS:
             presets.add_option(Option(_word(preset.label)))
+        yield bar
         yield Static(self._status_text(), id="status")
+        yield Static(self._widen_text(), id="widen")
         yield Horizontal(
-            Vertical(
-                presets,
-                Static("", id="preview"),
-                Static("", id="sample"),
+            VerticalScroll(
                 Horizontal(
                     Button(_("Apply"), id="apply", variant="success"),
                     Button(_("Remove"), id="remove"),
                     Button(_("Reload"), id="reload"),
-                    id="actions",
+                    id="row-ops1",
                 ),
                 Horizontal(
                     Button(_("Restore"), id="restore"),
                     Button(_("Details"), id="details"),
-                    id="ops",
+                    id="row-ops2",
                 ),
-                Static(self._hints_line(), id="hints"),
-                id="left",
-            ),
-            Vertical(
-                Static(Text(_("(read-only) {file}").format(file=_word(str(self._path)))),
-                       id="source-label"),
-                VerticalScroll(Static("", id="source"), id="srcscroll"),
+                Horizontal(Button(COMMENT_LABEL, id="comment"), id="row-edit1"),
+                Horizontal(
+                    Button(_("Before"), id="before"),
+                    Button(_("After"), id="after"),
+                    id="row-edit2",
+                ),
                 Static(_("Backups (newest first)"), id="backup-label"),
                 OptionList(id="backups"),
-                id="right",
+                id="controls",
             ),
-            id="cols",
+            TextArea("", read_only=True, show_line_numbers=True, id="source"),
+            id="main",
         )
+        yield Horizontal(
+            presets,
+            Vertical(
+                Horizontal(
+                    Static(self._builder_name(), id="builder-name"),
+                    Button(_("Update"), id="update"),
+                    id="builder-top",
+                ),
+                Horizontal(
+                    Checkbox(_("user@host"), id="seg-userhost", value=True),
+                    Checkbox(_("path"), id="seg-path", value=True),
+                    Checkbox(_("$"), id="seg-dollar", value=True),
+                    id="seg-row",
+                ),
+                Horizontal(
+                    # 8.2.8: Switch has NO label parameter (measured: its signature is
+                    # `(value=False, *, ...)`), so the owner's words are a sibling Static
+                    # and the switch answers by id. `value=True` via the kwarg slot fails;
+                    # the positional is the value itself.
+                    Static(_("Enable coloured prompt"), id="colour-label"),
+                    Switch(True, id="seg-colour"),
+                    id="colour-row",
+                ),
+                Horizontal(
+                    Select(_COLOR_CHOICES, value="green", id="color-userhost"),
+                    Select(_COLOR_CHOICES, value="blue", id="color-path"),
+                    Select(_COLOR_CHOICES, value="default", id="color-dollar"),
+                    id="colors",
+                ),
+                id="builder",
+            ),
+            id="lower",
+        )
+        yield Static(self._output_text(), id="output")
+        yield Static(self._hints_line(), id="hints")
+        yield overlay  # absolute, hangs one row under the bar (the editor's proven DOM shape)
 
     @classmethod
     def hints(cls) -> tuple[tuple[str, str], ...]:
         """The DERIVED key rows: `BashrcView.BINDINGS` is the one list; nothing hand-typed.
 
         The Help app's "This window" tab reads the same class table through the same
-        derivation, so this footer strip and the desktop's help cannot drift from the bindings
-        (the post-P23 rule, applied inside one window).
+        derivation, so this footer strip, the menu chords and the desktop's help cannot drift
+        from the bindings (the post-P23 rule, applied inside one window).
         """
         return tuple(
             (actions.chord_display(binding.key), _safe(binding.description or ""))
             for binding in cls.BINDINGS
+        )
+
+    def _menu_tables(self) -> tuple:
+        """The menu bar's whole source: every entry names an EXISTING action of this view.
+
+        A menu item is another way to press a key (or click a button) that already works —
+        never a second implementation (§1, the editor's rule adopted here). Chords come from
+        `BINDINGS` through `_first_chord`, so the sheet cannot advertise a chord the window
+        does not answer; `show_details` is the one entry with no chord, and it still reaches
+        its button twin. Titles are `_()` literals at the table (the i18n guard's shape).
+        """
+        def rows(items):
+            return tuple(
+                (action, label, _first_chord(BashrcView.BINDINGS, action), "view")
+                for action, label in items
+            )
+        return (
+            (_("File"), rows([
+                ("apply_preset", _("Apply")),
+                ("remove_block", _("Remove")),
+                ("reload_file", _("Reload")),
+                ("restore_backup", _("Restore")),
+            ])),
+            (_("Edit"), rows([
+                ("toggle_comment", _("Comment / Uncomment")),
+                ("insert_before", _("Insert block before")),
+                ("insert_after", _("Insert block after")),
+            ])),
+            (_("View"), rows([
+                ("show_details", _("Details")),
+            ])),
         )
 
     def _hints_line(self) -> Text:
@@ -368,7 +493,39 @@ class BashrcView(Vertical):
     def on_mount(self) -> None:
         with contextlib.suppress(Exception):  # pragma: no cover - mid-teardown mount races
             self.query_one("#presets", OptionList).focus()
+        # Live status (ruling E): when focus comes BACK into this window from anywhere else,
+        # the file may have changed under us — repaint by re-reading, off-loop. This is the
+        # seam that replaces "relaunch the app to see EDITED BY USER"; no polling, no timer
+        # (§8: an event the shell already delivers, not a new interval hogging the loop).
+        with contextlib.suppress(Exception):  # pragma: no cover - a screen without the reactive
+            self.watch(self.screen, "focused", self._on_screen_focus_changed, init=False)
         self.run_worker(self._reload(), exclusive=True, group="bashrc-io")
+
+    def initial_focus(self):
+        """The WM's activation hook (`wm/window.py:focus_content`): focus lands on source.
+
+        With the read-only `TextArea` focused, the first thing a returning user can press is
+        the comment/insert door — and the focus transition itself is what just re-read the
+        file, so the status line they see is the truth.
+        """
+        try:
+            area = self.query_one("#source", TextArea)
+        except Exception:
+            return None
+        return area if area.display else self.query_one("#presets", OptionList)
+
+    def _on_screen_focus_changed(self, previous, current) -> None:
+        if self._torn_down or self._busy or self._modal_open:
+            return
+        inside = current is not None and self in current.ancestors_with_self
+        was = previous is not None and self in previous.ancestors_with_self
+        if inside and not was:
+            # The mount reload may still be in flight (focus lands right after compose):
+            # an in-group worker already answers the question, and cancelling it here would
+            # only race the disk read it is mid-way through (§8: event-driven, no pile-up).
+            if any(worker.group == "bashrc-io" for worker in self.workers):
+                return
+            self.run_worker(self._reload(), exclusive=True, group="bashrc-io")
 
     def on_unmount(self) -> None:
         self._torn_down = True
@@ -376,16 +533,51 @@ class BashrcView(Vertical):
             worker.cancel()
 
     def on_resize(self, event) -> None:
+        # The editor's proven posture: a resize puts any open sheet away (anchor is measured
+        # at open), then the fold ladder re-decides, then the hint strip re-fits the width.
+        if self._menubar is not None and self._menubar.is_open:
+            self._close_menu(restore=False)
         self._fold()
+        self._refresh_widen()
 
     def _fold(self) -> None:
-        """The degradation ladder (module docstring): fold, do not clip."""
+        """The degradation ladder (module docstring + layout_budget): fold, do not clip."""
         if self._torn_down:
             return
-        self.set_class(self.size.width < 56, "folded")
-        self.set_class(self.size.height < 14, "short")
+        width, height = self.size.width, self.size.height
+        tiny = width < MIN_CONTENT[0] or height < MIN_CONTENT[1]
+        self.set_class(tiny, "tiny")
+        self.set_class(tiny or height < 25, "compact")
+        self.set_class(width < 46, "narrow")
+        colors = self.query("#colors")
+        for widget in colors:
+            widget.display = self._colour_switch_on() and not tiny
+        self._refresh_widen()
 
-    # -- input plumbing: every action has a button twin (mouse) and a key (BINDINGS above) ------
+    def _refresh_widen(self) -> None:
+        if self._torn_down:
+            return
+        try:
+            self.query_one("#widen", Static).update(self._widen_text())
+        except Exception:  # pragma: no cover - pre-mount frames are not faults
+            pass
+
+    def _widen_text(self) -> Text:
+        if self.size.width >= MIN_CONTENT[0] and self.size.height >= MIN_CONTENT[1]:
+            return Text("")
+        # Ruling A: the window opened ANYWAY — the message states what is folded and what
+        # still works, and never claims to be a refusal.
+        return Text.from_markup(
+            "[b yellow]" + _word(_("widen the window — this pane is {cols}×{rows}, the layout "
+                                   "is designed for 78×17 content (window 80×20)."))
+            .format(cols=self.size.width, rows=self.size.height)
+            + "[/b yellow]\n"
+            + _word(_("folded below the floor: the builder panel and the hint strip (Restore "
+                      "opens its chooser, Details shows the whole file). The window opened "
+                      "anyway — every key still works, nothing was refused."))
+        )
+
+    # -- input plumbing: buttons, lists, the menu bar, the dynamic comment label ------------------
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button = event.button.id
@@ -398,17 +590,108 @@ class BashrcView(Vertical):
         elif button == "restore":
             self.action_restore_backup()
         elif button == "details":
-            self._open_details()
+            self.action_show_details()
+        elif button == "comment":
+            self.action_toggle_comment()
+        elif button == "before":
+            self.action_insert_before()
+        elif button == "after":
+            self.action_insert_after()
+        elif button == "update":
+            self._build_preset()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_list.id == "presets":
-            self._render_preview()  # selecting a row previews it; applying is the button/f7's job
+            self._render_output()  # selecting a row previews it; applying is f7/the button's job
+            self._refresh_builder_name()
         elif event.option_list.id == "backups":
             self.action_restore_backup()
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         if event.option_list.id == "presets":
-            self._render_preview()
+            self._render_output()
+
+    def on_switch_changed(self, event: Switch.Changed) -> None:
+        if event.switch.id == "seg-colour":
+            # Ruling B: colour OFF HIDES the dropdowns entirely (not greys them out).
+            try:
+                self.query_one("#colors", Horizontal).display = bool(event.value) and \
+                    not self.has_class("tiny")
+            except Exception:  # pragma: no cover - pre-mount
+                pass
+
+    def on_text_area_selection_changed(self, event) -> None:
+        if event.text_area.id == "source":
+            self._refresh_comment_label()
+
+    def _refresh_comment_label(self) -> None:
+        """Dynamic Comment/Uncomment label (ruling C): reads the CURRENT selection."""
+        span = self._selected_span()
+        label = COMMENT_LABEL
+        if span is not None and self._selection_is_commented(*span):
+            label = UNCOMMENT_LABEL
+        try:
+            button = self.query_one("#comment", Button)
+        except Exception:
+            return
+        # `_()` answers with a str (identity until a catalogue translates it); the Button
+        # wraps its label as Text — compare plain text, assign the plain string. 8.2.8
+        # measured: `Button.label` is a bare reactive — an auto-width box does NOT re-layout
+        # itself on a longer word (the label changed but the 9-cell box kept clipping), so the
+        # flip carries its own layout invalidation; without it the PAINT probe sees ' Uncomme '.
+        if button.label.plain != str(label):
+            button.label = str(label)
+            button.refresh(layout=True)
+
+    # -- the menu bar (shared widget; the editor's DOM posture adopted whole) ----------------------
+
+    def action_toggle_menu_bar(self) -> None:
+        bar = self._menubar
+        if bar is None:
+            return
+        if bar.is_open:
+            self._close_menu(restore=True)
+        else:
+            self._menu_return = self.screen.focused
+            bar.toggle()
+
+    def _close_menu(self, restore: bool) -> None:
+        """The one close door: the bar's own state down, and the keyboard back where it was.
+
+        The menu never hides anything focusable (the widget's structural rule, development-
+        notes 2026-12-06), so `restore` only answers the ordinary press: the keyboard returns
+        to what held it before f12, exactly as the editor's hand-back works — except here the
+        "before" is whatever this window had focused, captured at open.
+        """
+        bar = self._menubar
+        if bar is not None:
+            bar.close()
+        if restore and not self._torn_down:
+            target = self._menu_return
+            self._menu_return = None
+            if target is not None and target.is_mounted and target.can_focus:
+                with contextlib.suppress(Exception):
+                    target.focus()
+
+    def on_menu_bar_close_requested(self, event: MenuBar.CloseRequested) -> None:
+        self._close_menu(restore=event.reason != "blur")
+
+    def on_menu_overlay_dismissed(self, event: MenuOverlay.Dismissed) -> None:
+        self._close_menu(restore=True)
+
+    def on_menu_bar_activated(self, event: MenuBar.Activated) -> None:
+        return self._run_menu_item(event.item)
+
+    def on_menu_row_pressed(self, event: MenuRow.Pressed) -> None:
+        return self._run_menu_item(event.item)
+
+    def _run_menu_item(self, item: tuple) -> None:
+        """One entry, one executor: close first, then run through the desktop's single door
+        (`shell.actions.run`, the same `App.run_action` a chord reaches — C0/C3's discipline).
+        """
+        action, _label, _chord, _target = item
+        self._close_menu(restore=True)
+        return actions.run(self.app, action, self)
 
     # -- actions ----------------------------------------------------------------------------------
 
@@ -420,15 +703,35 @@ class BashrcView(Vertical):
         self.run_worker(self._reload(), exclusive=True, group="bashrc-io")
 
     def action_apply_preset(self) -> None:
-        preset = self._selected_preset()
+        preset = self._effective_preset()
         if preset is None:
             self._note = _("Pick a preset first.")
             self._paint()
             return
-        self._start(self._apply(preset.id))
+        self._start(self._apply(preset))
 
     def action_remove_block(self) -> None:
         self._start(self._remove())
+
+    def action_show_details(self) -> None:
+        """The read-only whole-file door — also the folded source pane's replacement."""
+        self._open_details()
+
+    def action_toggle_comment(self) -> None:
+        span = self._selected_span()
+        if span is None:
+            self._note = (REFUSAL_NO_SOURCE if self._source_folded() else REFUSAL_BAD_RANGE)
+            self.last_op = "refused"
+            self._paint()
+            return
+        comment = not self._selection_is_commented(*span)  # the label and the act must agree
+        self._start(self._user_comment(span[0], span[1], comment))
+
+    def action_insert_before(self) -> None:
+        self._insert_anchored("before")
+
+    def action_insert_after(self) -> None:
+        self._insert_anchored("after")
 
     def action_restore_backup(self) -> None:
         selected = self._selected_backup()
@@ -449,6 +752,50 @@ class BashrcView(Vertical):
         self._start(
             self._restore_chosen(_("Restore backup"), _("Which backup to restore?") + more, options)
         )
+
+    # -- the selection seam (plain TextArea; no subclass, no render patch — ruling B) ---------------
+
+    def _source_folded(self) -> bool:
+        try:
+            return not self.query_one("#source", TextArea).display
+        except Exception:
+            return True
+
+    def _selected_span(self) -> Optional[tuple[int, int]]:
+        """The selection expanded to WHOLE file lines (0-based, inclusive), or None.
+
+        Whole-line expansion is exactly ruling C's promise: a partial-line selection takes
+        the whole lines it touches (min row .. max row of the anchor pair). A bare cursor
+        (zero-width selection) means its own line — the same single-line target the label
+        shows, so label, key and diff can never disagree. None when the source is folded or
+        the pane's line model no longer matches the file on disk (the CR-only-shape guard:
+        refusing by name beats editing rows that no longer index the same lines).
+        """
+        if self.text is None or self._source_folded():
+            return None
+        try:
+            area = self.query_one("#source", TextArea)
+        except Exception:
+            return None
+        if area.document.line_count != len(self.text.split("\n")):
+            return None
+        selection = area.selection
+        if selection is None:
+            return None
+        a, b = selection.start[0], selection.end[0]
+        lo, hi = min(a, b), max(a, b)
+        hi = min(hi, len(self.text.split("\n")) - 1)
+        return (lo, hi)
+
+    def _selection_is_commented(self, lo: int, hi: int) -> bool:
+        if self.text is None:
+            return False
+        lines = self.text.split("\n")
+        window = lines[lo: hi + 1]
+        real = [line for line in window if line.rstrip("\r").strip()]
+        if not real:
+            return False
+        return all(line.lstrip(" \t").startswith("#") for line in (r.rstrip("\r") for r in real))
 
     # -- the flows (plan -> bash -n -> diff -> confirm -> re-check -> backup -> swap) --------------
 
@@ -511,10 +858,24 @@ class BashrcView(Vertical):
             return True
         return False
 
-    async def _apply(self, preset_id: str) -> None:
+    async def _apply(self, preset: bashrc.Preset) -> None:
         if self._load_refusal():
             return
-        plan = await asyncio.to_thread(bashrc.plan_apply, self.text, preset_id)
+        plan = await asyncio.to_thread(
+            bashrc.plan_apply, self.text, preset.id, preset=self._authored_copy(preset)
+        )
+        if not plan.ok and plan.reason == bashrc.REASON_EDITED:
+            # BM2 ruling D: the refusal is now a DOOR. Ask (this action only); on `o`,
+            # re-plan with force and fall through into the same pipeline everything uses.
+            plan = await self._offer_overwrite(
+                plan,
+                _("Hand edits INSIDE the nhsd block will be removed when the chosen preset "
+                  "replaces the block. Lines outside the block are not touched."),
+                lambda: bashrc.plan_apply(self.text, preset.id, preset=self._authored_copy(preset),
+                                          force=True),
+            )
+            if plan is None:
+                return
         if not plan.ok:
             self._refuse(plan)
             return
@@ -522,15 +883,58 @@ class BashrcView(Vertical):
             self._note = _("That preset is already applied — the file is byte-identical.")
             self.last_op = "noop"
             return
+        label = " (built)" if preset.id in self.overrides else ""
         headline = Text.from_markup(
-            "[b]" + _word(_("Apply preset {preset} to the managed block").format(preset=preset_id)) + "[/b]"
+            "[b]" + _word(_("Apply preset {preset} to the managed block").format(
+                preset=preset.label + label)) + "[/b]"
         )
         await self._confirm_and_write(plan, headline)
+
+    def _authored_copy(self, preset: bashrc.Preset) -> Optional[bashrc.Preset]:
+        """Pass the service an explicit object only for BUILT presets; shipped five ride the
+        table unchanged (the preset=None path keeps BM1's exact code path alive)."""
+        return preset if preset.id in self.overrides else None
+
+    async def _offer_overwrite(self, plan: bashrc.Plan, warning_sentence: str, replan):
+        """One question per refusal — never a mode, never remembered (ruling D).
+
+        Declining re-states the BM1 refusal sentence (the status line keeps the named reason
+        the file stands unchanged); the question itself is asked again on the NEXT refusal of
+        the same kind — `self._overwrite_count` counts ASKS (test seam), and no answer is
+        stored anywhere: the force flag lives only inside the lambda we were handed.
+        """
+        self._modal_open = True
+        self._overwrite_count += 1  # a refusal at a DOOR that remembers nothing still re-asks
+        try:
+            answer = await self.app.push_screen_wait(OverwriteScreen(warning_sentence))
+        finally:
+            self._modal_open = False
+        if self._torn_down:
+            return None
+        if answer != "overwrite":
+            self._note = REFUSAL_EDITED
+            self.last_op = "refused"
+            self._report(REFUSAL_EDITED, severity="warning")
+            return None
+        forced = await asyncio.to_thread(replan)
+        if not forced.ok:  # e.g. the file moved under us between the two plans
+            self._refuse(forced)
+            return None
+        return forced
 
     async def _remove(self) -> None:
         if self._load_refusal():
             return
         plan = await asyncio.to_thread(bashrc.plan_remove, self.text)
+        if not plan.ok and plan.reason == bashrc.REASON_EDITED:
+            plan = await self._offer_overwrite(
+                plan,
+                _("Hand edits INSIDE the nhsd block will be removed together with the block. "
+                  "Lines outside the block are not touched."),
+                lambda: bashrc.plan_remove(self.text, force=True),
+            )
+            if plan is None:
+                return
         if not plan.ok:
             self._refuse(plan)
             return
@@ -538,6 +942,86 @@ class BashrcView(Vertical):
             "[b]" + _word(_("Remove the nhsd block from this file")) + "[/b]"
         )
         await self._confirm_and_write(plan, headline)
+
+    async def _user_comment(self, lo: int, hi: int, comment: bool) -> None:
+        """BM2 ruling C: comment/uncomment the USER's own whole lines, same pipeline."""
+        if self._load_refusal():
+            return
+        plan = await asyncio.to_thread(bashrc.plan_user_comment, self.text, lo, hi, comment)
+        if not plan.ok:
+            self._refuse(plan)  # REASON_INSIDE_MANAGED / REASON_FOREIGN_BLOCK / names itself
+            return
+        if plan.action == "noop":
+            self._note = _("Those lines already stand as you asked — the file is byte-identical.")
+            self.last_op = "noop"
+            return
+        # Whole-sentence msgids (the P23 rule): one literal per direction, never a `{verb}`
+        # fragment composed at the call site.
+        sentence = (_("Comment lines {lo}-{hi} of the file") if comment
+                    else _("Uncomment lines {lo}-{hi} of the file"))
+        headline = Text.from_markup(
+            "[b]" + _word(sentence.format(lo=lo + 1, hi=hi + 1)) + "[/b]"
+        )
+        warnings: list[str] = []
+        if not comment:
+            # Ruling C's dangerous direction: the warning line is EXPLICIT, and it rides the
+            # same modal as the diff — the confirm is never skipped.
+            warnings.append(_(
+                "Uncommenting ACTIVATES these lines: commands that are disabled now will run "
+                "in the next shell that reads this file."
+            ))
+        await self._confirm_and_write(plan, headline, warning_lines=warnings)
+
+    def _insert_anchored(self, where: str) -> None:
+        """Sync gate: reads the selection, then hands the flow to the one-worker guard."""
+        span = self._selected_span()
+        if span is None:
+            self._note = (REFUSAL_NO_SOURCE if self._source_folded() else REFUSAL_BAD_RANGE)
+            self.last_op = "refused"
+            self._paint()
+            return
+        preset = self._effective_preset()
+        if preset is None:
+            self._note = _("Pick a preset first.")
+            self._paint()
+            return
+        anchor = span[0] if where == "before" else span[1]
+        self._start(self._insert(anchor, where, preset))
+
+    async def _insert(self, anchor: int, where: str, preset: bashrc.Preset) -> None:
+        if self._load_refusal():
+            return
+        built = self._authored_copy(preset)
+        plan = await asyncio.to_thread(
+            bashrc.plan_insert_block, self.text, anchor, where=where,
+            preset_id=preset.id, preset=built,
+        )
+        if not plan.ok and plan.reason == bashrc.REASON_EDITED:
+            plan = await self._offer_overwrite(
+                plan,
+                _("Hand edits INSIDE the nhsd block will be removed when the block is "
+                  "re-written at your anchor. Lines outside the block are not touched."),
+                lambda: bashrc.plan_insert_block(self.text, anchor, where=where,
+                                                 preset_id=preset.id, preset=built, force=True),
+            )
+            if plan is None:
+                return
+        if not plan.ok:
+            self._refuse(plan)
+            return
+        headline = Text.from_markup(
+            "[b]" + _word(_("Insert the managed block {where} line {line}").format(
+                where=where, line=anchor + 1)) + "[/b]"
+        )
+        warnings: list[str] = []
+        for kind, line in plan.warnings:
+            if kind == "later-ps1":
+                # Ruling C's bash-last-wins truth, stated BEFORE the write is possible:
+                warnings.append(_(
+                    "A later PS1 assignment below the block (line {line}) OVERRIDES the "
+                    "inserted prompt — bash keeps the last assignment."
+                ).format(line=line))
+        await self._confirm_and_write(plan, headline, warning_lines=warnings)
 
     async def _restore(self, backup: bashrc.Backup) -> None:
         if self._load_refusal():
@@ -585,6 +1069,7 @@ class BashrcView(Vertical):
         *,
         restore_from: Optional[bashrc.Backup] = None,
         current: Optional[str] = None,
+        warning_lines: Sequence[str] = (),
     ) -> None:
         candidate = plan.candidate
         assert candidate is not None  # every caller passes an ok plan with a candidate
@@ -601,7 +1086,7 @@ class BashrcView(Vertical):
         self._modal_open = True
         try:
             approved = await self.app.push_screen_wait(
-                ScrollReviewScreen(headline, note, diff)
+                ScrollReviewScreen(headline, note, diff, warning_lines=warning_lines)
             )
         finally:
             self._modal_open = False
@@ -698,6 +1183,13 @@ class BashrcView(Vertical):
             return bashrc.PRESETS[index]
         return None
 
+    def _effective_preset(self) -> Optional[bashrc.Preset]:
+        """The selection as it will APPLY: a built override when one exists, else the table."""
+        preset = self._selected_preset()
+        if preset is None:
+            return None
+        return self.overrides.get(preset.id, preset)
+
     def _active_preset_index(self) -> int:
         """Which preset the intact block was written from — read back from our own body line."""
         block = self.parsed.block(bashrc.PROMPT_BLOCK)
@@ -724,24 +1216,106 @@ class BashrcView(Vertical):
     def _sample_user(self) -> str:
         return os.environ.get("USER") or os.environ.get("LOGNAME") or self._path.parent.name or "user"
 
-    def _render_preview(self) -> None:
+    def _builder_state(self) -> dict:
+        """Read the builder widgets into the service's keyword shape (in-memory only)."""
+        def checkbox(widget_id: str, default: bool = False) -> bool:
+            # `.value` is the shared ToggleButton/Switch protocol on 8.2.8; reading it by the
+            # id (not by a type filter) is what lets `seg-colour` be a Switch while the
+            # segments are Checkboxes.
+            try:
+                return bool(self.query_one(f"#{widget_id}").value)
+            except Exception:
+                return default
+
+        def color(widget_id: str) -> Optional[str]:
+            try:
+                value = self.query_one(f"#{widget_id}", Select).value
+            except Exception:
+                return None
+            return value if value in {name for name, _code in bashrc.ANSI_16} else None
+
+        return {
+            "userhost": checkbox("seg-userhost", True),
+            "path": checkbox("seg-path", True),
+            "dollar": checkbox("seg-dollar", True),
+            "colour": checkbox("seg-colour", True),
+            "userhost_color": color("color-userhost"),
+            "path_color": color("color-path"),
+            "dollar_color": color("color-dollar"),
+        }
+
+    def _colour_switch_on(self) -> bool:
+        return bool(self._builder_state()["colour"])
+
+    def _build_preset(self) -> None:
+        """The ONLY commit door of the builder (ruling B): Update refreshes the OUTPUT preview
+        in real time and the file is still untouched — nothing here writes, ever, until Apply
+        walks the full pipeline. `last_op = \"built\"` is the test seam that proves it.
+        """
+        state = self._builder_state()
+        template = bashrc.builder_template(**state)
+        if not template:
+            self._note = _("Select at least one segment — nothing was built; the file was not touched.")
+            self.last_op = "refused"
+            self._paint()
+            return
         preset = self._selected_preset()
         if preset is None:
+            self._note = _("Pick a preset first.")
+            self._paint()
             return
+        # The file must tell the truth to a human grepping it: the block's `preset:` line for
+        # a BUILT template says `built: <segments>`, not the stock label the table started
+        # from. The id stays the id (the read-back in `_active_preset_index` matches on it).
+        state = {k: v for k, v in state.items() if isinstance(v, bool)}
+        self.overrides[preset.id] = bashrc.Preset(preset.id, bashrc.builder_label(**state),
+                                                  template)
+        self.last_op = "built"
+        self._note = _("Built — the Output row shows the candidate prompt. Nothing was written yet.")
+        self._paint()
+
+    def _builder_name(self) -> Text:
+        preset = self._selected_preset()
+        if preset is None:
+            return Text(_("(no preset selected)"))
+        edited = _(" (edited)") if preset.id in self.overrides else ""
+        return Text.from_markup("[b]" + _word(_("Builder: {name}")).format(
+            name=_word(preset.label)) + "[/b]" + _word(edited))
+
+    def _refresh_builder_name(self) -> None:
+        try:
+            self.query_one("#builder-name", Static).update(self._builder_name())
+        except Exception:  # pragma: no cover - pre-mount
+            pass
+
+    def _render_output(self) -> None:
+        """Push the Output row (ruling A's full-width preview) — realtime on Update, live on
+        selection; it reflects the builder's candidate, it NEVER touches the file."""
+        try:
+            self.query_one("#output", Static).update(self._output_text())
+        except Exception:  # pragma: no cover - pre-mount frames are not faults
+            pass
+
+    def _output_text(self) -> Text:
+        """The full-width Output preview (ruling A's overflow fix): rendered prompt + template."""
+        preset = self._effective_preset()
+        out = Text()
+        if preset is None:
+            out.append(_("Output: (no preset selected)"), style="dim")
+            return out
         segments = bashrc.preview_segments(
             preset.template, user=self._sample_user(), host=self._sample_host(), cwd="~/projects"
         )
-        preview = Text()
+        out.append(_("Output") + ": ", style="dim")
         for style, chunk in segments:
-            preview.append(chunk.replace("\n", " ⏎ ") if "\n" in chunk else chunk, style=style)
-        try:
-            self.query_one("#preview", Static).update(preview)
-            self.query_one("#sample", Static).update(Text.from_markup(
-                "[dim]" + _word(_("sample: user {user} · host {host} · path ~/projects")).format(
-                    user=_safe(self._sample_user()), host=_safe(self._sample_host())) + "[/dim]"
-            ))
-        except Exception:  # pragma: no cover - pre-mount / torn frames are not faults
-            pass
+            out.append(chunk.replace("\n", " ⏎ ") if "\n" in chunk else chunk, style=style)
+        compact = self.has_class("compact") or self.has_class("tiny")
+        if not compact:
+            out.append("\n")
+            out.append(_("PS1='{template}' · sample user {user} host {host}").format(
+                template=_safe(preset.template), user=_safe(self._sample_user()),
+                host=_safe(self._sample_host())), style="dim")
+        return out
 
     def _open_details(self) -> None:
         """The read-only whole-file door — also the folded source pane's replacement."""
@@ -752,7 +1326,7 @@ class BashrcView(Vertical):
         findings = [f"{finding.kind} · line {finding.line} · {_safe(finding.detail)}"
                     for finding in self.parsed.findings]
         head = Text.from_markup(
-            "[b]" + _word(_("Your {file} — nhsd never rewrites lines outside its block").format(
+            "[b]" + _word(_("Your {file} — nhsd edits your lines only when you direct it").format(
                 file=self._path.name)) + "[/b]"
         )
         note = ""
@@ -788,9 +1362,26 @@ class BashrcView(Vertical):
         if self.parsed.blocked:
             kinds = ", ".join(f"{finding.kind}@{finding.line}" for finding in self.parsed.findings[:3])
             status.append(_(" · malformed: {kinds}").format(kinds=_safe(kinds)), style="yellow")
-        if self._note:
-            status.append("\n" + _safe(self._note), style="cyan")
+        # Ruling E, persistent half: the OFF state rides the banner line itself — an operation
+        # note in the second row must never hide "there is no mouse here".
+        if mouse_note(os.environ.get("TERM", "")) == "none":
+            status.append(_(" · mouse off"), style="bold yellow")
+        second = _safe(self._note) if self._note else self._mouse_line()
+        status.append("\n" + second, style="cyan" if self._note else "dim")
         return status
+
+    def _mouse_line(self) -> str:
+        term = os.environ.get("TERM", "")
+        note = mouse_note(term)
+        if note == "none":
+            return _("mouse support is off (TERM {term} has no mouse entry) — use the keyboard "
+                     "accelerators shown").format(term=_safe(term or "unset"))
+        if note == "unknown":
+            return _("mouse support: terminfo unreadable — if clicks do nothing, use the "
+                     "accelerators shown")
+        return _("mouse: terminfo {term} reports mouse events; if clicks do nothing, your "
+                 "emulator is not forwarding them — use the accelerators shown").format(
+                     term=_safe(term))
 
     def _paint(self) -> None:
         """Push state to the widgets. Every path that mutates facts ends here; widgets diff."""
@@ -799,23 +1390,35 @@ class BashrcView(Vertical):
         try:
             self.query_one("#status", Static).update(self._status_text())
             self._render_backups()
-            self._render_preview()
-            source = self.query_one("#source", Static)
-            if self.text is None:
-                message = _REFUSALS.get(self.reason, _("The file could not be read.")) if self.reason \
-                    else _("(no file yet)")
-                source.update(Text(_safe(message), style="dim"))
-            else:
-                lines = [_safe(line) for line in self.text.splitlines()]
-                cut = lines[:SOURCE_INLINE_LINES]
-                if len(lines) > len(cut):
-                    cut.append(_("… {n} more lines (Details shows the whole file)").format(
-                        n=len(lines) - len(cut)))
-                source.update(Text("\n".join(cut)))
+            self._render_output()
+            self._refresh_builder_name()
+            self._render_source()
+            self._refresh_comment_label()
             self.query_one("#hints", Static).update(self._hints_line())
         except Exception as error:  # noqa: BLE001 - a lost frame must never raise at the user (§6)
             LOG.debug("bashrc repaint degraded: %s", error)
         self._fold()
+
+    def _render_source(self) -> None:
+        try:
+            area = self.query_one("#source", TextArea)
+        except Exception:
+            return
+        if self._shown_snapshot == self.snapshot and self.text is not None:
+            return  # same bytes: never disturb the user's cursor/selection for a note repaint
+        if self.text is None:
+            area.load_text("")
+            self._shown_snapshot = self.snapshot
+            return
+        # §9: the file is DATA — control shapes are stripped PER LINE, which preserves the
+        # line count (verified: the document splits on \n alone and CRLF rows stay 1:1), so
+        # selection rows keep indexing exactly the lines the service plans on. No truncation
+        # note is appended INSIDE the pane: a fake row would shift every line below it and
+        # silently mis-aim the line-indexed doors. The service's own 256 KiB read bound caps
+        # the load; `Details` remains the scroll viewer with BM1's line ceiling.
+        lines = [_safe(line) for line in self.text.split("\n")]
+        area.load_text("\n".join(lines))
+        self._shown_snapshot = self.snapshot
 
     def _render_backups(self) -> None:
         try:
@@ -849,4 +1452,13 @@ class BashrcView(Vertical):
                             markup=False)
 
 
-__all__ = ["BashrcView", "ScrollReviewScreen", "SOURCE_INLINE_LINES", "CHECK_TIMEOUT_SECONDS"]
+__all__ = [
+    "BashrcView", "ScrollReviewScreen", "OverwriteScreen", "SOURCE_INLINE_LINES",
+    "CHECK_TIMEOUT_SECONDS", "MIN_WINDOW", "MIN_CONTENT",
+    "layout_budget", "mouse_note",
+    "REFUSAL_UNKNOWN_PRESET", "REFUSAL_CHANGED", "REFUSAL_EDITED", "REFUSAL_HAND_AUTHORED",
+    "REFUSAL_BLOCKED", "REFUSAL_NOT_UTF8", "REFUSAL_BINARY", "REFUSAL_TOO_LARGE",
+    "REFUSAL_UNREADABLE", "REFUSAL_BACKUP", "REFUSAL_WRITE", "REFUSAL_ABSENT",
+    "REFUSAL_BAD_RANGE", "REFUSAL_INSIDE_MANAGED", "REFUSAL_FOREIGN", "REFUSAL_UNSAFE_TEMPLATE",
+    "REFUSAL_NO_SOURCE", "STATUS_LABELS",
+]

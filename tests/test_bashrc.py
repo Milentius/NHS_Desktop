@@ -528,6 +528,389 @@ class WritePipelineTest(XDGTestCase):
         self.assertEqual(path.read_text(), "live\n")
 
 
+class CommentRewordMigrationTest(unittest.TestCase):
+    """BM2 ruling C: the promise text changed; BM1-era blocks must survive that honestly.
+
+    The ownership hash is self-consistent (header over the body as written), so rewording
+    what NEW blocks say cannot retroactively flag OLD files as edited. These tests carry a
+    hand-written old-shape body — the exact BM1 sentences, frozen here as the artifact —
+    proving: intact parse, working removal, and a first-apply that migrates the comments
+    through a diff touching no other line. A second apply then noops again.
+    """
+
+    OLD_BODY = [
+        "# NHS Desktop BashRC Manager - prompt preset: plain (Plain path)",
+        "# These lines are managed by nhsd: editing them makes nhsd report this block as",
+        "# edited and refuse to overwrite it. nhsd never deletes or rewrites lines it did not write.",
+        "PS1='\\w \\$ '",
+    ]
+
+    def seed(self) -> str:
+        header = ("# BEGIN NHSD MANAGED (nhsd:bashrc:prompt; managed-by=nhsd; sha256="
+                  + bashrc.compute_hash(self.OLD_BODY) + ")")
+        return ("# user line\n" + "\n".join([header, *self.OLD_BODY,
+                                             "# END NHSD MANAGED (nhsd:bashrc:prompt)"]) + "\n")
+
+    def test_new_blocks_carry_the_two_promise_sentences(self):
+        body = bashrc.block_body(bashrc.PRESETS[0])
+        text = "\n".join(body)
+        self.assertIn("belongs to nhsd", text)
+        self.assertIn("you direct it to", text)           # the two-party promise, in the file
+        self.assertNotIn("never deletes or rewrites lines it did not write", text)
+
+    def test_old_block_is_intact_not_flagged_edited(self):
+        text = self.seed()
+        parsed = bashrc.parse_file(text)
+        block = parsed.block("prompt")
+        self.assertTrue(block.intact, "our rewording must not orphan a BM1-era block")
+        self.assertEqual(bashrc.plan_status(text), "intact")
+        self.assertEqual(parsed.findings, ())
+
+    def test_old_block_removes_through_the_normal_door(self):
+        plan = bashrc.plan_remove(self.seed())
+        self.assertTrue(plan.ok)
+        self.assertEqual(plan.action, "remove")
+        self.assertEqual(plan.candidate, "# user line\n")
+
+    def test_first_apply_migrates_comments_only_then_noops(self):
+        text = self.seed()
+        plan = bashrc.plan_apply(text, "plain")
+        self.assertTrue(plan.ok)
+        self.assertEqual(plan.action, "replace", "different body text is not a noop — it is the migration")
+        diff = bashrc.diff_lines(text, plan.candidate)
+        for line in diff:
+            if line.startswith(("+", "-")) and not line.startswith(("+++", "---")):
+                self.assertTrue(line.lstrip("+-").strip().startswith("#"),
+                                f"the migration touched a non-comment line: {line!r}")
+        self.assertIn("PS1='\\w \\$ '", plan.candidate)  # the assignment line survives, unmoved
+        again = bashrc.plan_apply(plan.candidate, "plain")
+        self.assertEqual(again.action, "noop")
+        self.assertEqual(again.candidate, plan.candidate)  # idempotent after migration
+
+
+class ForeignBlockTest(unittest.TestCase):
+    """BM2: the `NHSD-*` foreign marker family is detected conservatively, never auto-fixed."""
+
+    OWUI = ("# BEGIN NHSD-OWUI-ENV\nif [ -f x ]; then\n  . x\nfi\n# END NHSD-OWUI-ENV\n")
+
+    def test_closed_pair_spans_the_region(self):
+        spans = bashrc.foreign_spans("a\n" + self.OWUI + "b\n")
+        self.assertEqual(len(spans), 1)
+        self.assertEqual((spans[0].tag, spans[0].start, spans[0].end), ("NHSD-OWUI-ENV", 1, 5))
+
+    def test_unclosed_runs_to_end_of_file(self):
+        spans = bashrc.foreign_spans("a\n# BEGIN NHSD-X\nkept\n")
+        self.assertEqual([(s.start, s.end) for s in spans], [(1, 2)])
+
+    def test_mismatched_close_keeps_the_region_open(self):
+        spans = bashrc.foreign_spans("# BEGIN NHSD-A\nx\n# END NHSD-B\ny\n")
+        self.assertEqual([(s.tag, s.start, s.end) for s in spans], [("NHSD-A", 0, 3)])
+
+    def test_orphan_end_marks_its_own_line(self):
+        spans = bashrc.foreign_spans("a\n# END NHSD-GONE\nb\n")
+        self.assertEqual([(s.start, s.end) for s in spans], [(1, 1)])
+
+    def test_prose_markers_are_not_markers(self):
+        text = "# begin NHSD-thing\n# BEGIN nhsd-thing\n# BEGIN NHSD lower\nrun\n"
+        self.assertEqual(bashrc.foreign_spans(text), ())
+
+    def test_nhsd_own_grammars_are_not_foreign(self):
+        applied = bashrc.plan_apply(None, "plain").candidate
+        text = applied + "# BEGIN NHSD TAKEOVER (k)\nx\n# END NHSD TAKEOVER (k)\n"
+        self.assertEqual(bashrc.foreign_spans(text), ())
+
+    def test_owned_region_names_every_protected_kind(self):
+        managed = bashrc.plan_apply(None, "plain").candidate
+        self.assertEqual(bashrc.owned_region(managed, 2, 2)[0], "managed")
+        take = "# BEGIN NHSD TAKEOVER (keep)\nx\n# END NHSD TAKEOVER (keep)\n"
+        self.assertEqual(bashrc.owned_region(take, 1, 1), ("takeover", "keep"))
+        self.assertEqual(bashrc.owned_region(self.OWUI, 2, 2), ("foreign:NHSD-OWUI-ENV", "NHSD-OWUI-ENV"))
+        self.assertIsNone(bashrc.owned_region(self.OWUI, 5, 5))  # END line is inside the span
+        self.assertIsNone(bashrc.owned_region("free\nlines\n", 0, 1))
+
+
+class BuilderTest(unittest.TestCase):
+    """BM2 ruling B: the closed segment grammar — nothing it emits can execute, ever."""
+
+    def test_only_the_classic_16_exist_in_the_table(self):
+        self.assertEqual(len(bashrc.ANSI_16), 16)
+        self.assertEqual(len({name for name, _code in bashrc.ANSI_16}), 16)
+        codes = {code for _name, code in bashrc.ANSI_16}
+        self.assertTrue(codes <= {str(c) for c in list(range(30, 38)) + list(range(90, 98))},
+                        "no 256-colour or truecolour shapes are reachable from the table")
+
+    def test_every_combination_is_safe_data(self):
+        # 2^4 segment/colour flags x (16 colours + default)^3: the whole generator surface.
+        names = [name for name, _code in bashrc.ANSI_16] + [None]
+        for userhost in (False, True):
+            for path in (False, True):
+                for dollar in (False, True):
+                    for colour in (False, True):
+                        if not colour and names is not None and dollar:
+                            pass  # colour off: dropdown values must not leak codes either
+                        for uh in names:
+                            for pw in names:
+                                for dl in names:
+                                    template = bashrc.builder_template(
+                                        userhost=userhost, path=path, dollar=dollar,
+                                        colour=colour, userhost_color=uh, path_color=pw,
+                                        dollar_color=dl)
+                                    if not (userhost or path or dollar):
+                                        self.assertEqual(template, "")
+                                        continue
+                                    self.assertTrue(bashrc.template_is_safe(template))
+                                    self.assertNotIn("$(", template)
+                                    self.assertNotIn("`", template)
+                                    if not colour:
+                                        self.assertNotIn("\\e[", template,
+                                                         "colour OFF must emit no codes at all")
+                                    if uh and userhost and colour:
+                                        self.assertIn("\\u@\\h", template)
+
+    def test_segment_grammar(self):
+        self.assertEqual(bashrc.builder_template(userhost=True, path=True, dollar=True),
+                         r"\u@\h:\w \$ ")
+        self.assertEqual(bashrc.builder_template(path=True, dollar=True), r"\w \$ ")
+        self.assertEqual(bashrc.builder_template(userhost=True), r"\u@\h ")  # colon only between
+        self.assertEqual(bashrc.builder_template(userhost=True, dollar=True), r"\u@\h \$ ")
+        built = bashrc.builder_template(userhost=True, colour=True, userhost_color="bright green")
+        self.assertEqual(built, r"\[\e[0;92m\]\u@\h\[\e[0m\] ")
+
+    def test_unknown_colour_name_degrades_to_plain_segment(self):
+        built = bashrc.builder_template(path=True, colour=True, path_color="neon pink")
+        self.assertEqual(built, r"\w ")  # never invented styling, never dropped text
+
+    def test_generated_template_previews_and_writes_as_preset(self):
+        template = bashrc.builder_template(userhost=True, path=True, dollar=True, colour=True,
+                                           userhost_color="green", path_color="blue")
+        custom = bashrc.Preset("userhost", bashrc.builder_label(userhost=True, path=True,
+                                                                dollar=True, colour=True), template)
+        rendered = bashrc.preview_text(custom.template, user="mi", host="sol", cwd="~/p")
+        self.assertEqual(rendered, "mi@sol:~/p $ ")
+        plan = bashrc.plan_apply("# u\n", custom.id, preset=custom)
+        self.assertTrue(plan.ok)
+        self.assertIn("PS1='" + template + "'", plan.candidate)
+        self.assertEqual(bashrc.plan_status(plan.candidate), "intact")
+
+    def test_unsafe_template_refuses_and_proves_no_substitution_ran(self):
+        marker = Path(tempfile.gettempdir()) / "nhsd-builder-probe-should-not-exist"
+        hostile = bashrc.Preset("userhost", "x", f"\\w $(touch {marker}) ")
+        self.assertFalse(bashrc.template_is_safe(hostile.template))
+        plan = bashrc.plan_apply("# u\n", "userhost", preset=hostile)
+        self.assertFalse(plan.ok)
+        self.assertEqual(plan.reason, bashrc.REASON_UNSAFE_TEMPLATE)
+        self.assertFalse(marker.exists())  # BM1's probe, re-aimed at the builder's door
+
+    def test_apostrophe_is_refused_not_quoted_around(self):
+        plan = bashrc.plan_apply("# u\n", "userhost", preset=bashrc.Preset("userhost", "x", r"it's $PWD "))
+        self.assertEqual(plan.reason, bashrc.REASON_UNSAFE_TEMPLATE)
+
+    def test_builder_label_lists_segments_only(self):
+        self.assertEqual(bashrc.builder_label(userhost=True, path=True, dollar=True, colour=True),
+                         "built: user@host+path+dollar+colour")
+        self.assertEqual(bashrc.builder_label(path=True), "built: path")
+
+    def test_bright_preview_styles_resolve(self):
+        segments = bashrc.preview_segments(r"\[\e[0;94m\]\w\[\e[0m\]", user="u", host="h", cwd="~/p")
+        self.assertIn(("bright blue", "~/p"), segments)
+
+
+class UserLineCommentPlanTest(unittest.TestCase):
+    """BM2 ruling C: the comment door — whole lines, verbatim bytes, guarded by ownership."""
+
+    def test_round_trip_is_byte_exact_including_crlf(self):
+        src = "cmd1\n  cmd2\r\ncmd3\n"
+        done = bashrc.plan_user_comment(src, 0, 2, comment=True)
+        self.assertTrue(done.ok)
+        self.assertEqual(done.action, "comment")
+        self.assertEqual(done.candidate, "#cmd1\n#  cmd2\r\n#cmd3\n")
+        back = bashrc.plan_user_comment(done.candidate, 0, 2, comment=False)
+        self.assertEqual(back.candidate, src)
+        self.assertEqual(back.action, "uncomment")
+
+    def test_blank_lines_are_never_written_on(self):
+        src = "a\n\n\n b\n"
+        plan = bashrc.plan_user_comment(src, 0, 3, comment=True)
+        self.assertEqual(plan.candidate, "#a\n\n\n# b\n")
+
+    def test_already_commented_region_is_a_honest_noop(self):
+        src = "# a\n#b\n"
+        plan = bashrc.plan_user_comment(src, 0, 1, comment=True)
+        self.assertTrue(plan.ok)
+        self.assertEqual((plan.action, plan.reason), ("noop", bashrc.REASON_NOTHING))
+        # mixed: only the bare line changes
+        plan2 = bashrc.plan_user_comment("# a\nb\n", 0, 1, comment=True)
+        self.assertEqual(plan2.candidate, "# a\n#b\n")
+
+    def test_uncomment_leaves_untouched_what_is_not_a_comment(self):
+        plan = bashrc.plan_user_comment("run\nkeep\n", 0, 1, comment=False)
+        self.assertEqual((plan.action, plan.reason), ("noop", bashrc.REASON_NOTHING))
+        partial = bashrc.plan_user_comment("run\n#keep\n", 0, 1, comment=False)
+        self.assertEqual(partial.candidate, "run\nkeep\n")
+
+    def test_every_protected_region_refuses_by_name(self):
+        managed = bashrc.plan_apply(None, "plain").candidate
+        inner = managed.splitlines().index("PS1='\\w \\$ '")
+        self.assertEqual(bashrc.plan_user_comment(managed, inner, inner, True).reason,
+                         bashrc.REASON_INSIDE_MANAGED)
+        owui = "x\n# BEGIN NHSD-OWUI-ENV\nexport A=1\n# END NHSD-OWUI-ENV\n"
+        self.assertEqual(bashrc.plan_user_comment(owui, 2, 2, True).reason,
+                         bashrc.REASON_FOREIGN_BLOCK)
+        take = "# BEGIN NHSD TAKEOVER (k)\nx\n# END NHSD TAKEOVER (k)\n"
+        self.assertEqual(bashrc.plan_user_comment(take, 1, 1, False).reason,
+                         bashrc.REASON_FOREIGN_BLOCK)
+
+    def test_range_and_load_refusals_change_nothing(self):
+        self.assertEqual(bashrc.plan_user_comment(None, 0, 1, True).reason, bashrc.REASON_ABSENT)
+        self.assertEqual(bashrc.plan_user_comment("a\n", 1, 0, True).reason, bashrc.REASON_BAD_RANGE)
+        self.assertEqual(bashrc.plan_user_comment("a\n", 0, 9, True).reason, bashrc.REASON_BAD_RANGE)
+        big = "x" * (bashrc.MAX_FILE_BYTES + 1)
+        self.assertEqual(bashrc.plan_user_comment(big, 0, 0, True).reason, bashrc.REASON_TOO_LARGE)
+
+    def test_a_line_touching_the_block_boundary_refuses(self):
+        applied = "top\n" + bashrc.plan_apply(None, "plain").candidate
+        first = next(i for i, line in enumerate(applied.splitlines())
+                     if line.startswith("# BEGIN NHSD MANAGED"))
+        self.assertEqual(bashrc.plan_user_comment(applied, first - 1, first, True).reason,
+                         bashrc.REASON_INSIDE_MANAGED)
+        # the user line just ABOVE the block is plain: allowed, and it is exactly that line
+        ok = bashrc.plan_user_comment(applied, first - 1, first - 1, True)
+        self.assertEqual(ok.action, "comment")
+
+    def test_no_force_parameter_exists_on_the_user_line_door(self):
+        # The scope guard is structural, not a default: forcing foreign/managed lines is not
+        # even expressible against this planner (ruling C/F: foreign blocks untouchable here).
+        with self.assertRaises(TypeError):
+            bashrc.plan_user_comment("a\n", 0, 0, True, force=True)
+
+
+class InsertPlanTest(unittest.TestCase):
+    """BM2 ruling C: insert-before/after at the user's chosen line — as a single moved block."""
+
+    SEED = 'PS1="\\u@\\h:x"\nalias ll="ls -l"\nexport EDITOR=vim\n'
+
+    def insert(self, text, line, *, where, **kw):
+        kw.setdefault("preset_id", "plain")
+        return bashrc.plan_insert_block(text, line, where=where, **kw)
+
+    def test_before_and_after_land_where_the_selection_says(self):
+        before = self.insert(self.SEED, 1, where="before")
+        self.assertTrue(before.ok)
+        lines = before.candidate.splitlines()
+        self.assertTrue(lines[1].startswith("# BEGIN NHSD MANAGED"))
+        after = self.insert(self.SEED, 1, where="after")
+        self.assertTrue(after.candidate.splitlines()[2].startswith("# BEGIN NHSD MANAGED"))
+
+    def test_other_lines_survive_verbatim(self):
+        plan = self.insert(self.SEED, 2, where="after")
+        for line in ('PS1="\\u@\\h:x"', 'alias ll="ls -l"', "export EDITOR=vim"):
+            self.assertIn(line, plan.candidate.splitlines())
+
+    def test_existing_block_is_moved_never_stacked(self):
+        applied = bashrc.plan_apply(self.SEED, "plain").candidate  # block appended at end
+        moved = self.insert(applied, 0, where="before")
+        self.assertTrue(moved.ok, moved.reason)
+        self.assertEqual(moved.candidate.count("# BEGIN NHSD MANAGED"), 1)
+        self.assertEqual(moved.candidate.count("# END NHSD MANAGED"), 1)
+        self.assertTrue(moved.candidate.startswith("# BEGIN NHSD MANAGED"), "now at the anchor")
+        for line in ('PS1="\\u@\\h:x"', 'alias ll="ls -l"', "export EDITOR=vim"):
+            self.assertIn(line, moved.candidate.splitlines())
+
+    def test_last_wins_assignment_below_warns_with_line_numbers(self):
+        # The block goes ABOVE a user PS1: bash will keep the user's later assignment.
+        plan = self.insert(self.SEED, 0, where="before")
+        self.assertEqual([kind for kind, _n in plan.warnings], ["later-ps1"])
+        below = plan.warnings[0][1]
+        self.assertEqual(plan.candidate.splitlines()[below - 1], 'PS1="\\u@\\h:x"')
+        # The block BELOW every assignment: no warning (ours is last).
+        self.assertEqual(self.insert(self.SEED, 2, where="after").warnings, ())
+        # An `export PS1=` spelling is caught too: the block (8 lines in BM2) moves it below us
+        exported = "export PS1='\\w'\nline\n"
+        block_lines = len(bashrc.render_block("prompt", bashrc.PRESETS[0]))
+        self.assertEqual(self.insert(exported, 0, where="before").warnings,
+                         (("later-ps1", block_lines + 1),))
+
+    def test_anchor_inside_protected_regions_refuses(self):
+        owui = "# BEGIN NHSD-OWUI-ENV\nexport A=1\n# END NHSD-OWUI-ENV\nb\n"
+        self.assertEqual(self.insert(owui, 1, where="before").reason, bashrc.REASON_FOREIGN_BLOCK)
+        managed = bashrc.plan_apply(None, "plain").candidate
+        inner = managed.splitlines().index("PS1='\\w \\$ '")
+        self.assertEqual(self.insert(managed, inner, where="before").reason,
+                         bashrc.REASON_INSIDE_MANAGED)
+
+    def test_hand_author_header_never_forceable(self):
+        text = "# BEGIN NHSD MANAGED (nhsd:bashrc:prompt)\necho mine\n# END NHSD MANAGED (nhsd:bashrc:prompt)\nb\n"
+        refusal = self.insert(text, 3, where="after")
+        self.assertEqual(refusal.reason, bashrc.REASON_HAND_AUTHORED)
+        forced = self.insert(text, 3, where="after", force=True)
+        self.assertEqual(forced.reason, bashrc.REASON_HAND_AUTHORED)  # overrule does NOT reach
+
+    def test_edited_block_refuses_unless_forced_and_foreign_still_blocked(self):
+        applied = bashrc.plan_apply(self.SEED, "plain").candidate
+        tampered = applied.replace("PS1='\\w \\$ '", "PS1='oops")
+        self.assertEqual(self.insert(tampered, 0, where="before").reason, bashrc.REASON_EDITED)
+        forced = self.insert(tampered, 0, where="before", force=True)
+        self.assertTrue(forced.ok)
+        self.assertEqual(forced.candidate.count("# BEGIN NHSD MANAGED"), 1)
+        # even with force, the foreign blacklist holds: the OWUI block survives untouched
+        owui_file = "# BEGIN NHSD-OWUI-ENV\nexport A=1\n# END NHSD-OWUI-ENV\n" + applied
+        self.assertEqual(self.insert(owui_file, 1, where="after").reason,
+                         bashrc.REASON_FOREIGN_BLOCK)
+        away = self.insert(owui_file, 4, where="after")  # user line after everything: allowed
+        self.assertTrue(away.ok)
+        self.assertIn("# BEGIN NHSD-OWUI-ENV", away.candidate)  # the blacklisted bytes ride whole
+
+    def test_blocked_marker_graph_refuses_the_move(self):
+        broken = bashrc.plan_apply(self.SEED, "plain").candidate.replace(
+            "# END NHSD MANAGED (nhsd:bashrc:prompt)", "")
+        self.assertEqual(self.insert(broken, 0, where="before").reason, bashrc.REASON_BLOCKED_FILE)
+
+    def test_degenerate_inputs_refuse(self):
+        self.assertEqual(self.insert(None, 0, where="before").action, "create")
+        self.assertEqual(self.insert(self.SEED, 0, where="sideways").reason, bashrc.REASON_BAD_RANGE)
+        self.assertEqual(self.insert(self.SEED, 0, where="before", preset_id="nope").reason,
+                         bashrc.REASON_UNKNOWN_PRESET)
+        hostile = bashrc.Preset("plain", "x", "$(touch /tmp/nope) ")
+        self.assertEqual(self.insert(self.SEED, 0, where="before", preset=hostile).reason,
+                         bashrc.REASON_UNSAFE_TEMPLATE)
+
+
+class ForceDoorTest(unittest.TestCase):
+    """BM2 ruling D: Overwrite is per-action and ours-only — the defaults change nothing."""
+
+    def edited_file(self) -> str:
+        applied = bashrc.plan_apply("# user\n", "plain").candidate
+        return applied.replace("PS1='\\w \\$ '", "PS1='oops")
+
+    def test_default_behaviour_is_untouched(self):
+        text = self.edited_file()
+        self.assertEqual(bashrc.plan_apply(text, "plain").reason, bashrc.REASON_EDITED)
+        self.assertEqual(bashrc.plan_remove(text).reason, bashrc.REASON_EDITED)
+
+    def test_force_replaces_our_own_edited_block(self):
+        plan = bashrc.plan_apply(self.edited_file(), "color", force=True)
+        self.assertTrue(plan.ok)
+        self.assertEqual(plan.action, "replace")
+        self.assertIn(bashrc.PRESETS[3].template, plan.candidate)
+
+    def test_force_cannot_cross_the_hand_author_or_agent_lines(self):
+        hand = "# BEGIN NHSD MANAGED (nhsd:bashrc:prompt)\necho mine\n# END NHSD MANAGED (nhsd:bashrc:prompt)\n"
+        self.assertEqual(bashrc.plan_apply(hand, "plain", force=True).reason,
+                         bashrc.REASON_HAND_AUTHORED)
+        body = ["PS1='f'"]
+        foreign = ("# BEGIN NHSD MANAGED (nhsd:bashrc:prompt; managed-by=othership; sha256="
+                   + bashrc.compute_hash(body) + ")\nPS1='f'\n"
+                   + "# END NHSD MANAGED (nhsd:bashrc:prompt)\n")
+        self.assertEqual(bashrc.plan_apply(foreign, "plain", force=True).reason,
+                         bashrc.REASON_HAND_AUTHORED)
+        self.assertEqual(bashrc.plan_remove(foreign, force=True).reason,
+                         bashrc.REASON_HAND_AUTHORED)
+
+    def test_forced_candidate_still_round_trips_the_parser(self):
+        plan = bashrc.plan_apply(self.edited_file(), "color", force=True)
+        self.assertEqual(bashrc.plan_status(plan.candidate), "intact")
+
+
 class TempFileTest(XDGTestCase):
     """The syntax-check seam: argv data out, throwaway file in, nothing left behind."""
 
