@@ -28,8 +28,10 @@ pins for the Control Panel.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tempfile
+import time
 import unittest
 from contextlib import suppress
 from pathlib import Path
@@ -57,7 +59,7 @@ from nhsd.apps.bashrc.view import (
 )
 from nhsd.services import bashrc
 from nhsd.util.i18n import _
-from nhsd.widgets.dialog import ChoiceScreen
+from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen
 from tests.helpers import wait_until
 
 
@@ -75,6 +77,10 @@ def isolated_env(root: Path) -> dict[str, str]:
 
 
 SEED = '# Debian default, earlier PS1 wins nothing\nPS1="\\u@\\h:\\w\\$ "\nalias ll="ls -l"\n'
+
+#: The bytes `wm/window.py:Window.title_marker` paints for an ACTIVE window (`○` is an inactive
+#: one). Wire-visible proof that the WM handed this window the keyboard — the pty legs wait on it.
+ACTIVE_WINDOW = "●".encode()
 
 
 def plain_block() -> str:
@@ -123,10 +129,16 @@ class BashrcSpecTest(unittest.TestCase):
         for this app), and ctrl+letter is a control byte. f12 is app-local — the editor binds
         the same key in its own focus subtree, and Textual only consults bindings above the
         focused widget, so two windows can never hear each other.
+
+        BM3 retarget (named, strength kept): the set grows to NINE with `ctrl+s`, the Save door
+        (owner ruling BM3-c — C2 R1 freed it at desktop level, and no widget mounted here binds
+        it). Both extra clauses still bite: ctrl+s is a single control byte (0x13, proven on a
+        real pty in `BashrcSaveKeysPtyTest`, not just in this table), and it is `priority` like
+        every other door, so the source `TextArea` can never eat it.
         """
         self.assertEqual(
             {binding.key for binding in BashrcView.BINDINGS},
-            {"f7", "ctrl+d", "ctrl+l", "ctrl+y", "f12", "ctrl+g", "ctrl+f", "ctrl+o"},
+            {"f7", "ctrl+d", "ctrl+l", "ctrl+y", "f12", "ctrl+g", "ctrl+f", "ctrl+o", "ctrl+s"},
             "BashRC keys are exactly the measured-free classic-wire set (view module docstring)",
         )
         for binding in BashrcView.BINDINGS:
@@ -748,28 +760,42 @@ class DesktopBashrcTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(description, text)  # descriptions come from the Binding objects
 
     async def test_a_binding_removed_from_the_class_leaves_the_strip(self) -> None:
-        """Derivation proof: unbind and the strip follows with no edit to the view (BM2 set)."""
+        """Derivation proof: unbind and the strip follows with no edit to the view (BM2 set,
+        BM3 retarget: the surviving set grows by the one new door, `ctrl+s`)."""
         kept = [binding for binding in BashrcView.BINDINGS if binding.key != "ctrl+y"]
         self.assertLess(len(kept), len(BashrcView.BINDINGS))
         with mock.patch.object(BashrcView, "BINDINGS", kept):
             rows = BashrcView.hints()
         keys = {key for key, _what in rows}
         self.assertNotIn("ctrl+y", keys)
-        self.assertEqual({"f7", "ctrl+d", "ctrl+l", "f12", "ctrl+g", "ctrl+f", "ctrl+o"}, keys,
+        self.assertEqual({"f7", "ctrl+d", "ctrl+l", "f12", "ctrl+g", "ctrl+f", "ctrl+o", "ctrl+s"}, keys,
                          "the surviving rows ride along")
         self.assertIn("Apply", " ".join(what for _key, what in rows))
 
     async def test_the_menu_bar_items_are_existing_doors(self) -> None:
         """§1's menu rule (the editor's, adopted whole): every row names an action this view
         already has, its chord comes from the live BINDINGS, and every chordless row has a
-        button twin — no affordance is mouse-only (ruling A's keyboard-everywhere clause)."""
+        button twin — no affordance is mouse-only (ruling A's keyboard-everywhere clause).
+
+        BM3 retarget (named, strength KEPT — the promise is proven harder, not softer): the File
+        menu grew two rows. `save_presets` arrives CHORDED (ctrl+s, so it takes the existing
+        chord clause unchanged); `restore_presets` has no chord and no button, because BM3 rules
+        only one key and §2's floor has no spare button row. The guard's actual promise — no
+        affordance is mouse-only — is therefore pinned at its source instead of by proxy:
+        `SHEET_ONLY` is asserted by EQUALITY (a second such row needs a named decision here), and
+        `test_the_menu_sheet_reaches_the_save_and_restore_doors_by_keyboard` drives f12 → down →
+        enter through the real widget and lands on BOTH confirm doors. A row that cannot be walked
+        to by keyboard now fails a test that did not exist before.
+        """
         view = await self._open()
         keys = {b.key for b in BashrcView.BINDINGS}
         twins = {"apply_preset": "apply", "remove_block": "remove", "reload_file": "reload",
                  "restore_backup": "restore", "toggle_comment": "comment",
                  "insert_before": "before", "insert_after": "after", "show_details": "details"}
+        sheet_only = {"restore_presets"}  # BM3: keyboard route is the sheet itself, proven by name
         tables = view._menu_tables()
         self.assertEqual([title for title, _items in tables], ["File", "Edit", "View"])
+        chordless = set()
         for _title, items in tables:
             for action, _label, chord, target in items:
                 self.assertEqual(target, "view")
@@ -778,9 +804,55 @@ class DesktopBashrcTest(unittest.IsolatedAsyncioTestCase):
                 if chord:
                     self.assertIn(chord, keys, f"menu advertises {chord!r} the bindings never claim")
                 else:
-                    self.assertIn(action, twins, f"chordless row {action!r} lacks a button twin")
+                    chordless.add(action)
+                    self.assertIn(action, set(twins) | sheet_only,
+                                  f"chordless row {action!r} has neither a button twin nor a name")
+        self.assertEqual(chordless, {"show_details"} | sheet_only,
+                         "the chordless-row list is exactly the named two, no more")
         for action, button_id in twins.items():
             self.assertTrue(view.query_one(f"#{button_id}"), f"twin button #{button_id} absent")
+
+    async def test_the_menu_sheet_reaches_the_save_and_restore_doors_by_keyboard(self) -> None:
+        """BM3's half of the menu guard: the two config doors are WALKABLE, not clickable-only.
+
+        f12 opens the bar, `down` moves the sheet cursor, `enter` runs the row through the same
+        one executor a chord uses (`_run_menu_item` → `shell.actions.run`). The File rows in table
+        order are Apply/Remove/Reload/Restore/Save presets.../Restore built-ins..., so four downs
+        from the top lands on Save presets and a fifth on Restore built-ins; each must raise the
+        config confirm, and declining it must write nothing to the config file AND nothing to
+        `.bashrc` (ruling BM3-a: the doors are separate, the file is not touched by a save).
+        """
+        view = await self._open()
+        config_file = self.app.screen.context.config_service.path
+        before = config_file.read_bytes() if config_file.exists() else b""
+        raw = self.file.read_bytes()
+        # Dirty the working set first (an Update commit): the Save door confirms a CHANGE, and a
+        # clean window answers "Nothing to save" without a dialog — which is its own pin below.
+        view.query_one("#seg-dollar").value = False
+        await self.pilot.pause()
+        await self.pilot.click("#update")
+        self.assertTrue(await wait_until(lambda: view.last_op == "built", self.pilot, timeout=10),
+                        view._note)
+        for presses, needle in ((4, "changed preset override"), (5, "Discard your edited presets")):
+            await self.pilot.press("f12")
+            self.assertTrue(await wait_until(lambda: view._menubar.is_open, self.pilot, timeout=5))
+            for _ in range(presses):
+                await self.pilot.press("down")
+            await self.pilot.press("enter")
+            self.assertTrue(
+                await wait_until(lambda: isinstance(self.app.screen, ConfirmScreen),
+                                 self.pilot, timeout=10),
+                f"the sheet row after {presses} downs opened no confirm",
+            )
+            painted = " ".join(shown(widget) for widget in self.app.screen.query(Static))
+            self.assertIn(needle, painted, f"the {presses}-down row did not open its own question")
+            await self.pilot.press("n")
+            self.assertTrue(await wait_until(lambda: view.last_save == "cancel", self.pilot, timeout=10),
+                            view._note)
+            self.assertEqual(self.file.read_bytes(), raw, "a declined config door touched .bashrc")
+            self.assertEqual((config_file.read_bytes() if config_file.exists() else b""), before,
+                             "a declined config door touched config.json")
+        self.assertFalse(view._menubar.is_open, "close first, act second (the editor's order)")
 
     async def test_the_menu_bar_opens_by_key_and_runs_its_first_item(self) -> None:
         """f12 (plain wire byte ESC[24~, the editor's measured door) opens the strip; enter on
@@ -967,8 +1039,15 @@ class BareMountTest(unittest.IsolatedAsyncioTestCase):
                  _("Comment"): "comment", _("Insert block before"): "before",
                  _("Insert block after"): "after"}
         described = {binding.description: binding for binding in BashrcView.BINDINGS}
-        self.assertEqual(set(keyed), set(described) - {_("Menu bar")},
-                         "binding descriptions unchanged (f12 is the strip's own door)")
+        # BM3 retarget (named, strength kept): the exemption set grows from one name to two.
+        # `f12`/Menu bar has never had a button (the bar row IS its control); `Save presets` is the
+        # keyed door whose control is the File menu ROW plus its button-less chord, and that route is
+        # pinned by `test_the_menu_sheet_reaches_the_save_and_restore_doors_by_keyboard` and by the
+        # nine-key set pin above. The nine-button equality itself is UNCHANGED — no label moved, no
+        # twin was dropped; only the list of bindings that are not buttons grew, by one named entry.
+        no_button = {_("Menu bar"), _("Save presets")}
+        self.assertEqual(set(keyed), set(described) - no_button,
+                         "binding descriptions unchanged (f12 and ctrl+s are the strip's own doors)")
         self.assertTrue(all(labels.values()), "no blank label anywhere")
 
     async def test_the_builder_labels_paint_at_the_floor(self) -> None:
@@ -1063,6 +1142,26 @@ class SentenceAndBudgetTest(unittest.TestCase):
         self.assertEqual(MIN_CONTENT, (MIN_WINDOW[0] - CHROME_COLS, MIN_WINDOW[1] - CHROME_ROWS))
 
 
+def pty_wait_until(pty, needles, timeout: float) -> bool:
+    """The pty form of `tests.helpers.wait_until`: poll the WIRE until every fact painted.
+
+    `needles` are byte-needles searched in the escape-stripped stream (the same diff-aware read
+    `_PtyNhsd.wait_for_text` uses), and the leg proceeds the moment the whole conjunction is
+    true — a condition, never a fixed settle. This exists because a real pty boot has no
+    observable clock: the window composes, the WM hands the keyboard over through `call_later`
+    (`wm/manager.py:_keyboard_focus`), and the mount reload paints its first honest frame from
+    disk at three different instants. Sleeping a number for all three is what made the leg
+    load-sensitive; waiting for the frames themselves is not.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pty.pump(0.05)
+        text = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", bytes(pty.out))
+        if all(needle in text for needle in needles):
+            return True
+    return False
+
+
 class BashrcKeysPtyTest(unittest.TestCase):
     """The BM2 keys over a REAL pty at TERM=xterm (the `MenuBarPtyTest` standard of proof):
     raw `ESC[18~` (f7), `ESC[24~` (f12), `0x07` (ctrl+g) and `0x06` (ctrl+f) drive the shipped
@@ -1090,6 +1189,23 @@ class BashrcKeysPtyTest(unittest.TestCase):
             pty.write(b"\r")
             self.assertTrue(pty.wait_for_text(b"block: absent", 10.0),
                             "the BashRC window never painted its status")
+            # BM3 harness fix (2026-12-18, the isolation race the report's §9 finding 3 records):
+            # the line above proves NOTHING about readiness. `block: absent` is painted at COMPOSE
+            # from `text=None` (`view.py:compose` → `_status_text`, which answers
+            # `plan_status(None)` = absent before a single byte is read), and the mount reload is
+            # still in flight — so the raw f7 below used to land while `_busy` was True, where
+            # `_start` refuses it with "Busy — one operation at a time." Measured on this box: 2 of
+            # 6 isolated legs died exactly that way, and the pre-BM3 control tree failed 4 of 7 —
+            # pre-existing and load-sensitive. Wait instead for the facts the leg actually depends
+            # on: the WM's ACTIVE marker (`Window.title_marker`, set by `wm.focus`), and the first
+            # paint made FROM DISK — the seed line in the source pane, which only the reload's own
+            # `_paint()` can put on the wire, and which runs after `_busy` drops and after the
+            # queued `_keyboard_focus` handed the window the keyboard. A condition, not a settle.
+            self.assertTrue(
+                pty_wait_until(pty, (ACTIVE_WINDOW, b"# pty seed"), 20.0),
+                "the BashRC window never finished booting: no active marker, or no first paint "
+                "off disk (the mount reload never completed)",
+            )
             pty.out.clear()
             pty.write(b"\x1b[18~")                   # ESC[18~ — f7 on the classic wire
             self.assertTrue(pty.wait_for_text(b"y/enter apply", 8.0),
@@ -1139,6 +1255,481 @@ class BashrcKeysPtyTest(unittest.TestCase):
                              "a wire Enter fired the insert door")
             self.assertEqual((root / ".bashrc").read_text(encoding="utf-8"),
                              "# after-reload-marker\n")
+        finally:
+            rc = pty.close()
+        self.assertEqual(rc, 0, "the pty session exited unhealthy")
+
+
+class PresetPersistenceTest(unittest.IsolatedAsyncioTestCase):
+    """BM3: the config half of the window — read at mount, written only through the Save door.
+
+    Same sandbox discipline as `DesktopBashrcTest` (throwaway `$HOME`/XDG, the real `~/.bashrc`
+    never in reach). The live map is seeded on `context.config.bashrc.overrides` — the object the
+    window reads at mount, which is exactly what the launch path and the presets applier both hand
+    in — and the WRITE side is checked against the sandbox's own `config.json`, so the door is
+    proven to persist, not merely to mutate memory. Every test here also pins the promise the
+    rulings hinge on: saving presets never touches `.bashrc` and never runs `bash -n`.
+    """
+
+    size = (100, 30)
+    seed = SEED
+    GOOD = ("userhost=1;path=1;dollar=1;colour=1;userhost_color=green;path_color=blue;"
+            "dollar_color=default")
+
+    async def asyncSetUp(self) -> None:
+        if shutil.which(bashrc.BASH) is None:  # pragma: no cover - a box with no bash
+            self.skipTest("no bash on this box: the syntax gate cannot run")
+        self._tmp = tempfile.mkdtemp(prefix="nhsd-bm3-app-")
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        root = Path(self._tmp)
+        self.home = root / "home"
+        self.home.mkdir()
+        self.file = self.home / ".bashrc"
+        if self.seed is not None:
+            self.file.write_text(self.seed, encoding="utf-8")
+        self._patches = mock.patch.dict(os.environ, isolated_env(root), clear=False)
+        self._patches.start()
+        self.addCleanup(self._patches.stop)
+        self.app = NhsdApp()
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.addAsyncCleanup(self._close)
+
+    async def _close(self) -> None:
+        with suppress(Exception):
+            await self._session.__aexit__(None, None, None)
+
+    async def _open(self, overrides: dict | None = None) -> BashrcView:
+        if overrides is not None:
+            self.app.screen.context.config.bashrc.overrides = dict(overrides)
+        await self.app.screen.context.open_app("bashrc")
+        await self.pilot.pause()
+        record = self.app.screen.window_manager.record_for_app("bashrc")
+        view = record.content
+        self.assertIsInstance(view, BashrcView)
+        self.assertTrue(await wait_until(lambda: view.last_op == "reload", self.pilot, timeout=10))
+        return view
+
+    def _config_file(self) -> Path:
+        return self.app.screen.context.config_service.path
+
+    def _written(self) -> dict:
+        import json
+        return json.loads(self._config_file().read_text(encoding="utf-8"))
+
+    async def _answer(self, key: str = "y") -> None:
+        self.assertTrue(
+            await wait_until(lambda: isinstance(self.app.screen, ConfirmScreen), self.pilot,
+                             timeout=10),
+            f"the confirm door never opened ({self.app.screen.__class__.__name__})",
+        )
+        await self.pilot.press(key)
+        await self.pilot.pause()
+
+    async def _dirty(self, view: BashrcView) -> None:
+        """One honest builder edit: toggle a segment and commit with Update (no file write)."""
+        view.query_one("#seg-dollar").value = False
+        await self.pilot.pause()
+        await self.pilot.click("#update")
+        self.assertTrue(await wait_until(lambda: view.last_op == "built", self.pilot, timeout=10),
+                        view._note)
+
+    # -- reading at mount -------------------------------------------------------------------------
+
+    async def test_mount_applies_saved_overrides(self) -> None:
+        view = await self._open({"slim": self.GOOD})
+        state = bashrc.override_state_from_str(self.GOOD)
+        built = bashrc.builder_template(**state)
+        self.assertIn("slim", view.overrides, "a saved override did not arrive at mount")
+        self.assertEqual(view.overrides["slim"].template, built)
+        self.assertEqual(view.overrides["slim"].label,
+                         bashrc.builder_label(userhost=True, path=True, dollar=True, colour=True))
+        self.assertEqual(view.saved_map, {"slim": self.GOOD})
+        self.assertEqual(view.pending_map, {"slim": self.GOOD})
+        self.assertEqual(view.unsaved_count(), 0, "what was just read is not an unsaved edit")
+        # and it is the override that APPLY uses, not the table:
+        view.query_one("#presets").highlighted = 4  # slim
+        await self.pilot.pause()
+        self.assertEqual(view._effective_preset().template, built)
+        self.assertIsNotNone(view._authored_copy(view._effective_preset()),
+                             "a saved preset must reach the planner as an explicit object")
+
+    async def test_mount_drops_invalid_entries_and_names_them(self) -> None:
+        """The second door: a map that reached the live object without passing `validate`."""
+        view = await self._open({"slim": self.GOOD, "plain": "userhost=1", "ghost": self.GOOD})
+        self.assertEqual(sorted(view.overrides), ["slim"], "the bad entries survived")
+        self.assertEqual(sorted(view.saved_map), ["slim"])
+        self.assertIn("plain", view._note)
+        self.assertIn("ghost", view._note)
+        self.assertIn("skipped", view._note)
+        self.assertEqual(view.notes, [view._note], "the refusal never reached the report route")
+
+    async def test_no_live_reload_of_config_edits_after_mount(self) -> None:
+        """Ruling BM3-d, pinned: the map is read ONCE. An external edit lands on the next open."""
+        view = await self._open({"slim": self.GOOD})
+        config = self.app.screen.context.config
+        config.bashrc.overrides["plain"] = self.GOOD
+        await self.pilot.pause()
+        self.assertNotIn("plain", view.overrides, "the window reloaded a config edit live")
+        self.assertEqual(view.unsaved_count(), 0, "an outside edit invented an unsaved state")
+        # and the NEXT window does see it — the ruling's other half, through the real close door:
+        self.assertTrue(self.app.screen.window_manager.close(
+            self.app.screen.window_manager.record_for_app("bashrc")))
+        await self.pilot.pause()
+        second = await self._open()
+        self.assertIsNot(second, view)
+        self.assertIn("plain", second.overrides, "the next open did not read the saved map")
+        self.assertEqual(second.unsaved_count(), 0)
+
+    # -- the Save door ------------------------------------------------------------------------------
+
+    async def test_save_door_confirms_then_writes_config_only(self) -> None:
+        view = await self._open()
+        raw = self.file.read_bytes()
+        self.assertFalse(self._config_file().exists(), "the harness wrote a config before any save")
+        await self._dirty(view)
+        self.assertEqual(view.unsaved_count(), 1)
+        await self.pilot.press("ctrl+s")
+        await self._answer("y")
+        self.assertTrue(await wait_until(lambda: view.last_save == "saved", self.pilot, timeout=15),
+                        f"the save never completed: {view.last_save!r} {view._note!r}")
+        self.assertEqual(view.last_op, "saved")
+        written = self._written()
+        self.assertEqual(list(written), ["bashrc"], f"only the override may land: {written}")
+        self.assertEqual(written["bashrc"]["overrides"], view.pending_map)
+        self.assertEqual(view.saved_map, view.pending_map)
+        self.assertEqual(view.unsaved_count(), 0)
+        # the promise, twice over: the file did not move, and no gate ran
+        self.assertEqual(self.file.read_bytes(), raw, "saving presets touched ~/.bashrc")
+        self.assertEqual(view.checks, 0, "saving presets ran bash -n")
+        self.assertFalse(bashrc.list_backups(bashrc.backups_dir()), "a save made a backup")
+
+    async def test_declining_the_save_door_writes_nothing(self) -> None:
+        view = await self._open()
+        await self._dirty(view)
+        await self.pilot.press("ctrl+s")
+        await self._answer("n")
+        self.assertTrue(await wait_until(lambda: view.last_save == "cancel", self.pilot, timeout=10))
+        self.assertFalse(self._config_file().exists(), "a declined save wrote config.json")
+        self.assertEqual(self.file.read_bytes(), SEED.encode("utf-8"), "a declined save wrote the file")
+        self.assertEqual(view.unsaved_count(), 1, "the edit must still read as unsaved")
+        self.assertIn("1 unsaved", shown(view.query_one("#status")))
+
+    async def test_save_with_nothing_changed_says_so_and_writes_nothing(self) -> None:
+        view = await self._open({"slim": self.GOOD})
+        await self.pilot.press("ctrl+s")
+        await self.pilot.pause()
+        self.assertNotIsInstance(self.app.screen, ConfirmScreen, "an empty save asked a question")
+        self.assertIn("Nothing to save", view._note)
+        self.assertEqual(view.last_save, "noop")
+        self.assertFalse(self._config_file().exists())
+
+    async def test_restore_builtins_clears_and_saves_the_empty_map(self) -> None:
+        view = await self._open({"slim": self.GOOD})
+        await self._dirty(view)
+        await self.pilot.press("ctrl+s")
+        await self._answer("y")
+        self.assertTrue(await wait_until(lambda: view.last_save == "saved", self.pilot, timeout=15))
+        self.assertIn("slim", self._written()["bashrc"]["overrides"])
+        view.action_restore_presets()
+        await self._answer("y")
+        self.assertTrue(await wait_until(lambda: view.last_save == "saved", self.pilot, timeout=15),
+                        view._note)
+        self.assertEqual(view.overrides, {}, "the built-ins were not restored in memory")
+        self.assertEqual(view.pending_map, {})
+        self.assertEqual(view.saved_map, {})
+        # `overrides_of` omits a section that equals its default: the key leaves the FILE entirely.
+        self.assertNotIn("bashrc", self._written(), f"an empty map was written as litter: {self._written()}")
+        self.assertEqual(self.file.read_bytes(), SEED.encode("utf-8"))
+
+    async def test_declining_restore_builtins_keeps_the_working_set(self) -> None:
+        view = await self._open({"slim": self.GOOD})
+        await self._dirty(view)
+        view.action_restore_presets()
+        await self._answer("n")
+        self.assertTrue(await wait_until(lambda: view.last_save == "cancel", self.pilot, timeout=10))
+        self.assertIn("slim", view.overrides, "a declined restore cleared the working set")
+        self.assertIn("plain", view.overrides)
+
+    async def test_a_bare_mount_without_a_config_service_refuses_by_name(self) -> None:
+        """No desktop, no service: the door says so and writes nothing (the `_load_refusal` shape)."""
+        tmp = Path(tempfile.mkdtemp(prefix="nhsd-bm3-bare-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "home").mkdir()
+        file = tmp / "home" / ".bashrc"
+        file.write_text(SEED, encoding="utf-8")
+        patches = mock.patch.dict(os.environ, isolated_env(tmp), clear=False)
+        patches.start()
+        self.addCleanup(patches.stop)
+
+        class Harness(App[None]):
+            ENABLE_COMMAND_PALETTE = False
+
+            async def on_mount(self) -> None:
+                await self.screen.mount(BashrcView(None, path=file, backups_dir=tmp / "b"))
+
+        app = Harness()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            view = app.query_one(BashrcView)
+            self.assertTrue(await wait_until(lambda: view.last_op == "reload", pilot, timeout=10))
+            await pilot.click("#update")
+            self.assertTrue(await wait_until(lambda: view.last_op == "built", pilot, timeout=10))
+            await pilot.press("ctrl+s")
+            self.assertTrue(
+                await wait_until(lambda: isinstance(app.screen, ConfirmScreen), pilot, timeout=10),
+                "the bare mount opened no confirm",
+            )
+            await pilot.press("y")
+            self.assertTrue(await wait_until(lambda: view.last_save == "refused", pilot, timeout=10),
+                            view._note)
+            self.assertIn("config service", view._note)
+            self.assertEqual(file.read_bytes(), SEED.encode("utf-8"))
+            self.assertFalse(list((tmp / "config").rglob("config.json")), "a bare mount wrote config")
+
+    # -- the status row (ruling BM3-a's honesty half) ------------------------------------------------
+
+    async def test_unsaved_count_status_literals(self) -> None:
+        view = await self._open()
+        status = shown(view.query_one("#status"))
+        self.assertNotIn("unsaved", status, "a clean window claimed unsaved edits")
+        self.assertNotIn("saved", status)
+        await self._dirty(view)                       # dollar off, Update
+        await self.pilot.pause()
+        self.assertIn(" · 1 unsaved", shown(view.query_one("#status")))
+        await self.pilot.press("ctrl+s")
+        await self._answer("y")
+        self.assertTrue(await wait_until(lambda: view.last_save == "saved", self.pilot, timeout=15))
+        after = shown(view.query_one("#status"))
+        self.assertIn(" · 1 saved", after, after)
+        self.assertNotIn("unsaved", after)
+        # An edit that rebuilds EXACTLY the saved state is not an unsaved edit: the count compares
+        # encoded states, not "did the user press Update". The saved state has dollar OFF; turning it
+        # back ON dirties the slot again, and committing the OFF state a second time clears it.
+        view.query_one("#seg-dollar").value = True
+        await self.pilot.pause()
+        await self.pilot.click("#update")
+        self.assertTrue(await wait_until(lambda: view.last_op == "built", self.pilot, timeout=10))
+        self.assertEqual(view.unsaved_count(), 1, "a change back away from the file did not count")
+        self.assertIn(" · 1 unsaved", shown(view.query_one("#status")))
+        view.query_one("#seg-dollar").value = False
+        await self.pilot.pause()
+        await self.pilot.click("#update")
+        self.assertTrue(await wait_until(lambda: view.pending_map == view.saved_map, self.pilot,
+                                         timeout=10), "the rebuilt state did not match the file")
+        self.assertEqual(view.unsaved_count(), 0)
+        self.assertNotIn("unsaved", shown(view.query_one("#status")))
+        self.assertIn(" · 1 saved", shown(view.query_one("#status")))
+
+    async def test_saved_state_survives_a_note_repaint(self) -> None:
+        """The tag rides the BANNER line, not the note line: an operation note must not hide it
+        (the same honesty rule as BM2's persistent `mouse off` tag)."""
+        view = await self._open()
+        await self._dirty(view)
+        await self.pilot.press("ctrl+l")
+        self.assertTrue(await wait_until(lambda: view.last_op == "reload", self.pilot, timeout=10))
+        line = shown(view.query_one("#status")).splitlines()[0]
+        self.assertIn(" · 1 unsaved", line, f"the tag left the banner line: {line!r}")
+
+
+class BashrcSaveKeysPtyTest(unittest.TestCase):
+    """BM3 ruling (c): `ctrl+s` arrives as a KEY on the classic wire — proven, not assumed.
+
+    Three independent layers, because the interesting risk is not the name but the byte: 0x13 is
+    XOFF, and a tty with IXON enabled eats it as flow control before any program sees it.
+
+    1. `test_the_classic_decoder_names_ctrl_s_for_the_raw_byte` — Textual's own tables: the classic
+       (non-kitty) decoder maps the single byte 0x13 to `ctrl+s`, and no widget this window mounts
+       binds that name, so nothing can eat it before the view.
+    2. `test_the_driver_clears_ixon_and_that_is_what_delivers_the_byte` — a REAL pty, measured twice:
+       with IXON on the line discipline CONSUMES 0x13 (the reader gets the following byte only), with
+       IXON cleared it ARRIVES. `LinuxDriver._patch_iflag` clears it (its own comment: "Don't capture
+       Ctrl-S and Ctrl-Q"), which is why the chord is safe here and would not be in a canonical tty.
+    3. `test_raw_ctrl_s_reaches_the_save_door_on_a_real_pty` — the shipped desktop at TERM=xterm,
+       canonical launch (`python -m nhsd`), raw 0x13 written to the master: the Save door's own
+       sentence paints, so the byte travelled wire → driver → decoder → binding → action. The pane
+       keeps painting afterwards (no XOFF freeze) and nothing was written anywhere.
+
+    The negative (0x13 inserts nothing into the source TextArea) is pinned at the `run_test` layer in
+    `test_ctrl_s_inserts_nothing_into_the_source_pane`, where the document text can be read exactly.
+    """
+
+    def test_the_classic_decoder_names_ctrl_s_for_the_raw_byte(self) -> None:
+        from textual._ansi_sequences import ANSI_SEQUENCES_KEYS
+        from textual.keys import Keys
+
+        self.assertEqual(ANSI_SEQUENCES_KEYS.get("\x13"), (Keys.ControlS,))
+        self.assertEqual(Keys.ControlS.value, "ctrl+s")
+        self.assertIn("ctrl+s", {b.key for b in BashrcView.BINDINGS})
+        # No mounted widget owns the name: the inventory BM2 measured for its keys, re-run for this one.
+        from textual.containers import VerticalScroll
+        from textual.screen import Screen
+        from textual.widgets import Button, Checkbox, Input, OptionList, Select, Static, Switch, TextArea
+        owners = []
+        for cls in (TextArea, Input, Select, OptionList, Button, Checkbox, Switch, Static,
+                    VerticalScroll, Screen):
+            owners += [cls.__name__ for b in getattr(cls, "BINDINGS", [])
+                       if getattr(b, "key", "") == "ctrl+s"]
+        from nhsd.widgets.menubar import MenuBar, MenuRow, MenuSheet
+        for cls in (MenuBar, MenuSheet, MenuRow):
+            owners += [cls.__name__ for b in cls.BINDINGS if getattr(b, "key", "") == "ctrl+s"]
+        self.assertEqual(owners, [], "a mounted widget eats ctrl+s")
+
+    def test_the_driver_clears_ixon_and_that_is_what_delivers_the_byte(self) -> None:
+        import fcntl
+        import termios
+        import time
+        from textual.drivers.linux_driver import LinuxDriver
+
+        # (a) the driver's own patch, on the framework's own class:
+        cleared = LinuxDriver._patch_iflag(termios.IXON | termios.IXOFF | termios.ICRNL
+                                           | termios.INLCR | termios.IGNCR)
+        self.assertEqual(cleared, 0, "Textual no longer clears XON/XOFF — the chord would be eaten")
+        # the mask, not just the happy path: from EVERY input flag the driver drops these five and
+        # keeps the rest (IXANY is what a shell may leave on, and must survive untouched).
+        all_flags = (termios.IXON | termios.IXOFF | termios.ICRNL | termios.INLCR
+                     | termios.IGNCR | termios.IXANY)
+        patched = LinuxDriver._patch_iflag(all_flags)
+        self.assertEqual(patched, termios.IXANY, f"_patch_iflag changed shape: {patched:#o}")
+
+        # (b) the same fact, MEASURED on a real pty: IXON on swallows the byte, IXON off delivers it.
+        def read_after_ctrl_s(clear_ixon: bool) -> bytes:
+            master, slave = os.openpty()
+            try:
+                attrs = termios.tcgetattr(slave)
+                attrs[3] = attrs[3] & ~(termios.ECHO | termios.ICANON | termios.IEXTEN | termios.ISIG)
+                if clear_ixon:
+                    attrs[0] = attrs[0] & ~(termios.IXON | termios.IXOFF)
+                else:
+                    attrs[0] = attrs[0] | termios.IXON
+                termios.tcsetattr(slave, termios.TCSANOW, attrs)
+                fcntl.fcntl(slave, fcntl.F_SETFL, fcntl.fcntl(slave, fcntl.F_GETFL) | os.O_NONBLOCK)
+                os.write(master, b"\x13X")
+                deadline = time.monotonic() + 2.0
+                got = b""
+                while time.monotonic() < deadline:
+                    try:
+                        chunk = os.read(slave, 64)
+                    except BlockingIOError:
+                        time.sleep(0.02)
+                        continue
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    got += chunk
+                    if b"X" in got:
+                        break
+                return got
+            finally:
+                os.close(master)
+                os.close(slave)
+
+        with_ixon = read_after_ctrl_s(clear_ixon=False)
+        without = read_after_ctrl_s(clear_ixon=True)
+        self.assertNotIn(b"\x13", with_ixon, "IXON was expected to eat ^S and did not")
+        self.assertIn(b"X", with_ixon)
+        self.assertIn(b"\x13", without, "clearing IXON must deliver the raw byte")
+        self.assertIn(b"X", without)
+
+    def test_ctrl_s_inserts_nothing_into_the_source_pane(self) -> None:
+        """The reverse direction: the chord is a DOOR, never a character.
+
+        The source pane holds focus the way the WM hands the window over (`initial_focus`), so this
+        is the exact state a user is in when they press it; the document must come back byte-equal
+        and the view's action must be the thing that answered.
+        """
+        import asyncio
+
+        async def drive() -> None:
+            tmp = Path(tempfile.mkdtemp(prefix="nhsd-bm3-negative-"))
+            self.addCleanup(shutil.rmtree, tmp, True)
+            (tmp / "home").mkdir()
+            file = tmp / "home" / ".bashrc"
+            file.write_text("# keep me\n", encoding="utf-8")
+            patches = mock.patch.dict(os.environ, isolated_env(tmp), clear=False)
+            patches.start()
+            self.addCleanup(patches.stop)
+            app = NhsdApp()
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                await app.screen.context.open_app("bashrc")
+                await pilot.pause()
+                view = app.screen.window_manager.record_for_app("bashrc").content
+                self.assertTrue(await wait_until(lambda: view.last_op == "reload", pilot, timeout=10))
+                area = view.query_one("#source", TextArea)
+                area.focus()
+                await pilot.pause()
+                before = area.document.text
+                self.assertIs(app.focused, area)
+                await pilot.press("ctrl+s")
+                await pilot.pause()
+                self.assertEqual(area.document.text, before, "ctrl+s inserted into the source pane")
+                self.assertEqual(file.read_text(encoding="utf-8"), "# keep me\n")
+                self.assertIn("Nothing to save", view._note)
+                await pilot.press("ctrl+s")  # again: still one door, no accumulation
+                await pilot.pause()
+                self.assertEqual(area.document.text, before)
+
+        asyncio.run(drive())
+
+    def test_raw_ctrl_s_reaches_the_save_door_on_a_real_pty(self) -> None:
+        from tests.test_ai_region import _PtyNhsd
+
+        root = Path(tempfile.mkdtemp(prefix="nhsd-pty-bm3-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / ".bashrc").write_text("# pty seed\nrun=1\n", encoding="utf-8")
+        config_dir = root / "config" / "nhsd"
+        config_dir.mkdir(parents=True)
+        config_file = config_dir / "config.json"
+        config_file.write_text('{"_note": "bm3 pty"}\n', encoding="utf-8")
+        pty = _PtyNhsd(root, cols=100, rows=30)
+        try:
+            pty.pump(6.0)
+            pty.write(b"\x10")                       # ctrl+p — the palette
+            self.assertTrue(pty.wait_for_text(b"Search", 8.0), "the palette never opened")
+            pty.out.clear()
+            pty.write(b"bashrc")
+            pty.pump(0.8)
+            pty.write(b"\r")
+            self.assertTrue(pty.wait_for_text(b"block: absent", 10.0),
+                            "the BashRC window never painted its status")
+            # BM3 ruling (2026-12-18, follow-up): the SAME readiness gate `BashrcKeysPtyTest` now
+            # carries, applied to BM3's own wire proof. This leg had the identical boot window, and
+            # an identical known race inside it makes any future failure ambiguous between harness
+            # and feature. Measured exposure here differs from the f7 leg and is stated honestly:
+            # `action_save_presets` writes its note and calls `_paint()` directly, and while
+            # `_busy` that paint answers "working…" — so `Nothing to save` reaches the wire when the
+            # reload's own `finally` repaints, i.e. this first chord largely SELF-HEALS. The leg
+            # that hard-fails is the follow-on `ctrl+l`: `action_reload_file` refuses outright while
+            # the view is busy ("Busy — one operation at a time.") and then the externally-written
+            # marker is never re-read, which would read as "the session stopped painting after
+            # ctrl+s (flow control ate it)" — a false XOFF accusation against the driver. Same
+            # discipline as the other leg: the status gate stays, no assertion removed, relaxed or
+            # reordered.
+            self.assertTrue(
+                pty_wait_until(pty, (ACTIVE_WINDOW, b"# pty seed"), 20.0),
+                "the BashRC window never finished booting: no active marker, or no first paint "
+                "off disk (the mount reload never completed)",
+            )
+            pty.out.clear()
+            # THE CHORD, AS A RAW BYTE: 0x13 with nothing between it and the driver.
+            pty.write(b"\x13")
+            self.assertTrue(pty.wait_for_text(b"Nothing to save", 8.0),
+                            "raw ctrl+s never reached the save door")
+            pty.out.clear()
+            # and the wire did NOT freeze: the pane keeps repainting after the byte (an XOFF that
+            # had been honoured would have stopped the driver's output). ctrl+l re-reads a file
+            # changed outside the app, which only paints if output is still flowing.
+            (root / ".bashrc").write_text("# after-save-marker\n", encoding="utf-8")
+            pty.write(b"\x0c")                       # ctrl+l
+            self.assertTrue(pty.wait_for_text(b"after-save-marker", 8.0),
+                            "the session stopped painting after ctrl+s (flow control ate it)")
+            self.assertEqual(config_file.read_text(encoding="utf-8"), '{"_note": "bm3 pty"}\n',
+                             "ctrl+s wrote config.json without a confirm")
+            self.assertEqual((root / ".bashrc").read_text(encoding="utf-8"),
+                             "# after-save-marker\n")
         finally:
             rc = pty.close()
         self.assertEqual(rc, 0, "the pty session exited unhealthy")

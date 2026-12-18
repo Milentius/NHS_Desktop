@@ -45,11 +45,14 @@ class DefaultsTest(unittest.TestCase):
         # mapping field, same shape (app id -> "COLSxROWS"), so the exemption set grows by exactly
         # that one named slot and both are checked the same way — the "no accidental nesting" rule
         # is no looser than it was, and every other field still must be a scalar.
+        # BM3 retarget (named, strength kept): `bashrc.overrides` joins as the THIRD declared mapping
+        # field (preset id -> builder state), same shape, checked the same way; the exemption set
+        # grows by exactly that one named slot and every other field still must be a scalar.
         mapped = default_map()
         self.assertEqual(
             sorted(mapped), sorted(field.name for field in dataclasses.fields(Config))
         )
-        declared_maps = {("keys", "map"), ("window", "sizes")}
+        declared_maps = {("keys", "map"), ("window", "sizes"), ("bashrc", "overrides")}
         for name, section in mapped.items():
             self.assertIsInstance(section, dict, f"{name} must be a flat section, not a bare value")
             for key, value in section.items():
@@ -832,6 +835,163 @@ class WindowSizeShapeTest(unittest.TestCase):
         self.assertIn(WindowSettings, SECTIONS)
         self.assertIn("window", {f.name for f in dataclasses.fields(Config)})
         self.assertIn("window", default_map())
+
+
+class BashrcOverrideShapeTest(unittest.TestCase):
+    """BM3: `bashrc.overrides` is shape-validated, nothing more — by entry, mirroring W1's suite.
+
+    The map is `preset id -> builder state` (seven `;`-joined pairs, ruling BM3-b). Shape only, per
+    §6's split: the key must be one of the five shipped preset ids and the value must decode
+    strictly, and each bad ENTRY is refused with a warning naming *that entry* while its siblings
+    survive — the `keys.map`/`window.sizes` entry-drop rule, never the whole map for one typo. There
+    is no user-named slot (§13 stays parked) and no template can be expressed, so nothing a hand
+    edit can write is a PS1 value."""
+
+    GOOD = ("userhost=1;path=1;dollar=1;colour=1;userhost_color=green;path_color=blue;"
+            "dollar_color=default")
+
+    def test_defaults_to_an_empty_map_and_ships_no_override(self):
+        config = default_config()
+        self.assertEqual(config.bashrc.overrides, {})
+        self.assertEqual(overrides_of(config), {}, "an untouched config writes nothing (§6)")
+
+    def test_empty_default_reproduces_todays_behaviour(self):
+        # The 15th section must not change what a fresh desktop persists or sees: the default map
+        # carries an empty overrides dict, and validating an empty config yields it warning-free.
+        self.assertEqual(default_map()["bashrc"], {"overrides": {}})
+        config, warnings = validate({})
+        self.assertEqual(config.bashrc.overrides, {})
+        self.assertEqual(warnings, [])
+
+    def test_valid_map_is_kept_whole_and_warns_nothing(self):
+        # All five slots at once, plus the `bright white` spelling with its space and colour off.
+        config, warnings = validate({"bashrc": {"overrides": {
+            "plain": self.GOOD,
+            "userhost": self.GOOD,
+            "twoline": "userhost=0;path=1;dollar=1;colour=1;userhost_color=default;"
+                       "path_color=bright white;dollar_color=default",
+            "color": "userhost=1;path=0;dollar=0;colour=0;userhost_color=default;"
+                     "path_color=default;dollar_color=default",
+            "slim": self.GOOD,
+        }}})
+        self.assertEqual(sorted(config.bashrc.overrides),
+                         ["color", "plain", "slim", "twoline", "userhost"])
+        self.assertEqual(warnings, [])
+
+    def test_bad_value_shapes_are_refused_by_name_the_good_entry_survives(self):
+        for bad in ("", "wide", "userhost=1", "userhost=true;path=1;dollar=1;colour=1;"
+                    "userhost_color=green;path_color=blue;dollar_color=default",
+                    "path=1;userhost=1;dollar=1;colour=1;userhost_color=green;path_color=blue;"
+                    "dollar_color=default",
+                    r"\w \$ ", "userhost=1;path=1;dollar=1;colour=1;userhost_color=Green;"
+                               "path_color=blue;dollar_color=default",
+                    "userhost=1;path=1;dollar=1;colour=1;userhost_color=neon;"
+                    "path_color=blue;dollar_color=default",
+                    "userhost=1;path=1;dollar=1;colour=1;userhost_color=green;path_color=blue;"
+                    "dollar_color=default;extra=1"):
+            with self.subTest(bad=bad):
+                config, warnings = validate(
+                    {"bashrc": {"overrides": {"plain": self.GOOD, "color": bad}}})
+                self.assertEqual(config.bashrc.overrides, {"plain": self.GOOD},
+                                 "one bad line must not drop the whole map")
+                named = " ".join(warnings)
+                self.assertIn("bashrc.overrides", named, warnings)
+                self.assertIn(repr(bad), named, f"the refusal does not name the value {bad!r}: {named}")
+                self.assertIn("'color'", named, f"the refusal does not name the entry: {named}")
+
+    def test_one_bad_entry_does_not_poison_the_map(self):
+        config, warnings = validate({"bashrc": {"overrides": {
+            "plain": self.GOOD, "userhost": "wide", "slim": self.GOOD, "color": "userhost=1",
+        }}})
+        self.assertEqual(config.bashrc.overrides, {"plain": self.GOOD, "slim": self.GOOD})
+        # one named warning per refused entry, never one for the whole map
+        self.assertEqual(len([w for w in warnings if w.startswith("bashrc.overrides:")]), 2, warnings)
+
+    def test_a_key_that_is_not_a_shipped_preset_id_is_refused_by_name(self):
+        for bad_id in ("", "ghost", "my_prompt", "PLAIN", "plain ", "bashrc", "x" * 40):
+            with self.subTest(bad_id=bad_id):
+                config, warnings = validate(
+                    {"bashrc": {"overrides": {bad_id: self.GOOD, "plain": self.GOOD}}})
+                self.assertEqual(config.bashrc.overrides, {"plain": self.GOOD},
+                                 "the bad id is dropped alone")
+                named = " ".join(warnings)
+                self.assertIn("not a shipped preset id", named,
+                              f"the refusal must use the ruled wording: {named}")
+                self.assertIn(repr(bad_id), named, warnings)
+
+    def test_non_object_map_is_refused_loudly(self):
+        for bad in (self.GOOD, 5, [1, 2], True, None):
+            with self.subTest(bad=bad):
+                config, warnings = validate({"bashrc": {"overrides": bad}})
+                self.assertEqual(config.bashrc.overrides, {}, "a refused shape keeps the default")
+                self.assertTrue(
+                    any(w.startswith("bashrc.overrides: expected an object") for w in warnings),
+                    f"refused without a word: {warnings}",
+                )
+
+    def test_non_string_entries_are_refused_entry_by_entry(self):
+        # A non-string value or key is dropped by the shared mapping branch (§6), with THIS field's
+        # pair wording — not `keys.map`'s "action id" or `window.sizes`' pair borrowed onto it.
+        config, warnings = validate({"bashrc": {"overrides": {
+            "plain": self.GOOD, "userhost": 5, "slim": {"a": "b"}, "twoline": ["q"],
+        }}})
+        self.assertEqual(config.bashrc.overrides, {"plain": self.GOOD},
+                         "only string-valued pairs survive")
+        named = " ".join(warnings)
+        self.assertIn("bashrc.overrides", named, warnings)
+        self.assertIn('"preset id": "builder-state"', named, f"wrong pair wording: {named}")
+        self.assertNotIn("action id", named, f"keys.map's wording leaked: {named}")
+        self.assertNotIn("COLSxROWS", named, f"window.sizes' wording leaked: {named}")
+        self.assertTrue(len([w for w in warnings if w.startswith("bashrc.overrides:")]) >= 3, warnings)
+
+    def test_map_round_trips_through_the_override_file(self):
+        config, _ = validate({"bashrc": {"overrides": {"slim": self.GOOD}}})
+        saved = overrides_of(config)
+        self.assertEqual(saved, {"bashrc": {"overrides": {"slim": self.GOOD}}})
+        restored, warnings = validate(saved)
+        self.assertEqual(restored.bashrc.overrides, config.bashrc.overrides)
+        self.assertEqual(warnings, [])
+
+    def test_clearing_the_map_drops_the_section_from_the_file(self):
+        # The Restore built-ins door writes an empty map; `overrides_of` omits a section that equals
+        # its default, so the file goes back to not carrying `bashrc` at all — no `{}` litter.
+        config, warnings = validate({"bashrc": {"overrides": {}}})
+        self.assertEqual(config.bashrc.overrides, {})
+        self.assertEqual(overrides_of(config), {})
+        self.assertEqual(warnings, [])
+
+    def test_validate_pair_is_the_shared_door_for_overrides(self):
+        # One validator, both interactive doors (the Save door rides exactly this path).
+        accepted, coerced, reason = validate_pair("bashrc", "overrides", {"plain": self.GOOD})
+        self.assertTrue(accepted)
+        self.assertEqual(coerced, {"plain": self.GOOD})
+        self.assertIsNone(reason)
+        accepted, coerced, reason = validate_pair("bashrc", "overrides", {"plain": "userhost=1"})
+        self.assertFalse(accepted, "a bad entry refuses the pair at the interactive door (R2)")
+        self.assertIsNone(coerced)
+        self.assertIn("bashrc.overrides", reason)
+        self.assertIn("userhost=1", reason, f"the reason must name the value: {reason}")
+        accepted, coerced, reason = validate_pair("bashrc", "overrides", {"ghost": self.GOOD})
+        self.assertFalse(accepted, "an unshipped id refuses the pair too")
+        self.assertIn("not a shipped preset id", reason)
+
+    def test_a_surviving_value_decodes_to_the_builders_own_state(self):
+        # The schema's job ends at shape; this is the promise the app depends on: what survives is
+        # decodable by the service, in the shape `_builder_state()` produces.
+        from nhsd.services import bashrc
+
+        config, warnings = validate({"bashrc": {"overrides": {"color": self.GOOD}}})
+        self.assertEqual(warnings, [])
+        state = bashrc.override_state_from_str(config.bashrc.overrides["color"])
+        self.assertIsNotNone(state)
+        self.assertTrue(bashrc.builder_template(**state))
+
+    def test_bashrc_registered_in_sections_and_config(self):
+        from nhsd.settings import BashrcSettings, SECTIONS
+
+        self.assertIn(BashrcSettings, SECTIONS)
+        self.assertIn("bashrc", {f.name for f in dataclasses.fields(Config)})
+        self.assertIn("bashrc", default_map())
 
 
 if __name__ == "__main__":

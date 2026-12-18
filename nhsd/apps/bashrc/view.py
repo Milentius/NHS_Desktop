@@ -56,10 +56,13 @@ bind the same key and neither can shadow the other. `f12` therefore repeats the 
 affordance in this window — same key, same meaning ("this window's menu bar"), disjoint trees,
 no collision — and `ctrl+f` here likewise coexists with the editor's app-local find reclaim
 (owner ruling BM2: the muscle-memory wrinkle accepted). Inventory (live 8.2.8 + shell tables,
-2026-12-14, corrected mid-chunk by owner ruling): `ctrl+g`, `ctrl+f`, `ctrl+o`, `f12` are
-bound by no widget mounted here (TextArea/Input/Select/Checkbox/Switch/OptionList/Button all
+2026-12-14, corrected mid-chunk by owner ruling; BM3 adds `ctrl+s` on 2026-12-17): `ctrl+g`,
+`ctrl+f`, `ctrl+o`, `f12` and `ctrl+s` are bound by no widget mounted here (TextArea/Input/
+Select/Checkbox/Switch/OptionList/Button/Static/VerticalScroll/Screen and the menu-bar classes all
 checked) and collide with no screen-level or app-level chord (workspace `GLOBAL`, App
-`q`/`ctrl+p`). `ctrl+j` was the original insert-before choice and was MOVED: 0x0A is the
+`q`/`ctrl+p`); `ctrl+s` additionally had to be proven past the LINE DISCIPLINE, because 0x13 is
+XOFF — see the persistence paragraph below and `BashrcSaveKeysPtyTest`. `ctrl+j` was the original
+insert-before choice and was MOVED: 0x0A is the
 line-feed byte — `keys.py` decodes it to `ctrl+j`/`newline` while `enter` is 0x0D
 (`_ansi_sequences.py`), and the repo's OWN C2 keymap ruling had already refused ctrl+j for
 remapping for exactly that family (`shell/keymap.py:_RULING_REFUSED`) — a client that sends
@@ -73,6 +76,24 @@ and (2) what the terminal's own terminfo claims, the `kmous` read `apps/about` p
 into `about`) and states it in the status note line: when terminfo has no mouse entry the UI
 says mouse support is off and points at the accelerators; when it does, it says the emulator
 may still not forward clicks.
+
+Persistence (BM3, owner rulings 2026-12-17): the builder's working set is no longer in-memory-only.
+`config.bashrc.overrides` (settings.py's 15th section) is DECODED ONCE, at mount, through
+`bashrc.override_state_from_str`; entries that will not decode strictly are dropped and named on the
+status line. Nothing autosaves and nothing reloads live: the File menu's `Save presets...` (and
+`ctrl+s`) is the only door from the working set to the file, it CONFIRMS first, then writes the whole
+map through the Control Panel's own path (`settings.validate_pair` → live `Config` →
+`ConfigService.save`, off-loop because the atomic path fsyncs). `Restore built-ins...` confirms and
+saves the EMPTY map, which `overrides_of` omits entirely, so the section leaves the file. Reaching
+the live config and the service uses the Editor's access route verbatim — `getattr(self._desktop,
+"config"/"config_service", None)` — with no parallel mechanism, and there is deliberately NO
+`config.changed` subscription (ruling BM3-d): a config edit made after this window opened takes
+effect on the NEXT open. The Apply-to-`.bashrc` promise is UNTOUCHED by all of this — saving presets
+writes `config.json` and never the user's login file, which still changes only through
+Apply/Remove/Restore (pinned: a declined or completed save leaves the bytes and the backup dir alone,
+and runs no `bash -n`). `ctrl+s` is safe on the classic wire because Textual's own LinuxDriver
+clears IXON/IXOFF before it reads (`_patch_iflag`: "Don't capture Ctrl-S and Ctrl-Q"), which the
+real-pty leg of `tests/test_bashrcview.py` proves with the raw byte 0x13.
 
 The hint strip is DERIVED from `BashrcView.BINDINGS` (the same rule the post-P23 help table
 runs on — no second hand-maintained key list); the menu sheet derives its chords from the
@@ -123,10 +144,11 @@ from nhsd.apps.bashrc.editflow import (  # the dialog family lives next door (BM
     _REFUSALS,
 )
 from nhsd.services import bashrc
+from nhsd.settings import validate_pair
 from nhsd.shell import actions
 from nhsd.util.i18n import _
 from nhsd.util.text import human_bytes, strip_control
-from nhsd.widgets.dialog import ChoiceScreen
+from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen
 from nhsd.widgets.menubar import (
     MENUBAR_ROWS,
     MenuBar,
@@ -323,6 +345,17 @@ class BashrcView(Vertical):
         # nothing mounted here, and no Enter-family alias exists for it.
         Binding("ctrl+f", "insert_before", _("Insert block before"), priority=True),
         Binding("ctrl+o", "insert_after", _("Insert block after"), priority=True),
+        # BM3 owner ruling (2026-12-17): ctrl+s opens the SAVE door — the config write, never a file
+        # write. C2 R1 freed `ctrl+s` at desktop level (the `open_app('system')` rail is gone), no
+        # widget mounted in this window binds it (measured on 8.2.8: TextArea/Input/Select/
+        # OptionList/Button/Checkbox/Switch/Screen/App tables all clear), the classic decoder answers
+        # the name for the raw byte 0x13 (`_ansi_sequences.py`), and Textual's LinuxDriver clears
+        # IXON/IXOFF before it reads (`_patch_iflag`, "Don't capture Ctrl-S and Ctrl-Q") — so
+        # XON/XOFF flow control cannot eat the chord here. `tests/test_bashrcview.py::
+        # BashrcSaveKeysPtyTest` proves the byte end-to-end on a real pty at TERM=xterm and pins the
+        # reverse direction (0x13 inserts nothing into the source pane). Priority like every other
+        # door in this window, so the source TextArea can never swallow it.
+        Binding("ctrl+s", "save_presets", _("Save presets"), priority=True),
     ]
 
     def __init__(
@@ -352,11 +385,18 @@ class BashrcView(Vertical):
         self._modal_open = False
         self._torn_down = False
         self._note = ""
-        # BM2 state. `overrides` is the builder's IN-MEMORY-ONLY working set (ruling: BM3 owns
-        # persistence) — a preset id -> edited Preset. It never reaches disk except through
-        # the Apply pipeline. `_shown_snapshot` gates source reloads so a repaint mid-selection
-        # does not wipe the user's selection for no reason.
+        # BM2 state. `overrides` is the builder's working set — a preset id -> edited Preset. Since
+        # BM3 it is SEEDED at mount from `config.bashrc.overrides` and it reaches disk only when the
+        # user invokes Save presets (owner ruling BM3-a: nothing autosaves); `_shown_snapshot` gates
+        # source reloads so a repaint mid-selection does not wipe the user's selection for no reason.
         self.overrides: dict[str, bashrc.Preset] = {}
+        # BM3 persistence state. `pending_map` is what a Save WOULD write (preset id -> encoded
+        # builder state), `saved_map` is what this window read from — or last wrote to — the live
+        # config. `last_save` is the test seam the save door answers through, mirroring the Control
+        # Panel's `last_persist`. Nothing here touches `~/.bashrc`: saving presets writes config only.
+        self.pending_map: dict[str, str] = {}
+        self.saved_map: dict[str, str] = {}
+        self.last_save: str = ""
         self._shown_snapshot: Optional[str] = None
         self._menubar: Optional[MenuBar] = None
         self._menu_return = None
@@ -473,6 +513,10 @@ class BashrcView(Vertical):
                 ("remove_block", _("Remove")),
                 ("reload_file", _("Reload")),
                 ("restore_backup", _("Restore")),
+                # BM3: the two config doors. They write `config.json` and NOTHING else — the
+                # .bashrc file still changes only through Apply/Remove/Restore above them.
+                ("save_presets", _("Save presets...")),
+                ("restore_presets", _("Restore built-ins...")),
             ])),
             (_("Edit"), rows([
                 ("toggle_comment", _("Comment / Uncomment")),
@@ -491,6 +535,12 @@ class BashrcView(Vertical):
     # -- lifecycle -------------------------------------------------------------------------------
 
     def on_mount(self) -> None:
+        # BM3 (owner ruling BM3-a/d): saved builder overrides arrive ONCE, here, from the live
+        # config — the same access route the Editor uses (`desktop.config`, `desktop.config_service`,
+        # read defensively so a bare harness keeps the shipped behaviour). There is deliberately NO
+        # `config.changed` subscription: a config edit made after this window opened takes effect on
+        # the NEXT open, and the dev-notes entry says so plainly.
+        self._load_saved_overrides()
         with contextlib.suppress(Exception):  # pragma: no cover - mid-teardown mount races
             self.query_one("#presets", OptionList).focus()
         # Live status (ruling E): when focus comes BACK into this window from anywhere else,
@@ -1247,6 +1297,168 @@ class BashrcView(Vertical):
     def _colour_switch_on(self) -> bool:
         return bool(self._builder_state()["colour"])
 
+    # -- BM3: saved overrides (read at mount, written only through the Save door) -------------------
+
+    def _live_config(self):
+        """The desktop's live Config, or None — the Editor's access route, copied not reinvented."""
+        return getattr(self._desktop, "config", None)
+
+    def _config_service(self):
+        """The desktop's ConfigService, or None. The ONLY way this window persists (§6)."""
+        return getattr(self._desktop, "config_service", None)
+
+    def _load_saved_overrides(self) -> None:
+        """Decode `config.bashrc.overrides` into the working set; drop what will not decode, by name.
+
+        The schema already refused bad entries at boot (`settings._bashrc_overrides`), so this pass
+        is the second door rather than the only one: it catches a map that reached the live object by
+        some other route (a preset applied in memory, a test seam) and it is where a dropped entry
+        becomes a sentence the user actually sees. Every refusal names ITS key and rides the app's
+        existing report route (§5: `self.notes` + the notification service), never a silent skip.
+        """
+        section = getattr(self._live_config(), "bashrc", None)
+        raw = getattr(section, "overrides", None)
+        if not isinstance(raw, dict) or not raw:
+            return
+        kept: dict[str, str] = {}
+        dropped: list[str] = []
+        for preset_id, value in raw.items():
+            state = bashrc.override_state_from_str(value)
+            if state is None or not isinstance(preset_id, str) or preset_id not in self._preset_ids():
+                dropped.append(str(preset_id))
+                continue
+            template = bashrc.builder_template(**state)
+            if not template:
+                dropped.append(str(preset_id))  # no segment selected: not a prompt, refuse it by name
+                continue
+            bools = {key: flag for key, flag in state.items() if isinstance(flag, bool)}
+            self.overrides[preset_id] = bashrc.Preset(
+                preset_id, bashrc.builder_label(**bools), template)
+            kept[preset_id] = bashrc.override_state_to_str(state)
+        self.saved_map = dict(kept)
+        self.pending_map = dict(kept)
+        if dropped:
+            message = _("Saved preset entries were unreadable and were skipped: {names}.").format(
+                names=_safe(", ".join(sorted(dropped)[:5])))
+            self.notes.append(message)
+            self._note = message
+
+    @staticmethod
+    def _preset_ids() -> tuple[str, ...]:
+        """The five shipped ids — the only keys an override may ever address (ruling BM3-b)."""
+        return tuple(preset.id for preset in bashrc.PRESETS)
+
+    def unsaved_count(self) -> int:
+        """How many preset slots differ from what this window last read or wrote.
+
+        Counted per SLOT (added, changed or cleared), so the number answers "what would Save
+        change?" exactly once per preset rather than per field — and zero is a promise that the Save
+        door would write nothing.
+        """
+        keys = set(self.pending_map) | set(self.saved_map)
+        return sum(1 for key in keys if self.pending_map.get(key) != self.saved_map.get(key))
+
+    def action_save_presets(self) -> None:
+        """The Save door (ruling BM3-a): confirm first, then write the whole map through the ONE
+        validate → `ConfigService.save` path the Control Panel uses. Declining writes nothing."""
+        if not self.unsaved_count():
+            self._note = _("Nothing to save — the saved presets are already what the builder holds.")
+            self.last_save = "noop"
+            self._paint()
+            return
+        self._start(self._save_presets_flow())
+
+    def action_restore_presets(self) -> None:
+        """Clear the overrides back to the five built-ins and persist the empty map — the same door,
+        the same confirm, and still nothing written to `~/.bashrc`."""
+        self._start(self._restore_presets_flow())
+
+    async def _save_presets_flow(self) -> None:
+        count = self.unsaved_count()
+        if not await self._confirm_config_write(
+                _("Save presets"),
+                _("Save {count} changed preset override(s) to your nhsd config? Your {file} is "
+                  "NOT changed — the prompt only lands when you Apply.").format(
+                      count=count, file=self._path.name),
+        ):
+            return
+        await self._write_overrides(dict(self.pending_map))
+
+    async def _restore_presets_flow(self) -> None:
+        if not await self._confirm_config_write(
+                _("Restore built-ins"),
+                _("Discard your edited presets and save an empty override map? The five built-in "
+                  "prompts come back. Your {file} is NOT changed.").format(file=self._path.name),
+        ):
+            return
+        self.overrides.clear()
+        self.pending_map.clear()
+        await self._write_overrides({})
+
+    async def _confirm_config_write(self, title: str, question: str) -> bool:
+        """The one confirm both config doors ask through — the desktop's own named-decision dialog.
+
+        `ConfirmScreen` is the shipped yes/no door (`y`/`enter` yes, `n`/`esc` no, priority bindings,
+        the question names what it will touch); the `_modal_open` latch is BM2's, so a focus return
+        mid-question cannot re-read the file underneath the answer. Declining says so and writes
+        nothing — the same shape as the Overwrite door's refusal.
+        """
+        self._modal_open = True
+        try:
+            yes = await self.app.push_screen_wait(
+                ConfirmScreen(title, question, hint=_("y/enter save · n/esc change nothing")))
+        finally:
+            self._modal_open = False
+        if self._torn_down:
+            return False
+        if not yes:
+            self._note = _("Cancelled — nothing was saved.")
+            self.last_save = "cancel"
+            self.last_op = "cancel"
+            return False
+        return True
+
+    async def _write_overrides(self, mapping: dict[str, str]) -> None:
+        """validate → apply live → `ConfigService.save`, off the loop: the Control Panel's door, §6.
+
+        One validator, never two: the candidate goes through `validate_pair`, the same function that
+        guards boot, and ANY warning naming `bashrc.overrides` refuses the whole write (R2's
+        whole-pair rule at an interactive door — the boot path drops entries, this door refuses the
+        edit, byte-identical to how `keys.map`/`window.sizes` behave). The service's `save()` is the
+        only writer of `config.json`; it fsyncs, so it goes to a thread like every other write here.
+        """
+        service = self._config_service()
+        config = self._live_config()
+        if service is None or config is None:
+            self._note = _("No config service on this desktop — nothing was saved.")
+            self.last_save = "refused"
+            self.last_op = "refused"
+            self._report(self._note, severity="warning")
+            return
+        accepted, coerced, reason = validate_pair("bashrc", "overrides", mapping)
+        if not accepted:
+            problem = reason or _("{value} is not a valid bashrc.overrides").format(value=repr(mapping))
+            self._note = problem
+            self.last_save = "refused"
+            self.last_op = "refused"
+            self._report(problem, severity="warning")
+            return
+        setattr(config.bashrc, "overrides", coerced)
+        saved = await asyncio.to_thread(service.save)
+        if self._torn_down:
+            return
+        self.last_save = "saved" if saved else "failed"
+        self.last_op = "saved" if saved else "refused"
+        if saved:
+            self.saved_map = dict(coerced)
+            self._note = (_("Saved {count} preset override(s) to the config.").format(
+                count=len(coerced)) if coerced else _("Saved — no overrides, the built-ins stand."))
+        else:
+            # The live values applied and the old file is intact: `save()` never truncates (§6).
+            self._note = _("saved nowhere — the config file was not written; the presets stay live "
+                           "in this window until it is saved again")
+            self._report(self._note, severity="error")
+
     def _build_preset(self) -> None:
         """The ONLY commit door of the builder (ruling B): Update refreshes the OUTPUT preview
         in real time and the file is still untouched — nothing here writes, ever, until Apply
@@ -1267,9 +1479,14 @@ class BashrcView(Vertical):
         # The file must tell the truth to a human grepping it: the block's `preset:` line for
         # a BUILT template says `built: <segments>`, not the stock label the table started
         # from. The id stays the id (the read-back in `_active_preset_index` matches on it).
-        state = {k: v for k, v in state.items() if isinstance(v, bool)}
-        self.overrides[preset.id] = bashrc.Preset(preset.id, bashrc.builder_label(**state),
+        # BM3: the same state, in the shape the config stores it, is what a Save would write. The
+        # file is still untouched by this door (ruling BM3-a: only Save persists, only Apply lands).
+        encoded = bashrc.override_state_to_str(state)
+        bool_state = {k: v for k, v in state.items() if isinstance(v, bool)}
+        self.overrides[preset.id] = bashrc.Preset(preset.id, bashrc.builder_label(**bool_state),
                                                   template)
+        if encoded:
+            self.pending_map[preset.id] = encoded
         self.last_op = "built"
         self._note = _("Built — the Output row shows the candidate prompt. Nothing was written yet.")
         self._paint()
@@ -1366,6 +1583,14 @@ class BashrcView(Vertical):
         # note in the second row must never hide "there is no mouse here".
         if mouse_note(os.environ.get("TERM", "")) == "none":
             status.append(_(" · mouse off"), style="bold yellow")
+        # BM3 (ruling BM3-a): the window states its persistence truth on the banner line itself —
+        # how many slots differ from what it last read or wrote, and once they match, what is
+        # saved. Closing without saving therefore loses edits HONESTLY: the row said so the whole time.
+        pending = self.unsaved_count()
+        if pending:
+            status.append(_(" · {n} unsaved").format(n=pending), style="bold yellow")
+        elif self.saved_map:
+            status.append(_(" · {n} saved").format(n=len(self.saved_map)), style="green")
         second = _safe(self._note) if self._note else self._mouse_line()
         status.append("\n" + second, style="cyan" if self._note else "dim")
         return status

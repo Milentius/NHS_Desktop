@@ -347,6 +347,10 @@ RESERVED_PANEL_FIELDS: dict[str, str] = {
     "window.sizes": "file-only in W1 (per-app window sizes): each entry reaches the window manager "
     "at open_spec for the next window it opens, but the panel's row machinery cannot paint a "
     "dict[str, str] honestly (§10) — a sizes editor is a later chunk, no fake row",
+    "bashrc.overrides": "file-only in BM3 (saved prompt-builder overrides): the BashRC Manager "
+    "decodes this map at mount and its Save door writes it through validate_pair + ConfigService, "
+    "but the panel's row machinery cannot paint a dict[str, str] honestly (§10) — a dict editor is a "
+    "later chunk, no fake row",
 }
 
 

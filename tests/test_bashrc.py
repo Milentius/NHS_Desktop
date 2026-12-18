@@ -911,6 +911,187 @@ class ForceDoorTest(unittest.TestCase):
         self.assertEqual(bashrc.plan_status(plan.candidate), "intact")
 
 
+class OverrideFormatTest(unittest.TestCase):
+    """BM3 (ruling BM3-b): the saved-builder-state grammar — round trip, strict refusal, safety.
+
+    One config value is seven `;`-joined pairs in ONE order (`userhost`, `path`, `dollar`, `colour`
+    as `0|1`, then `userhost_color`, `path_color`, `dollar_color` as `default` or an exact
+    `bashrc.ANSI_16` name). The decoder is strict, so the ONLY thing a config can carry is builder
+    state: a raw PS1 template — including a `$(...)` — is not expressible, and what the app
+    regenerates is always `builder_template`'s own product. Every refusal below is checked
+    individually (one deviation, one `None`), never as a blanket "bad values fail".
+    """
+
+    GOOD = ("userhost=1;path=1;dollar=1;colour=1;userhost_color=green;path_color=blue;"
+            "dollar_color=default")
+
+    def state(self, **over):
+        base = {"userhost": True, "path": True, "dollar": True, "colour": True,
+                "userhost_color": "green", "path_color": "blue", "dollar_color": None}
+        base.update(over)
+        return base
+
+    # -- the round trip ---------------------------------------------------------------------------
+
+    def test_encode_decode_round_trips_the_builder_shape(self):
+        for colour_on in (False, True):
+            for name in [n for n, _code in bashrc.ANSI_16] + [None]:
+                state = self.state(colour=colour_on, userhost_color=name, dollar_color=None)
+                text = bashrc.override_state_to_str(state)
+                self.assertEqual(bashrc.override_state_from_str(text), state,
+                                 f"{text!r} did not round trip")
+
+    def test_encoded_value_is_the_seven_pairs_in_the_ruled_order(self):
+        self.assertEqual(bashrc.override_state_to_str(self.state(colour=False, userhost_color=None,
+                                                                 path_color=None, dollar_color=None)),
+                         "userhost=1;path=1;dollar=1;colour=0;userhost_color=default;"
+                         "path_color=default;dollar_color=default")
+        self.assertEqual(self.GOOD, bashrc.override_state_to_str(self.state()))
+
+    def test_default_arrives_as_none_which_is_what_the_builder_state_means(self):
+        # `_builder_state()` reads the dropdown's `default` as None (it is not an ANSI_16 name), and
+        # `builder_template` treats None as "no colour on this segment". The decode must land in the
+        # SAME shape or a saved preset would regenerate differently from a live one.
+        state = bashrc.override_state_from_str(self.GOOD)
+        self.assertIsNone(state["dollar_color"])
+        self.assertEqual(state["userhost_color"], "green")
+        self.assertEqual(sorted(state), sorted(bashrc.OVERRIDE_STATE_KEYS))
+
+    def test_a_saved_state_regenerates_the_identical_preset(self):
+        """The safety-by-regeneration claim, pinned: config → state → Preset == builder → Preset."""
+        state = self.state(userhost_color="bright white", path_color=None, colour=True)
+        bools = {k: v for k, v in state.items() if isinstance(v, bool)}
+        built = bashrc.Preset("twoline", bashrc.builder_label(**bools), bashrc.builder_template(**state))
+        back = bashrc.override_state_from_str(bashrc.override_state_to_str(state))
+        again = bashrc.Preset("twoline", bashrc.builder_label(**bools), bashrc.builder_template(**back))
+        self.assertEqual(again, built, "a saved preset regenerated differently")
+        self.assertTrue(bashrc.template_is_safe(built.template))
+
+    def test_the_five_shipped_ids_are_the_only_keys_the_format_names(self):
+        from nhsd import settings
+
+        self.assertEqual([preset.id for preset in bashrc.PRESETS], list(settings.BASHRC_PRESET_IDS))
+        self.assertEqual(list(bashrc.OVERRIDE_STATE_KEYS), list(settings.BASHRC_STATE_KEYS))
+        self.assertEqual([name for name, _code in bashrc.ANSI_16],
+                         list(settings.BASHRC_COLOUR_NAMES[1:]),
+                         "the colour vocabulary the schema refuses against is the generator's own")
+        self.assertEqual(settings.BASHRC_COLOUR_NAMES[0], bashrc.OVERRIDE_DEFAULT)
+
+    def test_the_two_spellings_of_the_grammar_agree(self):
+        """Drift pin (the `is_language_token` pattern): settings.py refuses exactly what the service
+        decoder refuses, over the whole battery below — the schema cannot import this module, so the
+        grammar is spelled twice and this test is what stops the two halves drifting apart."""
+        from nhsd import settings
+
+        for value in self.refusals() + [self.GOOD, bashrc.override_state_to_str(self.state())]:
+            with self.subTest(value=value):
+                config, warnings = settings.validate({"bashrc": {"overrides": {"plain": value}}})
+                schema_kept = "plain" in config.bashrc.overrides
+                decodes = bashrc.override_state_from_str(value) is not None
+                self.assertEqual(schema_kept, decodes,
+                                 f"schema and decoder disagree about {value!r}")
+                if not decodes:
+                    self.assertTrue(any(w.startswith("bashrc.overrides:") for w in warnings), warnings)
+
+    # -- the strict refusals, one at a time ---------------------------------------------------------
+
+    @classmethod
+    def refusals(cls):
+        head = "userhost=1;path=1;dollar=1;colour=1;userhost_color=green;path_color=blue;"
+        return [
+            "",                                    # empty
+            "userhost=1",                          # one pair
+            ";".join(f"userhost={n}" for n in range(7)),  # seven pairs, wrong names
+            "userhost=1;path=1;dollar=1;colour=1;userhost_color=green;path_color=blue",  # six
+            head + "dollar_color=default;extra=1",  # eight
+            "path=1;userhost=1;dollar=1;colour=1;userhost_color=green;blue=1;dollar_color=default",
+            head + "path_color=green;dollar_color=default",  # userhost_color missing / reordered
+            "userhost=true;path=1;dollar=1;colour=1;userhost_color=green;path_color=blue;"
+            "dollar_color=default",                # a flag spelled like a bool
+            "userhost=2;path=1;dollar=1;colour=1;userhost_color=green;path_color=blue;"
+            "dollar_color=default",                # a flag out of range
+            "userhost=;path=1;dollar=1;colour=1;userhost_color=green;path_color=blue;"
+            "dollar_color=default",                # a flag empty
+            head + "userhost_color=Green;path_color=blue;dollar_color=default",   # wrong case
+            head + "userhost_color=ansi_green;path_color=blue;dollar_color=default",  # CSS spelling
+            head + "userhost_color=brightgreen;path_color=blue;dollar_color=default",  # space lost
+            head + "userhost_color=gray;path_color=blue;dollar_color=default",     # not in the 16
+            head + "userhost_color=green;path_color=blue;dollar_color=green ",     # trailing space
+            head + "userhost_color=green;path_color=blue; dollar_color=default",   # leading space
+            head + "userhost_color=green;path_color=blue;dollar_color=default=",   # stray '='
+            head + "userhost_color=green;path_color=blue;dollar",                  # no '='
+            head + "userhost_color=green;path_color=blue;dollar_color=$(id)",       # a command
+            "userhost=1;path=1;dollar=1;colour=1;userhost_color=green;path_color=blue;dollar_color=de\x00fault",
+            r"\w \$ ",                              # a raw PS1 template: not a state, never legal
+            r"\[\e[0;32m\]\u@\h\[\e[0m\] \$ ",       # the shipped colour preset's template, verbatim
+        ]
+
+    def test_each_drop_shape_refuses_the_entry_alone(self):
+        for value in self.refusals():
+            with self.subTest(value=value):
+                self.assertIsNone(bashrc.override_state_from_str(value),
+                                  f"{value!r} decoded but must not")
+
+    def test_a_non_string_value_is_refused_not_coerced(self):
+        for value in (None, 5, True, {}, [], b"userhost=1"):
+            with self.subTest(value=value):
+                self.assertIsNone(bashrc.override_state_from_str(value))
+
+    def test_encoder_refuses_a_state_that_is_not_the_builders_shape(self):
+        for state in ({}, {"userhost": True}, self.state(userhost="yes"),
+                      self.state(userhost=None), {"userhost": 1, "path": 1, "dollar": 1,
+                                                  "colour": 1, "userhost_color": "green",
+                                                  "path_color": "blue", "dollar_color": None},
+                      None, "userhost=1"):
+            with self.subTest(state=state):
+                self.assertEqual(bashrc.override_state_to_str(state), "")
+
+    def test_encoder_spells_an_unknown_colour_as_default(self):
+        # `builder_template` ignores a name outside ANSI_16, so persisting it would CLAIM a colour
+        # the generator drops; the encoder writes `default` and the round trip stays honest.
+        text = bashrc.override_state_to_str(self.state(userhost_color="neon pink"))
+        self.assertIn("userhost_color=default", text)
+        self.assertEqual(bashrc.builder_template(**self.state(userhost_color="neon pink")),
+                         bashrc.builder_template(**bashrc.override_state_from_str(text)))
+
+    # -- the end of the line: a config value can never reach a planner as a template ----------------
+
+    def test_a_hand_written_substitution_never_reaches_any_planner(self):
+        """The chain, end to end: config text → `validate` → the map the app would load → every
+        planner. A `$(...)` in a value is refused at the FIRST step; the marker file it names is
+        proven never to exist, so nothing executed and nothing was planned from it."""
+        from nhsd import settings
+
+        marker = Path(tempfile.gettempdir()) / "nhsd-bm3-override-should-not-exist"
+        self.assertFalse(marker.exists())
+        hostile = (f"userhost=1;path=1;dollar=1;colour=1;userhost_color=$(touch {marker});"
+                   f"path_color=blue;dollar_color=default")
+        config, warnings = settings.validate({"bashrc": {"overrides": {
+            "plain": hostile,
+            "ghost": self.GOOD,
+            "slim": r"PS1=$(rm -rf /)",
+            "color": self.GOOD,
+        }}})
+        self.assertEqual(sorted(config.bashrc.overrides), ["color"],
+                         f"only the one well-formed entry may survive: {warnings}")
+        self.assertTrue(any("not a shipped preset id" in w and "'ghost'" in w for w in warnings),
+                        warnings)
+        self.assertTrue(any("userhost_color" in w for w in warnings), warnings)
+        for preset_id, value in config.bashrc.overrides.items():
+            state = bashrc.override_state_from_str(value)
+            self.assertIsNotNone(state)
+            template = bashrc.builder_template(**state)
+            self.assertTrue(bashrc.template_is_safe(template), template)
+            for plan in (bashrc.plan_apply("# u\n", preset_id,
+                                           preset=bashrc.Preset(preset_id, "l", template)),
+                         bashrc.plan_insert_block("# u\n", 0, where="after", preset_id=preset_id,
+                                                  preset=bashrc.Preset(preset_id, "l", template))):
+                self.assertTrue(plan.ok)
+                self.assertNotIn("$(", plan.candidate)
+                self.assertNotIn(str(marker), plan.candidate)
+        self.assertFalse(marker.exists(), "a config value executed something")
+
+
 class TempFileTest(XDGTestCase):
     """The syntax-check seam: argv data out, throwaway file in, nothing left behind."""
 

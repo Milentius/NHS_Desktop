@@ -505,6 +505,82 @@ class WindowSettings:
     sizes: dict[str, str] = field(default_factory=dict)
 
 
+#: BM3 (2026-12-17): the saved-builder vocabulary, spelled here because the validator's closed
+#: enumerations belong to the schema, not to the subsystem that reads them — the same split
+#: `TERMINAL_MODES`, `LAYOUT_MODES` and `ANSI_16_COLOURS` already draw (§11 P13's import-cost rule:
+#: this module is read by the CLI `--version` and must not grow a service import). `tests/test_bashrc.py`
+#: and `tests/test_settings.py` pin all three lists against `nhsd/services/bashrc.py`'s live tables, so
+#: the duplication cannot drift — the W1/`is_language_token` precedent, applied to a whole grammar.
+#: The five ids are the shipped preset table (`bashrc.PRESETS`); BM3 persists OVERRIDES of those five
+#: and nothing else (§13 keeps user-named slots parked).
+BASHRC_PRESET_IDS: tuple[str, ...] = ("plain", "userhost", "twoline", "color", "slim")
+
+#: The seven builder pairs, in the ONE order a saved value may state them (`;`-joined). The four
+#: segment/colour switches are `0|1`; the three colour slots are a name from the list below.
+BASHRC_STATE_KEYS: tuple[str, ...] = (
+    "userhost", "path", "dollar", "colour",
+    "userhost_color", "path_color", "dollar_color",
+)
+BASHRC_FLAG_KEYS: tuple[str, ...] = BASHRC_STATE_KEYS[:4]
+
+#: The colour slot vocabulary: the literal `default` (no SGR codes at all) plus the classic 16,
+#: spelled exactly as `bashrc.ANSI_16` names them — lowercase, `bright white` with its space.
+BASHRC_COLOUR_NAMES: tuple[str, ...] = (
+    "default", "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+    "bright black", "bright red", "bright green", "bright yellow", "bright blue",
+    "bright magenta", "bright cyan", "bright white",
+)
+
+
+@dataclass
+class BashrcSettings:
+    """Saved prompt-builder overrides for the BashRC Manager (BM3, 2026-12-17; the 15th section).
+
+    One field, one shape: ``bashrc.overrides`` is a plain dict of **preset id -> builder state**,
+    the same flat-mapping convention ``keys.map`` and ``window.sizes`` established. An empty dict —
+    the shipped default — means *today's behaviour exactly*: the app applies the five compiled-in
+    presets from `nhsd/services/bashrc.py` untouched. One entry raises that preset for the next
+    window that opens; nothing here is ever written to `~/.bashrc` (the file still changes only
+    through the app's Apply/Remove/Restore doors, and saving presets writes CONFIG only).
+
+    **The format rule, in full** (owner ruling BM3-b, 2026-12-17 — the authoritative wording; the
+    encoder and decoder live in `services/bashrc.py` as `override_state_to_str` /
+    `override_state_from_str`, and `tests/test_bashrc.py` pins this schema check and that decoder
+    against each other so the two spellings cannot drift):
+
+    * **key** — exactly one of the five shipped preset ids (`BASHRC_PRESET_IDS`: ``plain``,
+      ``userhost``, ``twoline``, ``color``, ``slim``). Any other key drops THAT entry with a warning
+      naming it ("not a shipped preset id"). There are no user-named slots: custom presets stay
+      parked under §13.
+    * **value** — seven semicolon-joined pairs, each exactly once, in THIS order::
+
+          userhost=<0|1>;path=<0|1>;dollar=<0|1>;colour=<0|1>;userhost_color=<NAME>;path_color=<NAME>;dollar_color=<NAME>
+
+      where ``<0|1>`` is one ASCII digit and ``<NAME>`` is ``default`` or an exact
+      `bashrc.ANSI_16` name (`BASHRC_COLOUR_NAMES` — lowercase, ``bright white`` included). The
+      decode is STRICT: a missing pair, a repeated pair, a reordered pair, a flag spelled ``true``,
+      a colour spelled ``Bright Green``, an empty segment or a stray ``=`` drops the WHOLE entry
+      with a warning naming it. One bad entry never drops the map (the `keys.map` entry-drop rule).
+
+    **A config value can never be a raw PS1 template.** That is the whole safety argument, and it is
+    structural rather than a filter: the value holds *builder state*, and the only templates that
+    exist are what `builder_template` produces from it. A hostile or mistyped `$(...)` cannot survive
+    the strict decode as anything at all — it is not a colour name and not a flag, so the entry is
+    dropped before any consumer sees it, and the same template the app previews is the one the
+    planner re-checks with `template_is_safe`. Decoded values arrive in exactly the dict shape the
+    app's `_builder_state()` produces, so `builder_template(**state)` and `builder_label(**state)`
+    regenerate the edited preset byte-for-byte.
+
+    *v1 is file-only and read at mount.* `apps/settings/categories.py` reserves the field the way it
+    reserves ``keys.map`` and ``window.sizes`` (`RESERVED_PANEL_FIELDS` — the row machinery cannot
+    paint a mapping honestly, §10), and the BashRC Manager window decodes the map when it OPENS.
+    A later external edit of `config.json` takes effect on the NEXT open: there is no `config.changed`
+    subscription here and no restart tag (§5, owner ruling BM3-d).
+    """
+
+    overrides: dict[str, str] = field(default_factory=dict)
+
+
 @dataclass
 class Config:
     terminal: TerminalSettings = field(default_factory=TerminalSettings)
@@ -521,6 +597,7 @@ class Config:
     ai: AiSettings = field(default_factory=AiSettings)
     keys: KeymapSettings = field(default_factory=KeymapSettings)
     window: WindowSettings = field(default_factory=WindowSettings)
+    bashrc: BashrcSettings = field(default_factory=BashrcSettings)
 
 
 def default_config() -> Config:
@@ -545,6 +622,7 @@ SECTIONS: tuple[type, ...] = (
     AiSettings,
     KeymapSettings,
     WindowSettings,
+    BashrcSettings,
 )
 
 
@@ -586,13 +664,15 @@ def _coerce(value: object, kind: type, path: str, warnings: list[str]) -> object
 
 #: The pair description each schema mapping field uses in `_build`'s shape warnings, keyed by
 #: ``section.key``, as an ``(object-hint, entry-hint)`` pair. The mapping branch is annotation-generic
-#: (`_is_str_dict_type`), so `keys.map` and `window.sizes` both flow through it; this keeps each one's
-#: message honest about what IT pairs. `keys.map`'s strings are byte-for-byte the test-pinned wording
-#: (`tests/test_settings.py`, `tests/test_presets.py`); an unlisted mapping field falls back to the
-#: neutral phrasing rather than borrowing `keys.map`'s "action id".
+#: (`_is_str_dict_type`), so `keys.map`, `window.sizes` and BM3's `bashrc.overrides` all flow through
+#: it; this keeps each one's message honest about what IT pairs. `keys.map`'s strings are byte-for-byte
+#: the test-pinned wording (`tests/test_settings.py`, `tests/test_presets.py`); an unlisted mapping
+#: field falls back to the neutral phrasing rather than borrowing `keys.map`'s "action id".
 MAPPING_SHAPE_HINTS: dict[str, tuple[str, str]] = {
     "keys.map": ('"action id": "key" entries', '"action id": "key" strings'),
     "window.sizes": ('"app id": "COLSxROWS" entries', '"app id": "COLSxROWS" strings'),
+    "bashrc.overrides": (
+        '"preset id": "builder-state" entries', '"preset id": "builder-state" strings'),
 }
 
 
@@ -608,14 +688,15 @@ def _build(cls: type, data: dict, prefix: str, warnings: list[str]):
             continue
         expected = field_types[key]
         if _is_str_dict_type(expected):
-            # The schema's mapping fields (`keys.map`, W1's `window.sizes`), handled by one generic
-            # branch because the shape — an object of string-to-string pairs — is the same. Shape only,
-            # per the settings conventions: the value must be an object and every entry a pair of
-            # strings; anything else is refused with a named warning and the default stands (§6:
-            # degrade, never brick — and never silently, unlike a dropped scalar). The wording names
-            # each field's own pair (`MAPPING_SHAPE_HINTS`); what a *well-shaped* map means — known ids
-            # for `keys.map`, real apps and a legal size for `window.sizes` — is the consumer's
-            # question, answered at mount and at open respectively, never here.
+            # The schema's mapping fields (`keys.map`, W1's `window.sizes`, BM3's `bashrc.overrides`),
+            # handled by one generic branch because the shape — an object of string-to-string pairs — is
+            # the same. Shape only, per the settings conventions: the value must be an object and every
+            # entry a pair of strings; anything else is refused with a named warning and the default
+            # stands (§6: degrade, never brick — and never silently, unlike a dropped scalar). The
+            # wording names each field's own pair (`MAPPING_SHAPE_HINTS`); what a *well-shaped* map
+            # means — known ids for `keys.map`, real apps and a legal size for `window.sizes`, the
+            # shipped-pair grammar for `bashrc.overrides` — is the consumer's question, answered at
+            # mount, at open and at mount respectively, never here.
             object_hint, entry_hint = MAPPING_SHAPE_HINTS.get(
                 f"{prefix}{key}", ('"key": "value" entries', '"key": "value" strings')
             )
@@ -895,6 +976,11 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     # app that does not exist on this box is silently inert, which is exactly what makes a preset
     # portable across machines. The real fitting is `clamp_size`'s, at open (§4).
     _window_sizes(config, warnings)
+    # BM3: the saved prompt-builder overrides. Per entry again (§6), but here the schema DOES know the
+    # closed vocabulary — the five shipped preset ids and the classic-16 colour names are compiled-in
+    # tables declared above (`BASHRC_PRESET_IDS`, `BASHRC_COLOUR_NAMES`), not registry or filesystem
+    # state, so membership costs this module nothing and a typo'd id can never reach the app.
+    _bashrc_overrides(config, warnings)
 
 
 def _ai_inline_instruction(config: "Config", warnings: list[str]) -> None:
@@ -1092,6 +1178,80 @@ def _window_size_ok(size: str) -> bool:
         return False
     cols, rows = int(cols_text), int(rows_text)
     return 1 <= cols <= WINDOW_COLS_MAX and 1 <= rows <= WINDOW_ROWS_MAX
+
+
+def _bashrc_overrides(config: "Config", warnings: list[str]) -> None:
+    """`bashrc.overrides`: drop the entries that fail the builder-state grammar, keep the rest — by name.
+
+    The map's *structure* (an object of string-to-string pairs) was already enforced upstream by
+    `_build`'s generic mapping branch, so every key and value here is a `str`; this is the finer shape,
+    exactly the `_window_sizes` entry-drop pattern: a key must be one of the five shipped preset ids
+    and a value must be the seven builder pairs in order (`BASHRC_STATE_KEYS`), each flag `0|1` and each
+    colour slot `default` or an exact classic-16 name. Each refused entry names itself in its own
+    warning (§6: degrade, never brick, never silently) while good entries survive — one typo never
+    drops the map.
+
+    What a *surviving* entry means is the consumer's question, and the consumer is this repo's own
+    service: `apps/bashrc/view.py` decodes the map at mount through `bashrc.override_state_from_str`
+    and regenerates the preset with `builder_template`/`builder_label`. The grammar is spelled twice on
+    purpose — the schema must not import a service (§11 P13's import-cost rule, the same split
+    `_spellcheck_dictionary` draws against `services/spellcheck.py::is_language_token`) — and
+    `tests/test_bashrc.py` pins the two spellings accept and refuse the SAME strings, so they cannot
+    drift. A config value is never a PS1 template, so nothing a user hand-writes can carry an
+    executable shape past this door.
+    """
+    overrides = config.bashrc.overrides
+    if not overrides:
+        return
+    kept: dict[str, str] = {}
+    for preset_id, state in overrides.items():
+        if preset_id not in BASHRC_PRESET_IDS:
+            warnings.append(
+                f"bashrc.overrides: preset id {preset_id!r} is not a shipped preset id "
+                f"({', '.join(BASHRC_PRESET_IDS)}); entry ignored"
+            )
+            continue
+        if not _bashrc_state_ok(state):
+            warnings.append(
+                f"bashrc.overrides: state {state!r} for {preset_id!r} must be the seven builder pairs "
+                f"{_bashrc_state_example()}; entry ignored"
+            )
+            continue
+        kept[preset_id] = state
+    config.bashrc.overrides = kept
+
+
+def _bashrc_state_ok(state: str) -> bool:
+    """The strict decode: seven `key=value` pairs, each once, in `BASHRC_STATE_KEYS` order.
+
+    Hand-rolled, not a regex, for the same reason `_window_size_ok` is (§11 P13: this module is read
+    by the CLI). Every deviation refuses the WHOLE entry, as owner ruling BM3-b requires: a missing,
+    repeated or reordered pair, a flag spelled `true`/`yes`/`2`, a colour spelled `Bright Green` or
+    `ansi_green`, an empty segment, a stray `=`, or leading/trailing whitespace. Colour names are
+    compared against the closed table verbatim — `bright white` carries its space and must keep it.
+    """
+    if not state:
+        return False
+    parts = state.split(";")
+    if len(parts) != len(BASHRC_STATE_KEYS):
+        return False
+    for part, key in zip(parts, BASHRC_STATE_KEYS):
+        name, sep, value = part.partition("=")
+        if not sep or name != key:
+            return False
+        if key in BASHRC_FLAG_KEYS:
+            if value not in ("0", "1"):
+                return False
+        elif value not in BASHRC_COLOUR_NAMES:
+            return False
+    return True
+
+
+def _bashrc_state_example() -> str:
+    """The shape sentence both BM3 warnings quote: the pairs, in order, with their value words."""
+    halves = [f"{key}=<0|1>" for key in BASHRC_FLAG_KEYS]
+    halves += [f"{key}=<name>" for key in BASHRC_STATE_KEYS[len(BASHRC_FLAG_KEYS):]]
+    return "(e.g. " + ";".join(halves) + ")"
 
 
 def _spellcheck_dictionary(config: "Config", warnings: list[str]) -> None:

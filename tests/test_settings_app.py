@@ -166,10 +166,11 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         # The reserved key is real in the schema and deliberately invisible in the panel.
         self.assertIn("api_key", {f.name for f in dataclasses.fields(cfg.ai)})
         self.assertEqual(
-            set(RESERVED_PANEL_FIELDS), {"ai.api_key", "keys.map", "window.sizes"},
+            set(RESERVED_PANEL_FIELDS), {"ai.api_key", "keys.map", "window.sizes", "bashrc.overrides"},
             "the exemption list is exactly the reserved fields — B1's api key, C1's file-only "
-            "keymap and W1's file-only per-app sizes — no more (§10; the list grew by ONE named "
-            "member in W1, pinned by equality exactly as it did in C1)",
+            "keymap, W1's file-only per-app sizes and BM3's file-only saved presets — no more "
+            "(§10; the list grew by ONE named member in BM3, pinned by equality exactly as it did "
+            "in C1 and W1, so it cannot silently multiply)",
         )
         for ref in ("ai.enabled", "ai.base_url", "ai.model"):
             self.assertNotIn(ref, RESERVED_PANEL_FIELDS)

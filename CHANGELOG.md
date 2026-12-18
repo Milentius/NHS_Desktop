@@ -7,6 +7,125 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release feature — BashRC Manager BM3: saved presets (`bashrc.overrides`, the 15th config section), the Save door, `ctrl+s` (2026-12-17)
+
+* **What landed.** BM3, owner-authorised — the persistence half BM2 parked. `settings.py` gains
+  `BashrcSettings` (the 15th section, ONE field `overrides: dict[str, str]`, preset id → builder
+  state; empty dict = today's behaviour exactly), `Config` gains `bashrc`, `SECTIONS` grows with it.
+  Shape validation stays in `_build`'s generic `dict[str, str]` branch with per-field wording
+  (`MAPPING_SHAPE_HINTS["bashrc.overrides"]`); semantics stay in the named `_bashrc_overrides`
+  sanitiser, following `_window_sizes` entry-for-entry: **one bad entry drops with a warning that
+  names it, its siblings survive**. The value grammar (ruling BM3-b) is seven `;`-joined pairs in one
+  order — `userhost/path/dollar/colour` as `0|1`, then `userhost_color/path_color/dollar_color` as
+  `default` or an exact classic-16 name (`bright white` with its space) — decoded STRICTLY, so a
+  missing, repeated, reordered or misspelled pair drops the whole entry. Keys are the five shipped
+  preset ids only; anything else is refused as **"not a shipped preset id"**. No user-named slots —
+  custom presets stay parked under §13.
+  `services/bashrc.py` gains the pure pair `override_state_to_str` / `override_state_from_str`
+  (+ the vocabulary constants, all exported; UI-free, process-free, no file I/O).
+  **Safety is by regeneration, not by filtering**: a config value is never a PS1 template — the
+  seven pairs are the whole grammar, so `$(...)` has nowhere to live — and what the app applies is
+  always `builder_template`'s product, which `template_is_safe` holds for by construction and the
+  planners re-check anyway. Decoded values arrive in exactly the shape the builder's own
+  `_builder_state()` produces, so a saved preset regenerates byte-for-byte.
+  `apps/bashrc/view.py` reads the map **at mount** (the Editor's access route verbatim:
+  `getattr(self._desktop, "config"/"config_service", None)`, no parallel mechanism), drops and NAMES
+  anything that will not decode, and grows the File menu with **`Save presets...`** and
+  **`Restore built-ins...`**, both confirm-first and both writing through the Control Panel's own
+  door — `validate_pair` → live `Config` → `ConfigService.save()` off-loop. **`ctrl+s` opens the Save
+  door** (C2 R1 freed it at desktop level). Nothing autosaves (ruling BM3-a): builder edits stay in
+  memory until the door is used, and the status banner states the truth on its first line —
+  ` · {n} unsaved` while the working map differs from what the window last read or wrote,
+  ` · {n} saved` once it matches. Saved overrides are read at mount and NOT reloaded live
+  (ruling BM3-d): a later external config edit takes effect on the next open; no `config.changed`
+  subscription, no restart tag. **The Apply-to-`.bashrc` promise is untouched** — saving presets
+  writes `config.json` and never the login file (pinned: bytes unchanged, `bash -n` never ran, no
+  backup created, on both the confirm and the decline). `bashrc.overrides` joins
+  `RESERVED_PANEL_FIELDS` (file-only, like `keys.map`/`window.sizes` — no Control Panel row and no
+  dict editor in this chunk), and the wizard excludes it with the same named reason, so
+  **offered knobs stay 57** (62 fields − 5 excluded: the excluded list grew in lockstep).
+
+* **`ctrl+s` on the wire — proven, not assumed.** 0x13 is DC3/XOFF, so the real question was flow
+  control, not the name. (1) Textual's classic decoder maps `"\x13"` → `Keys.ControlS` = `ctrl+s`.
+  (2) No widget this window mounts binds it (measured across `TextArea`/`Input`/`Select`/
+  `OptionList`/`Button`/`Checkbox`/`Switch`/`Static`/`VerticalScroll`/`Screen` and the menu-bar
+  classes); the binding is `priority=True` like every other door here. (3) **IXON is a real risk and
+  the driver is what removes it**: measured on a live `os.openpty()` pair, a raw-mode slave with
+  IXON ON delivered `b'X'` for the write `b"\x13X"` — the line discipline ate the byte as XOFF —
+  while with IXON CLEARED the same write delivered `b'\x13X'`. `LinuxDriver._patch_iflag` clears
+  `IXON|IXOFF` before reading (its own comment: "Don't capture Ctrl-S and Ctrl-Q. (Like executing:
+  stty -ixon.)"), asserted as a mask: `_patch_iflag(IXON|IXOFF|ICRNL|INLCR|IGNCR|IXANY) == IXANY`.
+  (4) End-to-end: the shipped desktop on a real pty at `TERM=xterm` in a sandboxed `$HOME` answers
+  the raw byte with the Save door's own sentence, keeps painting afterwards (a following `ctrl+l`
+  re-reads a file changed outside the app — no XOFF freeze), writes nothing without a confirm, and
+  exits 0; the negative is pinned too (with the source `TextArea` focused, `ctrl+s` leaves the
+  document byte-equal). The proof passed, so no fallback key was needed.
+
+* **Tests.** +40 (0 removed, 0 renamed): `test_bashrc.py` 97 → 108 (round trip over every colour and
+  flag, the canonical spelling, `default` → `None`, identical regeneration, two drift pins — schema
+  vocabulary == service tables and schema-accepts ⟺ decoder-accepts — a 22-shape refusal battery,
+  and the end-to-end `$(touch)` pin through `validate` → `plan_apply`/`plan_insert_block`),
+  `test_settings.py` 80 → 93 (`BashrcOverrideShapeTest`, mirroring W1's suite method-for-method,
+  plus the named retarget of the shallow-shape exemption set from two mapping fields to three),
+  `test_bashrcview.py` 47 → 63 (mount applies / drops-and-names saved overrides, no live reload +
+  next open reads it, Save confirm → write with the file-untouched and no-gate pins, decline writes
+  nothing, clean window says `Nothing to save`, Restore built-ins clears and leaves no `{}` litter,
+  bare mount refuses by name, the ` · {n} unsaved` / ` · {n} saved` literals with the count comparing
+  encoded states, the menu-sheet keyboard walk to both doors, and the `BashrcSaveKeysPtyTest` wire
+  legs), `test_wizard.py` and `test_settings_app.py` retargeted in place (61 → 62 fields with an
+  explicit 57-offered pin, pageless set grows to three, `RESERVED_PANEL_FIELDS` equality grows to
+  four — all STRENGTHENED, none weakened). Five assertions retargeted by name with their reasons in
+  `architecture/development-notes.md`.
+
+* **Suite — two runs, and both are stated.** **First run: `Ran 2709 tests in 5692.767s` —
+  `FAILED (failures=3, skipped=1)`** (tmux, solaris alone and idle, 05:56:59Z→07:31:55Z
+  18-Dec-2026). **Count reconciled exactly**: 2669 + 11 + 13 + 16 = 2709, no renames, no removals,
+  and no BM3 conditional fired (the one skip is the baseline's own). Three failures, each rerun
+  standalone, none a BM3 defect, **no test edited to force that run green**: (1)
+  `RegionInlineFlowTest.test_the_editor_keeps_working_while_the_request_runs` — the known
+  double-Enter flake (in-suite `2 != 1`; standalone FAIL then OK); (2) `test_editor.LargeFileTest`
+  5 MB p95 gate (`560 ms` vs the 500 ms budget in-suite; standalone **OK**) — **not** written off as
+  a load flake: the box was at load 0.09 when it fired, so a repeat on a provably idle box is a
+  genuine slow-hardware-class finding (the lesath shape), not a roster entry; (3)
+  `BashrcKeysPtyTest` (BM2's real-pty leg, not on the known list) — fails at its first wire
+  assertion in isolation, and **proved pre-existing by running the same test in a throwaway
+  worktree at the baseline `7691264b` with no BM3 code: it fails there too** (control 3 pass / 4
+  fail vs BM3 tree 2 pass / 4 fail in isolation; `test_bashrcview` **63 OK** twice as a full module).
+  **Certifying run, after (3) was fixed in the harness as a named BM3 addition (below):
+  `Ran 2709 tests in 5743.721s` — `OK (skipped=1)`, EXIT=0** (tmux `bm3-certify`, solaris idle,
+  08:31:31Z→10:07:17Z 18-Dec-2026, zero `FAIL:`/`ERROR:` lines). **This is BM3's suite of record.**
+  Same reconciliation, same single baseline skip, and none of the first run's three failures recurred;
+  the only test-tree change between the two runs is the named harness fix. Durations 5692.767 s and
+  5743.721 s both sit inside the prior band (5187.638 s at this commit, 6987.740 s at BM1) — recorded
+  as measured.
+
+* **BM3 addition (certifying phase, 2026-12-18): the pty boot-window race is fixed in the harness, in
+  BOTH real-pty legs.** `tests/test_bashrcview.py` — new `pty_wait_until` helper plus a readiness gate
+  in `BashrcKeysPtyTest` and, on the owner's follow-up ruling, the same gate in BM3's own
+  `BashrcSaveKeysPtyTest.test_raw_ctrl_s_reaches_the_save_door_on_a_real_pty`: the legs used to fire
+  their chord the moment `block: absent` painted, and that string is painted at **compose** from
+  `text=None`, while the mount reload worker still holds the view `_busy` — so `_start` refused the
+  chord with "Busy — one operation at a time." (measured: the refusal sentence was on the wire in
+  exactly the 2 of 6 isolated legs that failed). Each leg now waits for the facts it depends on — the
+  WM's active marker and the first paint made off disk — as a condition, not a sleep. Assertion
+  strength kept and **proven by planted violations in scratch copies**: dropping the `f7` binding still
+  fails the first leg at the door assertion and neutering `_render_source` fails it at the new gate;
+  dropping the `ctrl+s` binding still fails the second at "raw ctrl+s never reached the save door" and
+  the same `_render_source` neuter fails it at its new gate, with the leg passing again once `view.py`
+  was restored byte-identical. Result 6 pass / 0 fail standalone (was 2/4) and `test_bashrcview`
+  **63 OK** (409.824 s; re-run 63 OK after the extension). No product file changed, and **no suite
+  rerun for the extension**: it adds no test, removes none and moves no assertion, so the certified
+  **`Ran 2709 tests in 5743.721s` / `OK (skipped=1)`** stands as the record — stated plainly in
+  `architecture/development-notes.md` so nobody reads it as a skipped gate.
+
+* **Known-flake roster (owner ruling 2026-12-18): now 6.** `test_editor.LargeFileTest` 5 MB p95 gate
+  added **as a watch item**, explicitly not as a load flake — the box was at load 0.09 when it fired,
+  and the standing clause is that a repeat on a provably idle box leaves the roster and becomes a
+  genuine slow-hardware-class finding, the shape of the dated fleet analysis of 10 Dec 2026 (fleet
+  history in owner records, not a repo record). The pty boot window takes **no** entry: the race is
+  closed in the harness. Full wording in `architecture/development-notes.md`.
+
+
 ## Post-release feature — BashRC Manager BM2: redesigned layout, preset builder, user-line editing, the promise evolves (2026-12-14)
 
 * **What landed.** BM2, owner-authorised. `apps/bashrc/` (now three files, §2's cap) ships the

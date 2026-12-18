@@ -19,9 +19,10 @@ this file, and one of those tests cross-checks the schema mirror below against t
 
 The schema mirror (owner ruling W-R9)
 -------------------------------------
-`SCHEMA` transcribes `nhsd/settings.py`'s `Config` (14 sections / 61 fields; W-R9's original
-transcription was 13/60 at HEAD `eaa9600` on 2026-12-10, and W1's `window` section grew it by one) as
-of the current tree, in schema order, minus four named fields (`EXCLUDED`) → 57 offered knobs. The
+`SCHEMA` transcribes `nhsd/settings.py`'s `Config` (15 sections / 62 fields; W-R9's original
+transcription was 13/60 at HEAD `eaa9600` on 2026-12-10, W1's `window` section grew it to 14/61 and
+BM3's `bashrc` section to 15/62) as of the current tree, in schema order, minus five named fields
+(`EXCLUDED`) → 57 offered knobs. The
 panel's reserved-field precedent is `nhsd/apps/settings/categories.py::RESERVED_PANEL_FIELDS`. When the
 schema grows, the drift test fails and this table grows with it — nothing else.
 
@@ -144,6 +145,10 @@ EXCLUDED: dict[str, str] = {
     "window.sizes": "the panel's reserved per-app-sizes field (RESERVED_PANEL_FIELDS, W1): a "
     "dict[str, str] of app id -> 'COLSxROWS' is not honest as a single curses line, and the sizes "
     "editor is a later chunk — the field persists via the config file and reaches open_spec directly",
+    "bashrc.overrides": "the panel's reserved saved-preset field (RESERVED_PANEL_FIELDS, BM3): a "
+    "dict[str, str] of preset id -> 'builder state' is not honest as a single curses line, and the "
+    "overrides editor is a later chunk — the field persists via the config file and the BashRC "
+    "Manager's own Save door decodes and writes it, never this wizard",
 }
 
 #: The schema's `bool` knobs, spelled the way the dataclass annotations are.
@@ -156,7 +161,7 @@ def _f(key: str, label: str, kind: str, default: object, note: str = "") -> Fiel
     return Field(key=key, label=label, kind=kind, default=default, note=note)
 
 
-#: Transcribed from nhsd/settings.py: 14 sections / 61 fields, four fields excluded by `EXCLUDED`
+#: Transcribed from nhsd/settings.py: 15 sections / 62 fields, five fields excluded by `EXCLUDED`
 #: → 57 offered knobs. tests/test_wizard.py pins this table against the live schema, so a schema
 #: change fails a test instead of quietly hiding a knob.
 SCHEMA: tuple[Section, ...] = (
@@ -245,10 +250,10 @@ SCHEMA: tuple[Section, ...] = (
            "No explanations, no markdown fences.", "the system prompt the f5 edit sends"),
         _f("ai.inline_context_lines", "Context lines", "int", 10, "0..200"),
     )),
-    # `keys` (KeymapSettings.map) and `window` (WindowSettings.sizes) are the two sections with no
-    # offered knob — both a dict[str, str] the curses row cannot paint honestly — so neither gets a
-    # page: their whole story is in EXCLUDED. The drift test is the proof that dropping them is
-    # deliberate.
+    # `keys` (KeymapSettings.map), `window` (WindowSettings.sizes) and `bashrc` (BashrcSettings.overrides)
+    # are the three sections with no offered knob — each a dict[str, str] the curses row cannot paint
+    # honestly — so none gets a page: their whole story is in EXCLUDED. The drift test is the proof
+    # that dropping them is deliberate.
 )
 
 

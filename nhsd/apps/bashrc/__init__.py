@@ -23,12 +23,20 @@ BM2 source `TextArea` binds `f7`/`ctrl+d`/`ctrl+y` itself and plain ancestor bin
 eaten); BM2 adds `f12` (the app-local menu bar door, the editor's measured precedent),
 `ctrl+g` (Comment/Uncomment the selection), `ctrl+f`/`ctrl+o` (Insert block before/after —
 ctrl+f by owner ruling 2026-12-14, replacing ctrl+j, which is the line-feed byte and sits in
-the Enter family the C2 keymap ruling already refused). All eight were verified free against
-the live 8.2.8 tables (TextArea/Input/Select/Checkbox/Switch/OptionList/Button) and the shell
-layer binds NO function keys at all (every nhsd f-key is app-local, resolved per focused
-window; `view.py`'s docstring carries the full inventory and this model). No door is alt-only
-or digit-only: over NHSD's SSH wire those cannot be trusted to arrive, and no desktop-level
-key is claimed (the menu bar is APP-LOCAL).
+the Enter family the C2 keymap ruling already refused); BM3 adds `ctrl+s` (the Save door for
+saved preset overrides, by owner ruling 2026-12-17 — C2 R1 freed the chord at desktop level, and
+the wire proof for 0x13 is in `tests/test_bashrcview.py::BashrcSaveKeysPtyTest`). All NINE were
+verified free against the live 8.2.8 tables (TextArea/Input/Select/Checkbox/Switch/OptionList/
+Button, plus Screen and the menu-bar classes) and the shell layer binds NO function keys at all
+(every nhsd f-key is app-local, resolved per focused window; `view.py`'s docstring carries the
+full inventory and this model). No door is alt-only or digit-only: over NHSD's SSH wire those
+cannot be trusted to arrive, and no desktop-level key is claimed (the menu bar is APP-LOCAL).
+
+Persistence arrived with BM3 (the chunk BM2 parked it for): the builder's edited presets are read
+from `config.bashrc.overrides` at MOUNT and reach the file only through the File menu's
+`Save presets...` / `ctrl+s` door, which confirms first; `Restore built-ins...` clears them and
+saves the empty map. Nothing autosaves, nothing reloads live, and saving writes `config.json`
+ONLY — `~/.bashrc` still changes through Apply/Remove/Restore and nothing else.
 
 `default_size`/`min_size` are §14's audited-override kind and are named in
 `tests/test_registry.py`'s lists with their measurement. BM2 (owner ruling A) raises the floor
@@ -50,9 +58,11 @@ TITLE = "BashRC Manager"
 def create(desktop) -> BashrcView:
     """Build the view from the desktop context (§3: the only thing an app receives).
 
-    The view reads two existing services off the context — `launcher` for the one-shot
-    `bash -n` (never a private subprocess, §5) and `system` for the hostname sample in the
-    live preview — and owns no new service, interval, or setting.
+    The view reads existing services off the context and owns nothing new: `launcher` for the
+    one-shot `bash -n` (never a private subprocess, §5), `system` for the hostname sample in the
+    live preview, and — since BM3 — `config` (the saved preset overrides, read once at mount) and
+    `config_service` (the only writer of `config.json`, reached through the Control Panel's own
+    validate → save door). No new service, no interval, no setting of its own.
     """
     return BashrcView(desktop)
 

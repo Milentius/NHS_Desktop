@@ -126,8 +126,14 @@ class SchemaMirrorTest(unittest.TestCase):
         # W1 retarget (named, strength kept): the schema grew a 14th section (`window.sizes`) at
         # 61 fields; the mirror excludes it (a dict the curses row cannot paint, like `keys.map`), so
         # offered knobs stay 57. Every non-EXCLUDED live field is still mirrored, checked in full.
-        self.assertEqual(len(self.live), 61, "the schema is 61 fields; a change here needs the mirror")
-        self.assertEqual(len(mirrored), 61 - len(self.wizard.EXCLUDED))
+        # BM3 retarget (named, strength kept): the schema grew a 15th section (`bashrc.overrides`) at
+        # 62 fields and the mirror excludes it the same way, so offered knobs STAY 57 — the count that
+        # matters did not move, because EXCLUDED grew in lockstep with the schema. The full
+        # per-field kind/default comparison below is untouched.
+        self.assertEqual(len(self.live), 62, "the schema is 62 fields; a change here needs the mirror")
+        self.assertEqual(len(mirrored), 62 - len(self.wizard.EXCLUDED))
+        self.assertEqual(len(self.wizard.offered_fields()), 57,
+                         "57 offered knobs: 62 fields minus the five EXCLUDED, in lockstep")
         for key, (kind, default) in self.live.items():
             if key in self.wizard.EXCLUDED:
                 continue
@@ -139,10 +145,11 @@ class SchemaMirrorTest(unittest.TestCase):
             self.assertEqual(got_default, default, f"{key}: default drifted from the schema")
 
     def test_reserved_fields_are_never_offered(self):
-        """W-R6: `ai.api_key` is not even offered; `launcher.terminal_mode` is a mirror; `keys.map`
-        and (W1) `window.sizes` are the panel's own reserved dict fields."""
+        """W-R6: `ai.api_key` is not even offered; `launcher.terminal_mode` is a mirror; `keys.map`,
+        (W1) `window.sizes` and (BM3) `bashrc.overrides` are the panel's own reserved dict fields."""
         offered = {f.key for f in self.wizard.offered_fields()}
-        for reserved in ("ai.api_key", "launcher.terminal_mode", "keys.map", "window.sizes"):
+        for reserved in ("ai.api_key", "launcher.terminal_mode", "keys.map", "window.sizes",
+                         "bashrc.overrides"):
             self.assertNotIn(reserved, offered)
             self.assertIn(reserved, self.wizard.EXCLUDED, f"{reserved} has no named reason")
             self.assertTrue(self.wizard.EXCLUDED[reserved].strip())
@@ -152,9 +159,12 @@ class SchemaMirrorTest(unittest.TestCase):
         # W1 retarget (named, strength kept): like `keys`, the `window` section carries only a dict
         # the curses row cannot paint (EXCLUDED), so it gets no page. The set of pageless sections
         # grew by exactly that one; every offered section is still checked, in schema order.
+        # BM3 retarget (named, strength kept): `bashrc` joins that pageless set for the identical
+        # reason (`bashrc.overrides` is a dict[str, str], EXCLUDED with its own named reason), so the
+        # tuple grows from two names to three. The order-and-ownership assertions are untouched.
         self.assertEqual(
-            names, [name for name in self.section_order if name not in ("keys", "window")],
-            "pages are the schema's sections, in schema order, minus the two keyless/dict ones",
+            names, [name for name in self.section_order if name not in ("keys", "window", "bashrc")],
+            "pages are the schema's sections, in schema order, minus the three keyless/dict ones",
         )
         for section in self.wizard.SCHEMA:
             for field in section.fields:

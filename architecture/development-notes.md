@@ -4041,3 +4041,460 @@ builder's state and `overrides` map are the shape BM3 persists; the keys.map/win
 panel UI and TAKEOVER adoption stay parked; the foreign-block blacklist lifts only with its
 owner ruling + backup/restore story (the grammar's detection half — `foreign_spans` — already
 lands this chunk).
+
+## 2026-12-17 — BM3: BashRC Manager — saved presets (`bashrc.overrides`, the 15th config section)
+
+Baseline `7691264b` (BM2 layout redesign), verified live before any edit: `testing` @ `7691264b`,
+tree CLEAN apart from one pre-existing untracked directory (`.agents/`, empty `skills/` under it,
+created 22:14 the same evening by the agent harness — not repo content, not touched, not added).
+Suite of record at this commit: **2669 OK (skipped=1), 5187.638 s**. Ledger: no foreign unreleased
+claim at start (all rows released through BM2); seat claimed as `BM3-bashrc-persistence`, released
+at delivery. Desktop-only chunk: `app.py` 190/210 UNTOUCHED, no new dependency, no new file under
+`apps/bashrc/` (§2's cap stays at three files — the guard's own words, "it is two apps or a
+service"), no `debian/` change, no `services/presets.py` change (`CONFIG_SECTIONS` is derived from
+`dataclasses.fields(Config)`, so the section rides the presets engine the moment it exists), frozen
+records 00–23 untouched.
+
+Delivered (five paths + docs):
+
+- `nhsd/settings.py` (+184): `BashrcSettings` — the 15th section, ONE field
+  `overrides: dict[str, str]` (preset id -> builder state), `Config` gains `bashrc`, `SECTIONS`
+  grows with `Config` (its own comment demands it). Default empty dict = today's behaviour exactly.
+  Shape validation stays in `_build`'s annotation-generic `dict[str, str]` branch (third consumer,
+  after `keys.map` and `window.sizes`), whose wording is per-field via `MAPPING_SHAPE_HINTS` keyed
+  `"bashrc.overrides"` (`'"preset id": "builder-state" entries'` / `'… strings'`) — `keys.map`'s and
+  `window.sizes`' test-pinned strings byte-identical, a negative pin proves neither leaks into the
+  other's message. Semantics live in the named `_bashrc_overrides(config, warnings)` sanitiser,
+  following `_window_sizes` exactly: per-entry drop with a warning that NAMES the refused entry,
+  siblings survive, one typo never drops the map. The docstring carries the whole format rule
+  (owner ruling BM3-b), because the file is where a hand-editor reads it.
+- THE FORMAT (authoritative, ruling BM3-b; spelled once in the service, once in the schema):
+  key = exactly one of the five shipped ids (`plain|userhost|twoline|color|slim`), anything else
+  drops the entry with a warning naming it **"not a shipped preset id"**; value = seven
+  `;`-joined pairs in exactly this order —
+  `userhost=<0|1>;path=<0|1>;dollar=<0|1>;colour=<0|1>;userhost_color=<NAME>;path_color=<NAME>;dollar_color=<NAME>`
+  — each pair present exactly once, flags one ASCII `0`/`1`, `<NAME>` = `default` or an exact
+  `bashrc.ANSI_16` name (lowercase, `bright white` with its space). The decode is STRICT: a
+  missing/repeated/reordered pair, `userhost=true`, `Green`, `ansi_green`, `brightgreen`, an empty
+  segment, a stray `=`, leading/trailing space, or 6/8 pairs drops the WHOLE entry with a warning
+  naming it. No user-named slots: custom presets stay parked under §13 (ruling BM3-b's scope).
+- `nhsd/services/bashrc.py` (+85, ALL-ADDITIVE — zero BM1/BM2 behaviour edits): the pure pair
+  `override_state_to_str` / `override_state_from_str`, plus the vocabulary constants
+  (`OVERRIDE_STATE_KEYS`, `OVERRIDE_FLAG_KEYS`, `OVERRIDE_COLOUR_KEYS`, `OVERRIDE_DEFAULT`); all
+  exported via `__all__`. UI-free, process-free, no file I/O — persistence plumbing rides
+  `ConfigService`. The decode lands in EXACTLY the dict shape the app's `_builder_state()` produces
+  (`default` arrives as `None`, which is what the dropdown's no-colour value already means to the
+  generator), so `builder_template(**state)` and `builder_label(**state)` regenerate the edited
+  `Preset` byte-for-byte.
+- **Safety by regeneration, not by filtering.** A config value is never a PS1 template — that is
+  structural, not a deny-list: the seven pairs are the whole grammar, so a `$(...)` has nowhere to
+  live (it is not a flag spelling and not a colour name) and the entry is refused before any
+  consumer sees it. What the app applies is always `builder_template`'s own product, whose output
+  `template_is_safe` is true for BY CONSTRUCTION (BM2's exhaustive pin), and the planners re-check
+  `preset=` anyway. Pinned three ways: the 22-shape refusal battery, the two-spellings-agree drift
+  pin, and an end-to-end test that hands `validate` a `$(touch <marker>)` value and proves the
+  marker never appears in any planner's candidate (and never on disk).
+- `nhsd/apps/bashrc/view.py` (+236): `on_mount` decodes `config.bashrc.overrides` into
+  `self.overrides` through the service decoder — invalid entries dropped and NAMED on the status
+  line, riding the app's existing report route. Menubar **File** gains `Save presets...` (confirm →
+  write) and `Restore built-ins...` (confirm → clear → save the empty map); **`ctrl+s` opens the
+  Save door**. Both write through the Control Panel's own door and no other: `validate_pair` → live
+  `Config` → `ConfigService.save()` off-loop (`asyncio.to_thread`, the atomic path fsyncs), reached
+  by the EDITOR's access route verbatim — `getattr(self._desktop, "config"/"config_service", None)`
+  — with no parallel mechanism, and a bare mount refuses by name instead of crashing. The status
+  banner carries the persistence truth on its FIRST line (the BM2 `mouse off` pattern):
+  ` · {n} unsaved` while the working map differs from what this window last read or wrote,
+  ` · {n} saved` once it matches. `pending_map`/`saved_map`/`last_save` are the test seams,
+  mirroring the panel's `last_persist`. **The Apply-to-`.bashrc` promise is untouched**: a save
+  writes `config.json` and never the login file — pinned by byte-equality plus `view.checks == 0`
+  plus "no backup was created", on both the confirm and the decline.
+- Ruling BM3-a (save timing): nothing autosaves. Builder edits stay in memory until the user
+  invokes the door; closing the window loses them, and the banner says ` · {n} unsaved` the whole
+  time, so the loss is never a surprise. A Save with nothing changed answers
+  `Nothing to save` and opens no dialog.
+- Ruling BM3-d (no live reload), stated plainly: **saved overrides are read at app mount and a
+  later external edit of `config.json` takes effect on the NEXT open.** There is deliberately no
+  `config.changed` subscription in this window and no restart tag; `test_no_live_reload_of_config_
+  edits_after_mount` pins both halves (the open window ignores a mid-session change, a reopened
+  window reads it).
+- `nhsd/apps/settings/categories.py` (+4): `bashrc.overrides` joins `RESERVED_PANEL_FIELDS` with its
+  named reason — file-only, the `keys.map`/`window.sizes` pattern (§10 refuses a row for a mapping
+  the row machinery cannot paint). NO Control Panel field and no dict editor in BM3; the editor is a
+  separate queued chunk. The coverage partition test passes UNTOUCHED (reserved is declared).
+- `tools/wizard.py` (+21): `bashrc.overrides` joins `EXCLUDED` with the dict-is-not-an-honest-curses-
+  entry reason (the `keys.map`/`window.sizes` wording), the `SCHEMA` docstring retargets to
+  **15 sections / 62 fields / five excluded**, and `bashrc` joins the pageless sections.
+  **Offered knobs stay 57: the excluded list grew in lockstep with the schema (62 − 5 = 57), so the
+  wizard asks exactly the same questions it asked before BM3.**
+
+`ctrl+s` on the classic wire — the proof, verbatim (ruling BM3-c):
+
+1. **The decoder names it.** `textual/_ansi_sequences.py`: `ANSI_SEQUENCES_KEYS["\x13"] ==
+   (Keys.ControlS,)`, and `textual/keys.py:45` spells `ControlS = "ctrl+s"`. One byte, one name, no
+   alias family (unlike the 0x0A class that moved BM2's insert door).
+2. **No mounted widget owns it.** Measured on 8.2.8 against every class this window mounts —
+   `TextArea`, `Input`, `Select`, `OptionList`, `Button`, `Checkbox`, `Switch`, `Static`,
+   `VerticalScroll`, `Screen`, `MenuBar`, `MenuSheet`, `MenuRow` — zero bind `ctrl+s` (the TextArea
+   and Input tables stop at `ctrl+shift+left/right/a/k`). The binding is `priority=True` like every
+   other door here anyway, so the source pane cannot eat it. Desktop level: C2 R1 freed `ctrl+s`
+   (the `open_app('system')` rail is gone and `tests/test_actions.py` asserts the freed chords
+   ABSENT); the Editor and IDE bind the same name app-local in their own focus trees, which is the
+   model BM2 established for `f12`/`ctrl+f`.
+3. **Flow control ^S/IXON is a REAL risk, and it is the driver that removes it.** 0x13 is DC3/XOFF:
+   on a tty with IXON set, the line discipline CONSUMES the byte as "stop my output" and the reading
+   process never sees it — measured on this box with a real `os.openpty()` pair, raw mode, IXON
+   ON: writing `b"\x13X"` to the master delivered `b'X'` (the ^S was eaten); with IXON CLEARED the
+   same write delivered `b'\x13X'` (it arrived). Textual's own `LinuxDriver._patch_iflag` clears
+   `IXON | IXOFF` before it starts reading, with the comment "Don't capture Ctrl-S and Ctrl-Q.
+   (Like executing: stty -ixon.)" — asserted as a mask (`_patch_iflag(all_flags) == IXANY`, so
+   IXON/IXOFF/ICRNL/INLCR/IGNCR go and IXANY stays). `start_nhsd.sh` `exec`s
+   `"$PYTHON" -m nhsd`, so the desktop's stdin IS the tty the driver raws; the risk lives only in a
+   hop OUTSIDE this process (a client-side tty with IXON left on, which no application can clear),
+   and that residual is the same one every ctrl chord on this desktop already carries.
+4. **End-to-end on the shipped product.** `tests/test_bashrcview.py::BashrcSaveKeysPtyTest` launches
+   `.venv/bin/python -m nhsd` on a real pty at `TERM=xterm` in a sandboxed `$HOME`, opens BashRC
+   through the palette, writes the raw byte `b"\x13"` and finds the Save door's own sentence
+   (`Nothing to save`) painted — a string that exists nowhere else in the UI, so the chord demonstrably
+   reached `BashrcView.action_save_presets`. The session keeps painting afterwards (a second raw
+   `ctrl+l` re-reads a file changed outside the app and the new marker paints: no XOFF freeze), the
+   sandbox `config.json` is byte-unchanged (no confirm was answered), and the session exits 0.
+   Negative, at the `run_test` layer where the document can be read exactly: with the source
+   `TextArea` focused, `ctrl+s` leaves `document.text` byte-equal and the file untouched — the chord
+   is a door, never a character. **The proof passed, so no fallback key was needed or chosen.**
+
+Tests (40 added, 0 removed, 0 renamed; 5 assertions retargeted by name, all STRENGTHENED or
+strength-kept):
+
+- `tests/test_bashrc.py` 97 → **108** (+11, `OverrideFormatTest`): round trip over every colour name
+  and both colour flags; the canonical spelling of a known state; `default` → `None` (the shape
+  `_builder_state()` produces); saved-state → identical `Preset`; the vocabulary drift pin (schema
+  lists == `bashrc.PRESETS`/`ANSI_16`/`OVERRIDE_DEFAULT`); the two-spellings-agree drift pin over a
+  22-shape battery; each drop shape refused individually (missing/repeated/reordered/6/8 pairs,
+  `true`, `2`, empty flag, `Green`, `ansi_green`, `brightgreen`, `neon`, stray space, stray `=`, no
+  `=`, `$(id)`, NUL, a raw template, the shipped colour preset's template verbatim); non-string
+  inputs; encoder refuses a state that is not the builder's shape; unknown colour spelled `default`;
+  and the end-to-end `$(touch <marker>)` pin (validate → survivors → `builder_template` →
+  `plan_apply` AND `plan_insert_block` candidates carry no `$(`, the marker never exists).
+- `tests/test_settings.py` 80 → **93** (+13, `BashrcOverrideShapeTest`, mirroring W1's suite
+  method-for-method): empty default ships no override; `default_map()["bashrc"] == {"overrides": {}}`;
+  valid five-slot map kept whole with zero warnings; bad-value matrix refused BY NAME with the
+  sibling surviving; one-bad-entry-does-not-poison (two named warnings, never one for the map);
+  unshipped-id matrix using the ruled wording; non-object map refused loudly; non-string entries
+  refused entry-by-entry with THIS field's pair wording and negatives that `keys.map`'s and
+  `window.sizes`' wording did not leak; override-file round trip; clearing the map leaves NO `{}`
+  litter in the file; `validate_pair` is the shared door (a bad entry and an unshipped id each refuse
+  the whole pair at the interactive door); a surviving value decodes to a real builder state;
+  SECTIONS/Config/`default_map` registration. Plus `test_default_map_shape_is_shallow` RETARGETED
+  (named, strength kept): the declared-mapping exemption set grows from two slots to three
+  (`keys.map`, `window.sizes`, `bashrc.overrides`), each checked the same way; every other field
+  still must be a scalar.
+- `tests/test_bashrcview.py` 47 → **63** (+16): `PresetPersistenceTest` (11) — mount applies saved
+  overrides (template, label, `_effective_preset`, `_authored_copy` all regenerate identically);
+  mount drops invalid entries and NAMES them; no live reload after mount + the next open reads it;
+  Save door confirm → write (only `bashrc` lands in the file, `.bashrc` bytes unchanged, `checks == 0`,
+  no backup created); decline writes nothing and the edit still reads ` · 1 unsaved`; a clean window
+  answers `Nothing to save` with no dialog; Restore built-ins clears and saves the empty map (the
+  key leaves the file entirely) and its decline keeps the working set; a bare mount without a config
+  service refuses by name and writes nothing; the status literals ` · 1 unsaved` / ` · 1 saved` with
+  the count comparing ENCODED STATES (rebuilding the saved state clears it — "did the user press
+  Update" is not the rule); the tag rides the banner line through a note repaint.
+  `BashrcSaveKeysPtyTest` (4) — the decoder-table pin, the no-widget-owns-ctrl+s inventory, the
+  `_patch_iflag` mask plus the MEASURED IXON-swallows-the-byte / cleared-IXON-delivers-it pair, the
+  raw-`0x13` arrival on a real pty with the no-XOFF-freeze and no-config-write pins, and the
+  document-unchanged negative. Plus the menu guard's two new rows: `test_the_menu_bar_items_are_
+  existing_doors` (retargeted, see below) and `test_the_menu_sheet_reaches_the_save_and_restore_doors_
+  by_keyboard` (f12 → down → enter lands on BOTH config confirms, and declining each writes nothing to
+  either file).
+- `tests/test_wizard.py` 35 → 35 (retargets only, net 0): `SchemaMirrorTest` 61 → **62** with a new
+  explicit `len(offered_fields()) == 57` pin (the lockstep claim is now asserted, not just implied);
+  the pageless tuple grows to `("keys", "window", "bashrc")`; `test_reserved_fields_are_never_offered`
+  gains `bashrc.overrides` (each still needs a named reason).
+- `tests/test_settings_app.py` 84 → 84 (retarget only): the `RESERVED_PANEL_FIELDS` STRICT-EQUALITY
+  pin grows from three names to four (`ai.api_key`, `keys.map`, `window.sizes`, `bashrc.overrides`).
+  Still equality-pinned, so the exemption list cannot silently multiply.
+
+Guards retargeted (each named; none weakened): the four above, plus
+`test_bashrcview.py::test_the_button_labels_are_the_bound_short_keys` — the button-less-binding set
+grows from `{Menu bar}` to `{Menu bar, Save presets}` because `ctrl+s`'s control is the File-menu
+ROW (its chord is pinned in the nine-key set test, its sheet route in the new keyboard-walk test),
+while the nine-button equality itself is UNCHANGED. `test_architecture` 66/66, `test_i18n` 41/41 and
+`test_presets` 49/49 passed with ZERO edits (§2's three-file cap holds — no new file under
+`apps/bashrc/`; services purity holds — the four new service functions are pure; the one-exec-door
+AST guard holds — no new subprocess anywhere; the i18n literal-mark and whole-sentence guards hold
+with the new `_()` strings).
+
+Targeted runs (explicit `.venv/bin/python`, one module per run): `test_bashrc + test_settings +
+test_wizard + test_presets + test_packaging` **302 OK** (1.528 s) / `test_architecture + test_i18n`
+**107 OK** (21.674 s) / `test_bashrcview` **63 OK** (367.328 s, incl. the new PTY legs) /
+`test_settings_app` **84 OK** (see the run note below) / `test_searchperf` standalone idle **6 OK** /
+and, after the certifying-phase harness addition below, `test_bashrcview` re-run standalone **63 OK**
+(409.824 s) with `BashrcKeysPtyTest` **6 pass / 0 fail** in six consecutive isolated runs, then
+**63 OK** again (335.899 s) after the gate was extended to `BashrcSaveKeysPtyTest` — zero `FAIL:` and
+zero `ERROR:` headers in both logs.
+
+Suite arithmetic: 2669 (record at `7691264b`) + 11 (`test_bashrc`) + 13 (`test_settings`) + 16
+(`test_bashrcview`) + 0 (`test_wizard`, retargets) + 0 (`test_settings_app`, retarget) − 0 removed
+− 0 renamed = **predicted 2709 OK (skipped=1)**. Measured full-suite run: **`Ran 2709 tests in
+5692.767s` — `FAILED (failures=3, skipped=1)`**, tmux session `bm3-suite`, solaris, alone, started
+2026-12-18T05:56:59Z, ended 07:31:55Z (pre-run proof: load 0.09 on 8 cores, `pgrep -af nhs` empty, no
+tmux server, single user; one leftover of my own — a hung IXON measurement script, PID 2501 — was
+SIGKILLed before the launch and is disclosed in the report). **The COUNT matched the prediction
+exactly (2669 + 40 = 2709; no renames, no removals), and the single skip is the 2669 baseline's own
+pre-existing conditional — no BM3 conditional fired.** Three failures, each with its standalone
+rerun; NONE is a BM3 defect, and no test was edited to get **that run** green (the certifying run
+below is green because a harness race was fixed, not because an assertion moved):
+
+1. `tests.test_ai_region.RegionInlineFlowTest.test_the_editor_keeps_working_while_the_request_runs`
+   — KNOWN FLAKE (the double-Enter one on the owner's list). In-suite: `AssertionError: 2 != 1 :
+   a second Enter while one runs asks nothing` (`test_ai_region.py:593`). Standalone on the idle box:
+   **FAIL** (6.858 s), then **OK** (8.880 s) on the immediate rerun. Untouched file, not this chunk's.
+2. `tests.test_editor.LargeFileTest.test_opening_editing_and_saving_5mb_keeps_the_loop_alive` — the
+   5 MB load gate (same class as the listed `SearchReplacePerf 5mb` flake, in `test_editor` rather
+   than `test_searchperf`). In-suite: `AssertionError: 559.8182709992398 not less than 500 : p95
+   reaction during the 4.5s 5 MB open was 560 ms (§11 P6 gate)`. Standalone on the idle box:
+   **OK** (5.918 s). Untouched file, not this chunk's.
+3. `tests.test_bashrcview.BashrcKeysPtyTest.test_f7_f12_ctrl_g_and_ctrl_f_arrive_on_the_classic_wire`
+   — BM2's real-pty leg, NOT on the owner's five-flake list, so it was investigated rather than
+   waved through. In-suite and standalone it fails at its FIRST wire assertion: `AssertionError:
+   False is not true : raw f7 never reached the apply pipeline` (`test_bashrcview.py:1168`). **Proof
+   it is not BM3's:** the same test was run in a throwaway worktree checked out at the pre-change
+   baseline `7691264b` (no BM3 code present, the repo's `.venv` symlinked in) and fails there the
+   same way — 3 pass / 4 fail in isolation on the idle box, against 2 pass / 4 fail for the BM3 tree
+   (same test, same conditions). In full-module context it passes: `test_bashrcview` measured **63 OK**
+   standalone twice (367.328 s and 389.948 s). The signature is an isolation-only race in the pty
+   harness's boot window; a manual reproduction with a 2 s settle after that match passed cleanly and
+   showed `ctrl+s Save presets` painted in the hint strip. **At the time this was recorded as a NEW
+   named flake for the measurement lane, pre-existing, with the control evidence — the test was not
+   edited to get this run green. It has since been FIXED in the harness** (the named BM3 addition
+   below), which pinned the mechanism more exactly than the §9 reading: `block: absent` is painted at
+   COMPOSE from `text=None` while the mount reload still holds the view `_busy`, so `_start` refused
+   the raw `f7` with "Busy — one operation at a time." **Because the race is closed it takes NO
+   known-flake roster entry** — the proposal and the reasoning are in the certifying-phase addendum.
+   Worktree removed after the experiment; `git worktree list` shows only the repo, `git status`
+   unchanged.
+
+Duration: **5692.767 s** sits between the two prior points at this scale (5187.638 s at this commit,
+6987.740 s at BM1) — the owner's noted ~7000 s anomaly did not fire. Post-run sweep: the tmux server
+is gone, no suite/pty/nhsd processes survive; per the owner's instruction the standing
+`/tmp/nhsd-*` suite debt was NOT cleaned (separate owner debt, out of this chunk).
+
+**Certifying run (2026-12-18, after the harness addition below) — BM3's suite of record.** Clause 7's
+idle condition was met under the owner's standing instruction that the box goes fully idle for the
+suite. Pre-run proof at 08:31:31Z: load `0.04`–`0.10` on 8 cores, `vmstat` 100 % idle, no tmux server,
+`pgrep -af 'python|nhs'` empty apart from this session's own idle agent bridge, three sshd sessions all
+belonging to the owner (one of them the harness running this chunk); the scratch probe tree and every
+probe temp dir were removed before launch and `git worktree list` showed only the repo. Launch:
+`tmux new -s bm3-certify`, `cd ~/projects/nhs_desktop && .venv/bin/python -m unittest discover -s tests
+-t .`, output teed to `/tmp/opencode/bm3-certify.out`. Measured, verbatim:
+
+    Ran 2709 tests in 5743.721s
+
+    OK (skipped=1)
+
+`EXIT=0`, started 2026-12-18T08:31:31+00:00, ended 10:07:17+00:00 (wall 1h35m46s). **2709 OK
+(skipped=1) is the new gate.** Same reconciliation as the prediction (2669 + 40; no renames, no
+removals, no BM3 conditional fired — the single skip is the baseline's own), zero `FAIL:` and zero
+`ERROR:` result headers in the log, and none of the first run's three findings recurred. The only
+test-tree difference between the two runs is the named addition below. Duration 5743.721 s is recorded
+as measured, next to 5187.638 / 6987.740 / 5692.767. Post-run sweep: tmux server gone, no suite/pty
+processes survive.
+
+**BM3 addition (2026-12-18, certifying phase) — the pty boot-window race is FIXED in the harness, so
+it takes NO known-flake roster entry.** `tests/test_bashrcview.py`: module helper `pty_wait_until`
+(line 1145) + the `ACTIVE_WINDOW` constant (line 83) + a readiness gate inside
+`BashrcKeysPtyTest.test_f7_f12_ctrl_g_and_ctrl_f_arrive_on_the_classic_wire` (line 1204). Measured
+cause, sharper than the §9 reading: the leg fired raw `f7` the instant `block: absent` painted, and
+that string comes from `view.py:compose` → `_status_text` answering `plan_status(None)` — i.e. from
+`text=None`, before a byte is read — while `on_mount`'s reload worker still holds `self._busy`. Every
+door runs through `_start`, which refuses while busy with "Busy — one operation at a time."; that
+sentence was on the wire in exactly the 2 of 6 instrumented isolated legs that missed the modal. The
+leg now waits for the conjunction it actually depends on — the WM's active marker (`Window.title_marker`
+bytes `●`, painted by `wm.focus` → `set_active`) **and** the first paint made off disk (the seed line in
+the source pane, which only the reload's own `_paint()` → `_render_source()` can emit, and which runs
+after `_busy` drops and after the queued `_keyboard_focus` handed the window the keyboard) — as a
+`wait_until` with a 20 s ceiling, not a sleep. **No assertion was removed, relaxed or reordered**; the
+`block: absent` gate, the f7/f12/ctrl+g/ctrl+l/ctrl+f legs and the reverse-direction CR negative are
+byte-for-byte BM2's. Strength proven by two planted violations in a scratch copy of the tree: dropping
+`Binding("f7", "apply_preset", …)` from `BashrcView.BINDINGS` still fails the leg at line 1211 with
+"raw f7 never reached the apply pipeline" (the gate passes, the door is genuinely gone), and making
+`_render_source` return immediately fails it at the NEW line 1204 with "never finished booting" (the
+gate is a real assertion, not decoration). Result: `BashrcKeysPtyTest` standalone **6 pass / 0 fail**
+(17.8 s each) against 2 pass / 4 fail before, `test_bashrcview` full module **63 OK** (409.824 s), and
+the certifying suite above. No product file changed. The 2026-12-18 control run (pre-BM3 tree 3 pass /
+4 fail) stays on the record as the proof it was pre-existing; if this leg ever fails again that is a
+NEW race and gets a NEW investigation, not a roster wave-through.
+
+**The same gate extended to BM3's own wire leg (owner ruling, 2026-12-18 follow-up).** The addition
+above covers `BashrcKeysPtyTest`; the owner ruled it EXTENDED to
+`BashrcSaveKeysPtyTest.test_raw_ctrl_s_reaches_the_save_door_on_a_real_pty` (gate at
+`tests/test_bashrcview.py:1711`), because that leg carries the identical boot window and an identical
+known race inside it would make any future failure ambiguous between harness and feature — and this is
+the leg that proves `ctrl+s` end-to-end. Reuses the same two hunks verbatim (`pty_wait_until` +
+`ACTIVE_WINDOW`), same 20 s ceiling, same needles, no assertion removed, relaxed or reordered. The
+measured exposure here differs from the f7 leg and is stated as such rather than copied:
+`action_save_presets` sets its note and calls `_paint()` directly, and while `_busy` that paint answers
+"working…", so `Nothing to save` reaches the wire when the reload's own `finally` repaints — the first
+chord largely **self-heals**. The leg that would hard-fail is the follow-on `ctrl+l`:
+`action_reload_file` refuses outright while the view is busy ("Busy — one operation at a time.") and
+the externally-written marker is then never re-read, which the test would report as *"the session
+stopped painting after ctrl+s (flow control ate it)"* — a false XOFF accusation against
+`LinuxDriver._patch_iflag`, the very thing this test exists to disprove. **Planted-violation proof for
+this leg, in a scratch copy of the tree:** deleting `Binding("ctrl+s", "save_presets", …)` from
+`BashrcView.BINDINGS` fails it at line 1719 with "raw ctrl+s never reached the save door" (the new
+gate passes, the door is genuinely gone), and neutering `_render_source` fails it at the NEW line 1711
+with "never finished booting"; restoring `view.py` byte-identical made the leg pass again (8.280 s).
+**Why the full suite was NOT rerun after this extension:** the change adds no test, removes none,
+renames none, and moves no assertion — the collected count and every assertion are unchanged, so the
+certified **`Ran 2709 tests in 5743.721s` / `OK (skipped=1)`** stands as the suite of record. The
+module was re-run whole (`tests.test_bashrcview` **63 OK**) to prove the extended file still passes in
+full-module context; re-running a ~1.6 h suite to re-measure an unchanged count would be a gate skipped
+in appearance only, and the appearance is the record. Say plainly: **the 2709 number was measured on a
+tree whose `BashrcSaveKeysPtyTest` lacked this gate**; the gate is harness-only and count-neutral, and
+that is the whole justification on offer.
+
+**Known-flake roster — owner ruling 2026-12-18 on this chunk's two candidates.**
+
+- **(a) ADDED, as a watch item — `tests.test_editor.LargeFileTest.
+  test_opening_editing_and_saving_5mb_keeps_the_loop_alive`, the §11 P6 p95 reaction gate (500 ms).**
+  Fired once in the BM3 suite run of 2026-12-18: `AssertionError: 559.8182709992398 not less than 500 :
+  p95 reaction during the 4.5s 5 MB open was 560 ms`; standalone, same box, same tree: **OK** (5.918 s).
+  Same gate CLASS as the listed `test_editor.SearchReplacePerfTest` 5 MB entry — a 5 MB working-set
+  budget — living in a different class; the file is untouched by BM3. **Deliberately not worded as a
+  load flake, and the box says why:** the pre-run idle proof for that launch measured load `0.09` on 8
+  cores with `pgrep -af 'python|nhs'` empty, so there was no competing load to blame, and a 12 %
+  overshoot on an idle box is not explained by "the suite was busy". The entry buys exactly one thing:
+  a single in-suite miss of this gate, with a standalone pass on the same tree, is not the chunk under
+  test's defect. **Standing clause: if this gate fires AGAIN on a provably idle box — in-suite or
+  standalone — it LEAVES the roster and becomes a genuine slow-hardware-class finding**, the shape of
+  the **dated fleet analysis of 10 Dec 2026**, in which `SearchReplacePerf 5mb` and `LargeFile 5mb`
+  both failed standalone on the aarch64 box and were reclassified as real findings against §11 P6's
+  budget table rather than flakes. That analysis is fleet history held in owner records, **not a repo
+  record** — the test-tiers chunk that would have written it up never ran, so there is no file here to
+  cite and none should be invented. A repeat is therefore a product finding about the budgets and goes
+  to the budget table as a defect report. Watch item, not amnesty.
+- **(b) NOT ADDED — the pty boot window (`BashrcKeysPtyTest`, and by the extension above
+  `BashrcSaveKeysPtyTest` too).** The race is closed in the harness, so an entry would only make a
+  future failure self-excusing; §9's control evidence (pre-BM3 tree 3 pass / 4 fail) stays as history.
+  If either leg fails again that is a NEW race and gets a NEW investigation.
+
+Carried forward, restated here rather than rewritten in place (C5's own closing record is that chunk's
+history and stands untouched): **known flakes now 6** — wm mount race, RegionInlineFlow double-Enter,
+SearchReplacePerf 5mb, calculator GridLayout, test_searchperf WarmQueryGate, and `test_editor
+LargeFileTest 5mb-p95` as the watch item with the idle-box clause above.
+
+Docs step: `architecture/README.md` gained NO later-rulings row, and that is the finding rather than
+an omission — the config-section inventory does not live there. BM1/BM2 added rows to that table for
+the §2 TREE inventory (`services/bashrc.py` exists, `apps/bashrc/` is three files); BM3 adds no new
+file anywhere, so that inventory did not move. The only place a section count is stated is
+`development-notes.md` itself (this entry's "15th section", W1's "14th config section", P2's
+"13 sections / 60 fields" for the wizard mirror), and the mirror's own claim is kept honest by
+`tests/test_wizard.py::SchemaMirrorTest` against the live schema. Frozen records 00–23 untouched.
+
+Deviations (disclosed; none weakens a ruling or a guard):
+
+1. **The value grammar is spelled twice — in the schema and in the service — and pinned against
+   itself.** Ruling BM3-a/3a put the entry-drop semantics in `settings._bashrc_overrides` while BM3-c
+   put the encode/decode pair in `services/bashrc.py`, and `settings.py` must not import a service
+   (§11 P13's import-cost rule: it is read by the CLI `--version`; the same rule W1 states for the
+   registry and the WM). So the schema hand-rolls its own strict check (`_bashrc_state_ok`,
+   `_bashrc_state_example`) over its own closed lists (`BASHRC_PRESET_IDS`, `BASHRC_STATE_KEYS`,
+   `BASHRC_COLOUR_NAMES`), and `OverrideFormatTest.test_the_two_spellings_of_the_grammar_agree`
+   asserts schema-accepts ⟺ decoder-accepts across the whole 22-shape battery, with the vocabulary
+   equality pinned in the test next to it. This is the shipped pattern for exactly this collision —
+   `editor.spellcheck_dictionary` duplicates `services/spellcheck.py::is_language_token` and
+   `shell.layout` duplicates `wm/geometry.py`'s words, each with a drift pin — applied here to a
+   grammar instead of a token.
+2. **`restore_presets` is a menu row with no chord and no button.** The ruling named one key
+   (`ctrl+s`, the Save door) and §2's floor has no spare button row (the four-row grid is
+   budget-pinned at 78×17), so inventing a second chord or a tenth button was refused. The menu
+   guard's promise — no affordance is mouse-only — is therefore pinned at its source: the chordless
+   set is asserted BY EQUALITY (`show_details` + the one named `restore_presets`), and the new
+   `test_the_menu_sheet_reaches_the_save_and_restore_doors_by_keyboard` drives f12 → down → enter
+   through the real widget onto BOTH confirms. `Save presets...` needs no exception: it carries its
+   chord.
+3. **The unsaved count compares ENCODED STATES, not object identity.** `self.overrides` holds
+   `Preset`s; the config holds state strings; comparing them directly would need a template→state
+   parser (which would be a second grammar and a way for a template to enter the config — the one
+   thing ruling BM3-b forbids). So the window keeps `pending_map` (the encoded working set, written
+   by the same Update commit that writes `overrides`) and `saved_map` (what it last read or wrote),
+   and counts slots where those differ. Consequence, pinned: pressing Update and rebuilding exactly
+   the saved state clears the count — an edit that changes nothing is not an unsaved edit.
+4. **A dropped-at-mount entry does not by itself count as unsaved.** `saved_map` is seeded from the
+   entries that SURVIVED the decode, so a corrupt map shows its named refusal on the status line
+   without inventing a pending change. The corrupt entry is inert and leaves the file on the next
+   real Save (the door writes the whole map). Chosen over "dirty on arrival" because a fresh open
+   must not advertise a change the user has not made.
+5. **`_report` on a failed config write reuses the Control Panel's exact sentence shape** ("saved
+   nowhere — the file was not written; …") rather than inventing a bashrc-specific one, and the
+   live-applied-but-not-persisted state it describes is the panel's existing behaviour, not new.
+
+Self-resolved questions (the rulings are silent; the answer is now visible in code):
+
+6. **`default` decodes to `None`, not to the string `"default"`.** That is what
+   `BashrcView._builder_state()` already produces for the dropdown's no-colour option (the value is
+   not an `ANSI_16` name), and ruling BM3-b requires the decoded state to arrive in that shape so
+   `builder_template`/`builder_label` regenerate identically. The encoder maps `None`, `""` and any
+   non-`ANSI_16` value back to `default`, so the round trip is stable and a persisted value never
+   claims a colour the generator would drop.
+7. **A state with no segment selected is refused by the app, not by the schema.** `userhost=0;
+   path=0;dollar=0;…` is format-legal (all seven pairs, correct values) and `builder_template`
+   returns `""` for it. The schema's job is shape, so it keeps it; the mount decode drops it as
+   "unreadable" rather than letting an empty prompt reach Apply — the same refusal the Update button
+   already makes ("Select at least one segment").
+8. **Saving mutates the live `Config` then persists, because that IS the Control Panel's door**
+   (`_apply` → `setattr` → `_persist` → `service.save`). Ruling BM3-d forbids reloading on
+   `config.changed`; it does not forbid the app applying-then-saving through the one path that
+   exists, and a save that left the live object stale would be the surprise this chunk must not add.
+9. **`overrides_of` writes no empty section**, so `Restore built-ins...` removes `bashrc` from
+   `config.json` entirely instead of leaving `{"bashrc": {"overrides": {}}}` — §6's "keep the user
+   file readable" rule, pinned as its own test.
+
+Owner acceptance of the disclosed deviations (2026-12-18, on the delivery report) — recorded as the
+rulings they are, with the two forward references the owner asked for:
+
+- **Deviation 1 (grammar spelled twice, drift-pinned): ACCEPTED, no change.** "Duplication with a
+  drift pin matches the W1 precedent — `window.sizes` bounds live in `settings.py` rather than
+  importing `wm/manager.py`, for the same reason (settings.py stays import-light on the `--version`
+  path). Your two-spellings-agree pin is the repo's own detector-sharing idiom."
+- **Deviation 2 (no chord for `Restore built-ins...`): ACCEPTED, no change — and the chord question
+  becomes a FORWARD REFERENCE to the queued `keys.map` dict-editor chunk.** The owner's reasoning,
+  for the record: classic-safe keys are scarce (`f7` was the last free f-key; `f12` and `ctrl+j` both
+  cost findings), and **rebinding is that chunk's job — the owner picks keys in a UI, not a chunk
+  inventing them.** A preset-clearing door being mouse/menubar-only is also the more deliberate
+  shape. Until then the door's keyboard route is the f12 sheet, pinned by
+  `test_the_menu_sheet_reaches_the_save_and_restore_doors_by_keyboard`.
+- **Deviation 10 (third hint line at the 78-column floor): ACCEPTED as-is, no change.** "Do not
+  rewrite BM2's shipped binding descriptions to save a row; layout cost measured and pinned beats
+  user-facing wording churn."
+- **Sentinel named by the owner:** `OverrideFormatTest.test_the_two_spellings_of_the_grammar_agree`
+  is the tripwire **if a third spelling of the builder-state grammar ever appears** — it asserts
+  schema-accepts ⟺ decoder-accepts across the whole battery, so a new copy that drifts fails a test
+  instead of shipping a second truth. A future chunk that wants a third spelling (a panel dict
+  editor, a preset tool) extends that pin to the new pair rather than replacing it.
+
+Noticed-not-touched: the `_coerce` string-section hole (still its own chunk, W1's list); the
+`keys.map`/`window.sizes`/`bashrc.overrides` dict editors on the Control Panel (one queued chunk,
+ruling BM3-e); §13's user-named presets; the hint strip's derived row count, which grows with the
+bindings by design (the strip is `height: 2`, so at the exact 78-column floor the ninth row needs a
+line the box cannot show — the File/Edit/View sheets and the Help app carry the same words, which is
+BM2's recorded cost for the same strip).
+
+Hand-verify (owner, live): open BashRC Manager, pick a preset, change a segment or colour, press
+Update → the status line gains ` · 1 unsaved` and `ls -l --full-time ~/.bashrc` has not moved;
+`ctrl+s` → the confirm names what it writes → `y` → `~/.config/nhsd/config.json` now carries
+`{"bashrc": {"overrides": {"<id>": "userhost=…;…"}}}`, the banner reads ` · 1 saved`, and the file
+still has not moved; close the window and reopen → the preset comes back edited (the Output row and
+Apply both use it); edit `config.json` by hand while the window is OPEN → nothing changes in it, and
+reopening picks the edit up; hand-write `"bashrc": {"overrides": {"ghost": "userhost=1", "plain":
+"userhost=1;path=1;dollar=1;colour=1;userhost_color=$(touch /tmp/nope);path_color=default;dollar_color=default"}}`
+→ boot prints two named refusals, neither entry reaches the app, `/tmp/nope` never exists; File ▸
+`Restore built-ins...` → confirm → the `bashrc` key leaves the config file and the five built-ins
+stand; from a plain xterm over SSH, `ctrl+s` opens the door (the raw byte is 0x13 and the driver
+runs with IXON cleared).
+
+Next: the dict-editor chunk for the Control Panel (`keys.map`, `window.sizes`, `bashrc.overrides` —
+one queued chunk, ruling BM3-e), **which also owns the chord question for `restore_presets` per the
+owner's 2026-12-18 acceptance above** (the owner picks keys in a UI; this chunk invented none), §13's
+user-named presets if the owner ever wants them (the grammar
+and the file layout already carry a fixed five-slot map, so a sixth id is additive), and the
+TAKEOVER adoption story, which stays parked behind its own ruling.

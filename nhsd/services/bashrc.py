@@ -77,7 +77,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 from nhsd.util.paths import home_dir, user_state_dir
 
@@ -590,6 +590,83 @@ def builder_label(**state: bool) -> str:
     if state.get("colour"):
         parts.append("colour")
     return "built: " + "+".join(parts)
+
+
+# -- saved builder state (BM3, 2026-12-17): the config value's grammar, UI-free and process-free ----
+
+#: The colour slot word that means "no SGR codes here" — not a member of `ANSI_16`, spelled by
+#: absence in the template and by the literal `default` in the persisted value.
+OVERRIDE_DEFAULT = "default"
+
+#: The seven pairs of a saved builder state, in the ONE legal order, split into the four switches
+#: and the three colour slots. `nhsd/settings.py` mirrors this list (its `_build`/`_bashrc_overrides`
+#: doors cannot import this module — §11 P13's import-cost rule, the `is_language_token` split) and
+#: `tests/test_bashrc.py::OverrideFormatTest` pins both the tables and the accept/reject behaviour
+#: against each other, so the two spellings cannot drift.
+OVERRIDE_STATE_KEYS: tuple[str, ...] = (
+    "userhost", "path", "dollar", "colour",
+    "userhost_color", "path_color", "dollar_color",
+)
+OVERRIDE_FLAG_KEYS: tuple[str, ...] = OVERRIDE_STATE_KEYS[:4]
+OVERRIDE_COLOUR_KEYS: tuple[str, ...] = OVERRIDE_STATE_KEYS[4:]
+
+_COLOUR_WORDS = {OVERRIDE_DEFAULT} | {name for name, _code in ANSI_16}
+
+
+def override_state_to_str(state: Mapping[str, object]) -> str:
+    """BM3: encode one builder state as the config value — the exact inverse of the decoder below.
+
+    Takes the dict `BashrcView._builder_state()` produces (four bools, three colour names or `None`)
+    and returns the seven `;`-joined pairs in the shipped order. `None`/`""`/`default` all spell
+    `default`, because that is what the dropdown's no-colour option means; a colour name outside
+    `ANSI_16` spells `default` too, since `builder_template` ignores it anyway (an unknown name
+    emits no codes) and a persisted value must never claim a colour the generator would drop.
+    Returns `""` for a state that is not the builder's shape at all — the caller refuses to save
+    rather than writing a value the decoder could not read back.
+    """
+    if not isinstance(state, dict):
+        return ""
+    if any(key not in state for key in OVERRIDE_STATE_KEYS):
+        return ""
+    if any(not isinstance(state[key], bool) for key in OVERRIDE_FLAG_KEYS):
+        return ""
+    words: list[str] = [f"{key}={'1' if state[key] else '0'}" for key in OVERRIDE_FLAG_KEYS]
+    for key in OVERRIDE_COLOUR_KEYS:
+        value = state[key]
+        words.append(f"{key}={value if value in _COLOUR_WORDS else OVERRIDE_DEFAULT}")
+    return ";".join(words)
+
+
+def override_state_from_str(value: object) -> Optional[dict]:
+    """BM3: decode one config value into the builder-state dict, or `None` for any deviation.
+
+    Strict by ruling: exactly seven `;`-separated pairs, each `OVERRIDE_STATE_KEYS` name appearing once
+    and in order, each switch spelled `0` or `1`, each colour slot spelled `default` or an exact
+    `ANSI_16` name. `None` means "drop this entry and say its name" — the caller owns the sentence,
+    this function owns no widget, no process and no path. The result is the shape
+    `BashrcView._builder_state()` returns, so `builder_template(**state)` and `builder_label(**state)`
+    regenerate the edited preset exactly; `default` arrives as `None` because that is what the
+    dropdown's no-colour value means to the generator.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    parts = value.split(";")
+    if len(parts) != len(OVERRIDE_STATE_KEYS):
+        return None
+    state: dict = {}
+    for part, key in zip(parts, OVERRIDE_STATE_KEYS):
+        name, sep, word = part.partition("=")
+        if not sep or name != key:
+            return None
+        if key in OVERRIDE_FLAG_KEYS:
+            if word not in ("0", "1"):
+                return None
+            state[key] = word == "1"
+        else:
+            if word not in _COLOUR_WORDS:
+                return None
+            state[key] = None if word == OVERRIDE_DEFAULT else word
+    return state
 
 
 def block_body(preset: Preset) -> list[str]:
@@ -1391,6 +1468,10 @@ __all__ = [
     "MISSING_SNAPSHOT",
     "NESTED_BEGIN",
     "ORPHAN_END",
+    "OVERRIDE_COLOUR_KEYS",
+    "OVERRIDE_DEFAULT",
+    "OVERRIDE_FLAG_KEYS",
+    "OVERRIDE_STATE_KEYS",
     "PROMPT_BLOCK",
     "PRESETS",
     "REASON_ABSENT",
@@ -1436,6 +1517,8 @@ __all__ = [
     "diff_lines",
     "list_backups",
     "load_file",
+    "override_state_from_str",
+    "override_state_to_str",
     "owned_region",
     "parse_file",
     "plan_apply",
