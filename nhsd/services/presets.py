@@ -113,8 +113,9 @@ CONFIG_SECTIONS = frozenset(f.name for f in dataclasses.fields(Config))
 RULE_REFUSALS: dict[str, str] = {
     "ai.api_key": (
         "secrets never travel through a presets file: §9 makes an api_key the keyring trigger, "
-        "and a file nobody typed a secret into must not arm it — the field stays reserved and "
-        "unread until its provider-auth phase"
+        "and a file nobody typed a secret into must not arm it — since AI-1 the field is sent as "
+        "a bearer token on the openai dialect, which is exactly why a dropped batch must not be "
+        "the thing that writes one"
     ),
     "launcher.terminal_mode": (
         "launcher.terminal_mode is a mirror of terminal.mode rewritten by the schema at every "

@@ -4498,3 +4498,204 @@ owner's 2026-12-18 acceptance above** (the owner picks keys in a UI; this chunk 
 user-named presets if the owner ever wants them (the grammar
 and the file layout already carry a fixed five-slot map, so a sixth id is additive), and the
 TAKEOVER adoption story, which stays parked behind its own ruling.
+
+---
+
+## 2026-12-18 — AI-1: the second provider dialect for `services/ai.py` (`ai.protocol`, and `api_key` earns its row)
+
+**What landed.** One schema field, one branch in one module, and the retirement of the panel's
+oldest declared exemption. `settings.py:367` adds `AI_PROTOCOL_DEFAULT` / `AI_PROTOCOL_OPENAI` /
+`AI_PROTOCOLS = ("ollama", "openai")` before the section (the dataclass default IS the table's first
+word — the `AI_DEFAULT_BASE_URL` single-source rule), `settings.py:432` adds
+`AiSettings.protocol: str = AI_PROTOCOL_DEFAULT`, and `settings.py:998` validates it through the
+**existing** closed-vocabulary door `_one_of` — the same mechanism `shell.layout`, `terminal.mode`
+and `theme.color_system` use — so any other value is refused with one line naming the whole set and
+the shipped default stands. `_ai_base_url` was not touched by one byte: a second dialect changes the
+path and the body, never the shape of an origin, and credentials in a URL stay refused outright (§9).
+`services/ai.py` speaks the OpenAI-compatible shape **behind the doors it already had** — `_request`
+and `_call` remain the only transport, and `protocol` moves exactly four things: discovery
+(`/api/tags` → `GET /v1/models`, names from `data[].id`, `_openai_model_names`), completion
+(`/api/chat` → `POST /v1/chat/completions`, the same messages array), the body (`max_tokens` from the
+same `_clamped_num_predict`; `think` and `options` are not sent — they are Ollama keys, and a strict
+OpenAI server rejects unknown fields), and the reader (`_openai_answer_text`: `choices[0].message.content`
+only — `usage`, `finish_reason`, a `reasoning` field and a second choice are ignored, and a `delta` is
+not a `message`). `services/ai.py:544` (`_is_openai`) compares the **exact** word, so a hand-built
+section that skipped `validate` answers the same way the schema would have. `api_key` is a token now:
+`services/ai.py:644-647` adds `Authorization: Bearer <key>` only on the openai dialect and only when
+the key is a non-empty string — never on `ollama`, never in the URL, never in a log line, an
+`AiError` detail or `origin()`.
+
+**The exemption flipped the way it was written to flip.** B1's `RESERVED_PANEL_FIELDS` entry read
+"reserved shape for a later provider-auth phase; unused in B1, no consumer, no row", and the coverage
+test pinned that set by equality precisely so the flip would be auditable rather than silent. AI-1 is
+that phase's first step: the consumer landed, so `ai.api_key` is a row (Endpoint group, LIVE) and the
+pinned set moved four members → three. `ai.protocol` joined as a two-choice **cycle** row
+(`view.py`'s `options = AI_PROTOCOLS`, the `shell.layout` mechanism) — a closed table, not a discovery,
+because nothing on the network decides which shape a server speaks. The model **picker needed no
+widget change at all**: it consumes `status().models`, and that tuple is the same shape on either
+dialect, which is the claim `test_the_protocol_row_cycles_two_words_and_the_key_row_is_plain_text`
+pins as data. No masked-entry control exists in the panel and none was invented, so the token is an
+ordinary string row — its value shows in the Value cell and the prompt placeholder. That is accepted
+here, and stated, because §9's posture survives the other ways that matter: nothing writes the field
+for the user, `presets.RULE_REFUSALS` still refuses the pair on import and `EXPORT_STRIPPED` still
+drops it on export, and the wizard still refuses to offer it.
+
+**Two owner rulings, taken mid-brief before any code (2026-12-18).** (1) The **wizard mirror**:
+adding a schema field trips `tests/test_wizard.py:133`'s drift guard, whose own text declares that a
+growing schema grows the mirror. Ruled: grow it in lockstep, paint `ai.protocol` as a plain `str`
+entry — **not** the `choice` kind, because that overlay is theme-discovery-only (W-R2) and this chunk
+does not generalise it — keep `ai.api_key` EXCLUDED with its unchanged reason, retarget 62→63 fields
+and 57→58 offered knobs **by name** in the W1/BM3 comment voice, and add one case proving the field
+round-trips through the wizard's write path. The ruling's own words: "the guard pattern, not the
+count, is what matters." (2) **`stream`**: send `"stream": false` explicitly on the OpenAI body
+(matching B1's existing explicitness), pinned literally alongside `max_tokens` and the absence of
+`think`/`options`; and do not rely on the flag alone — add an adversarial fixture whose server ignores
+it and answers `text/event-stream` anyway. Non-streaming is a request we make **and** a response we
+validate. Both rulings are quoted verbatim in `~/team/reports/AI-1-report.md`.
+
+**Measured and proven, not assumed.** No bound moved: 2 s status, 300 s chat, 60 s inline, 8 192
+prompt chars, 16 384 answer chars, 128 KiB read — all six are properties of the request, not of the
+wire format, and the new tests patch the same module constants on the openai paths. The streaming
+liar runs on a **real loopback socket** (the `_StallServer` pattern, kept in the suite): the test
+asserts `POST /v1/chat/completions` and `"stream": false` arrived on the wire, then that the SSE
+answer degrades to one clipped `BAD_RESPONSE` line with `reply.text == ""` — no crash, no partial
+paint — and that discovery on the same server is a typed failure rather than a half-list.
+`enabled=False` was re-proved on **both** dialects across all four doors with an opener that records
+every call (the assertion is that the list stays empty). And the shipped dialect's body is pinned
+byte-for-byte against B1's original five-key shape, so "nothing changed for existing users" is a test,
+not a hope. Beyond the suite, a throwaway scratch server (`/tmp/opencode/ai1_probe.py`, a real
+`http.server` on loopback, not a mock) confirmed the whole urllib path end to end on this box:
+`GET /v1/models` and `POST /v1/chat/completions` were the only paths it ever saw, `Authorization:
+Bearer sk-probe` arrived on both, the posted body was exactly
+`{"model":…,"messages":[…],"stream":false,"max_tokens":1024}` — a strict server that 400s on unknown
+keys never got the chance to — a missing key surfaced as `HTTP_ERROR / "HTTP 401"`, an
+Ollama-dialect request against the OpenAI server surfaced as a typed `MODEL_MISSING` rather than a
+crash, and an `enabled=False` service made **zero** requests. The scratch file lives outside the repo
+and left no process or socket behind.
+
+**Suite reconciliation (measured, this tree).** The baseline at `78dff44` was re-measured before any
+edit: **2709 collected**, matching the suite of record (2709 OK, skipped=1). This tree measures
+**2739 collected** — +30, exactly `test_ai.py` +28 (`OpenaiDialectTest` 27, `StreamingServerTest` 1),
+`test_settings_app.py` +1, `test_wizard.py` +1; no test renamed, no test removed, no assertion
+weakened (the one existing test whose *scope* narrowed — B1's
+`test_no_authorization_header_is_ever_built` — was left byte-identical and gained only a comment
+naming the dialect it governs, with the new half added beside it). Targeted runs on this tree, all
+green: `test_ai.py` non-live classes **73 OK** (the live Ollama class was deliberately not run — the
+box's server is up, and a full/live suite belongs to an idle certified run), `test_settings_app.py`'s
+`SchemaDrivenRowsTest`/`GridTableTest`/`SectionHeadingUnitTest`/`PaneResilienceTest` **25 OK**, the
+three touched `SettingsDesktopTest` AI cases **3 OK** (145.7 s), `test_wizard.py`'s
+`SchemaMirrorTest`/`EnvelopeTest`/`WriteDisciplineTest` **15 OK**, and — with the environment variable
+below removed — `test_ai_inline` + `test_ai_region` + `test_registry` **97 OK** (337.565 s). The full
+suite awaits the owner's
+idle-box go-ahead, and it has now run.
+
+**Certifying run (2026-12-18, tmux `ai1-certify`, alone on solaris) — the new gate.** Command, exactly:
+`env -u NO_COLOR -u FORCE_COLOR -u COLORTERM .venv/bin/python -m unittest discover -s tests -t .`
+inside the tmux session, output to `/tmp/opencode/ai1-certify.out`. Measured, verbatim:
+
+    Ran 2739 tests in 5604.233s
+
+    OK (skipped=1)
+
+`EXIT=0`, started 21:13:43Z, ended 22:47:10Z (wall 1h33m27s). Pre-run proof at 21:13:34Z: load `0.05`
+on 8 cores, `vmstat` 97–98% idle, 6.8 Gi available, **no tmux server existed**, no code-server, no
+second agent — the only CPU holders were this session's own idle agent bridge (4.3%) and the
+pre-existing `open-terminal` bridge (0.7%); Ollama was listening on 127.0.0.1:11434, so the live AI
+class **ran** rather than skipped. The environment was verified on the running process, not assumed:
+`/proc/25689/environ` carried **none** of `NO_COLOR`/`FORCE_COLOR`/`COLORTERM`, with `TERM=tmux-256color`
+(tmux's own, not this session's `dumb`). **Reconciliation: `Ran 2739` is exactly the predicted total**
+(2709 baseline + 30 named additions — `test_ai.py` +28, `test_settings_app.py` +1, `test_wizard.py` +1;
+no renames, no removals, no conditional fired), and the single skip is the baseline's own
+(`tests/test_version.py:120`, "nhsd runs from source here; metadata is not the runtime source"),
+re-proved standalone the same day: `Ran 10 tests — OK (skipped=1)`. Duration 5604.233 s joins the
+measured series 6987 / 6710 / 5192 / 5187 / 5743 / 5343 / 5604 — inside the normal band, and the
+owner's ~7000 s anomaly did not fire. Post-run sweep: `tmux ls` → no server, no `unittest`/`nhsd`
+process survives, `/tmp/opencode/ai1-baseline/` retained as the reproduction control until the land.
+**2739 OK (skipped=1) is the new suite of record.** Zero AI-1-related failures in either run.
+
+**Gated run, kept as it happened (2026-12-18, tmux `ai1-suite`, 16:58:22Z→18:27:29Z).** Command:
+`env -u NO_COLOR .venv/bin/python -m unittest discover -s tests -t .` inside the session, output to
+`/tmp/opencode/ai1-suite.out`. Measured, verbatim:
+
+    Ran 2739 tests in 5343.707s
+
+    FAILED (failures=1, skipped=1)
+
+Started 16:58:22Z, ended 18:27:29Z (wall 1h29m07s); pre-run proof at 16:58:14Z: load `0.36` on 8 cores,
+`vmstat` 97% idle, 6.9 Gi available, no tmux server, no code-server, no second agent, Ollama listening
+(so the live AI class ran rather than skipped). **The total is exactly the predicted 2739** — 2709 + 30
+named additions, no renames, no removals — and `skipped=1` is the baseline's own `test_version` source
+skip. Duration sits inside the recorded band (6987 / 6710 / 5192 / 5187 / 5743 / 5343).
+
+**The one failure is this session's environment, not the tree.**
+`test_terminal.PtyLauncherTest.test_child_term_and_env_overrides_reach_the_process` asserts the pty
+child sees **no** `COLORTERM` (`os.environ.get('COLORTERM','-')` → `'-'`); this agent session exports
+`COLORTERM=` — present but empty — so the child prints `C=` and the needle misses:
+`AssertionError: 'C=-' not found in 'T=dumbC='`. Two controls settle it: with `-u COLORTERM` the test is
+**OK on this tree** (1.243 s), and with the variable left as-is it fails **byte-identically on the
+untouched `78dff44` export** (1.164 s). `test_terminal.py` and `services/launcher.py` are untouched by
+AI-1. The mandated standalone rerun (`env -u NO_COLOR -u FORCE_COLOR`) reproduced the same failure, so
+both results are reported: suite `FAILED (failures=1, skipped=1)`, rerun `FAILED (failures=1)`. **Zero
+AI-1-related failures**, and the two desktop renders that failed in this chunk's earlier targeted
+batches passed in the suite once `NO_COLOR` was cleared — confirming §"Environment caveat" above. A clean
+certificate therefore required a re-run from a shell with `COLORTERM` and `NO_COLOR` unset; **that run
+was made the same evening and came back `Ran 2739 tests in 5604.233s — OK (skipped=1)`**, recorded above
+as the gate, which closes this run's single failure as environmental. The land is the owner's.
+
+**Environment caveat for anyone reading those targeted numbers.** This chunk's agent session exports
+`NO_COLOR=1` (`TERM=dumb`), and Textual 8.2.8's `Monochrome` filter crashes on a `Segment` with
+`style=None` (`filter.py:62 monochrome_style` → `AttributeError: 'NoneType' object has no attribute
+'color'`). Two desktop renders that have nothing to do with AI-1 —
+`test_session.SessionDesktopTest.test_the_terminal_restores_as_a_fresh_shell_never_a_resurrected_process`
+and `test_registry.FloorSpecGeometryTest.test_the_two_default_sizes_fit_the_floor_and_tile_side_by_side`
+— fail under that variable and pass without it, **on the untouched `78dff44` tree exactly as on this
+one** (verified both ways: `git archive` export of the baseline, and `env -u NO_COLOR`). The full
+control batch on the untouched export came back `Ran 97 tests — FAILED (errors=3)` (both real-pty
+region legs plus the same geometry test) against this tree's `Ran 97 — FAILED (failures=1)`, so the
+baseline is the *worse* of the two under this environment. `NO_COLOR` appears nowhere in `nhsd/` or
+`tests/`, so nothing here accounts for it; the certified suite runs
+obviously do not set it. Recorded as a harness-lane observation and a real (narrow, upstream) user
+exposure — **not** fixed in this chunk, which touches no render path.
+
+**Deviations, each named.** (1) `tools/wizard.py` and `tests/test_wizard.py` are outside the brief's
+file list — unavoidable under the schema-drift guard, and ruled (above). (2)
+`nhsd/services/presets.py`'s `ai.api_key` refusal **reason string** was reworded: the rule, the
+refusal and every test are untouched, but the clause "the field stays reserved and unread until its
+provider-auth phase" became false the moment the field became a header, and that sentence is printed
+verbatim in a user-facing import report. (3) `README.md` carried the same two stale claims ("local
+Ollama only", "no auth header is ever sent / `api_key` reserved, unread") and was corrected in place —
+documentation honesty, zero behaviour change. (4) `apps/settings/categories.py`'s AI blurb and its
+first placeholder line moved with the feature ("Local models only: no remote providers…" is not true
+of a desktop that now speaks an OpenAI-compatible endpoint); the deferred-features words the coverage
+test pins — streaming, history, the IDE panel — all survive.
+
+**Noticed-not-touched.** The nested OpenAI error object is unparsed (a remote 404 names the code, not
+the vendor's sentence) — a one-branch change to `_http_error_text`, and a chunk of its own if the
+owner wants the vendor's words on screen. The `api_key` row has no masking (a masked entry is a
+widget, and §2 says files arrive when a phase needs them). `RESERVED_PANEL_FIELDS` still holds the
+three dict fields awaiting their editors (ruling BM3-e's queued chunk). No live OpenAI server exists
+on this box, so the vLLM/LM Studio handshake is hand-verification, not a test. And the panel still
+probes at mount through `status()` on whichever dialect is set — a stale `openai` word pointed at an
+Ollama box simply answers "malformed model list", which is the §6 degrade it already was.
+
+**Hand-verify — PERFORMED AND PASSED (owner, 2026-12-18, live LM Studio over LAN).** The owner ran the
+list below against a real LM Studio endpoint on the LAN — **openai dialect, LAN `base_url`, the
+`api_key` row, model discovery, and both doors** — and reported it passed, which is what moved this
+chunk to certification. It is the missing half of "Not verified": the suite proves the wire shape with
+fake openers and a loopback liar, and this proves a vendor server answers the same shape back. Recorded
+against the §0j note that a real vLLM/LM Studio handshake was left to the owner — it is now done.
+
+Original checklist (kept as written, since it is what was walked): Control Panel ▸ AI: the Endpoint
+group shows four rows; `enter` on
+**protocol** cycles `ollama → openai → ollama` with no prompt and no typo possible; the config file
+gains `{"ai": {"protocol": "openai"}}` only while it is off-default. With a vLLM/LM Studio on e.g.
+`127.0.0.1:8000`: set `base_url`, `protocol=openai`, enable, click **model** — the picker fills from
+`/v1/models`, verbatim. Ask the chat panel a question — one answer, no thinking trace, no streaming
+artefact. Type an `api_key` and watch it reach that server (a wrong token surfaces as the server's own
+401/404 one-liner, never a traceback); clear the field and the header stops leaving. Set
+`protocol=ollama` with a key still configured and nothing is sent. Turn `enabled` off and no socket
+opens on either dialect.
+
+**Next.** The chunk list this lane still owes: streaming (now bounded by a proven
+"we asked for none" pin), conversation history, the IDE region port, and a nested-error reader for
+remote 404/401 wording — each its own brief, each with its consumer named the day it lands.

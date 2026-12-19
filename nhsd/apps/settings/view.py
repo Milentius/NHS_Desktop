@@ -49,7 +49,9 @@ What did *not* change is the machinery, and that is the point (§6, §11 P6):
   with no change to the table, the rail or the pane machinery — the same `build_rows → validate
   → _apply → ConfigService.save → config.changed` path every other row takes, now feeding
   `services/ai.py` through the editor's `f9` chat panel. The model row's options are *discovered*
-  from the endpoint (`GET /api/tags`): the panel probes off the loop at mount (the row's cycle
+  from the endpoint (`GET /api/tags`, or `GET /v1/models` on the second dialect chunk AI-1 added
+  — the service chooses the path, the panel consumes the same tuple either way): the panel probes
+  off the loop at mount (the row's cycle
   options, state markers and the safety line read that answer) and re-probes off the loop when
   the row is clicked — one click opens the discovered-names **picker**, a wait line showing while
   the bounded probe runs — and only falls back to the ordinary free-text prompt, stating the
@@ -58,8 +60,12 @@ What did *not* change is the machinery, and that is the point (§6, §11 P6):
   the **Editor** category (dictionary checks are an editor behaviour, not an AI provider — §2),
   and `validate()` migrated the old `ai.spellcheck_*` config keys so a written file keeps its
   values. Every row the panel shows has its consumer before it has a knob — which is why
-  `ai.api_key`, the schema's one reserved nullable field, is deliberately not a row here
-  (categories.py names the exemption; the coverage test pins it).
+  `ai.api_key` became a row in AI-1: the token now reaches the wire on the OpenAI dialect, in one
+  line of `services/ai.py`, and it was *not* a row before that for exactly the rule still holding
+  over `keys.map`. The panel has no masked-entry control, so the key is an ordinary string row —
+  it displays and prompts like any other text value; §9's posture is unchanged, because nothing
+  writes this field for the user, the presets doors still refuse to carry it, and the service
+  never logs it.
 
 Keyboard and mouse map (the note line; §5's no-legend rule means nothing here explains the
 State symbols): arrows browse the rail and the pane follows; digits **1–9** jump to a category;
@@ -119,6 +125,7 @@ from nhsd.services import spellcheck
 from nhsd.services.ai import AiService, AiState, AiStatus
 from nhsd.services.theme import builtin_themes_dir, user_themes_dir
 from nhsd.settings import (
+    AI_PROTOCOLS,
     ANSI_16_COLOURS,
     COLOR_SYSTEM_CHOICES,
     LAYOUT_MODES,
@@ -610,6 +617,12 @@ _APPLIES: dict[tuple[str, str], str] = {
     ("ai", "num_predict"): LIVE,
     ("ai", "inline_instruction"): LIVE,
     ("ai", "inline_context_lines"): LIVE,
+    # Chunk AI-1: the dialect word is read by `services/ai.py` on every request (`_is_openai`
+    # selects the path, the body shape and the response reader), and the bearer token is read at
+    # the one place headers are built. Both against the live section object, so the next request
+    # carries the edit — LIVE, the same reason the trio above is.
+    ("ai", "protocol"): LIVE,
+    ("ai", "api_key"): LIVE,
 }
 
 
@@ -666,13 +679,21 @@ def build_rows(
             # hunspell files.
             if (section_name, field.name) == ("editor", "spellcheck_dictionary") and spell_languages:
                 options = (spellcheck.AUTO_LANGUAGE,) + tuple(spell_languages)
-            # §11 Phase B1: the model *picker* lists exactly what `/api/tags` answered — the same
+            # §11 Phase B1: the model *picker* lists exactly what the endpoint answered —
+            # `/api/tags` on the Ollama dialect, `/v1/models` on the OpenAI one (chunk AI-1: the
+            # service picks the path, the panel still just consumes the tuple) — the same
             # discovered-options rule a third time, now applied to a network source (probed off
             # the loop by `SettingsView._probe_ai` at mount and re-probed off the loop when the
             # row is clicked, `SettingsView._pick_model`). No answer: the picker's free-text
             # fallback, not a fake list.
             if (section_name, field.name) == ("ai", "model") and ai_models:
                 options = tuple(ai_models)
+            # Chunk AI-1: the dialect row cycles the schema's two words. This one is NOT a
+            # data-at-its-source table — nothing on the network says which dialect it answers on,
+            # the user does — so it takes the `shell.layout` treatment: a closed two-choice cycle,
+            # because a prompt for a two-valued setting is how typos get into a config file.
+            if (section_name, field.name) == ("ai", "protocol"):
+                options = AI_PROTOCOLS
             entries.append(
                 Entry(
                     field.name,

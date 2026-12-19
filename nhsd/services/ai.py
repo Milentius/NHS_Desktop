@@ -1,4 +1,5 @@
-"""Local AI chat transport (§11 Phase B1: docs/ai-integration.md §0c).
+"""The AI chat transport — one endpoint, two dialects (§11 Phase B1: docs/ai-integration.md §0c;
+chunk AI-1's second dialect: §0j).
 
 The service shape is `spellcheck.py`'s (Phase A): typed answers the UI calls and never wraps in
 try/except. The transport is stdlib `urllib.request` — §10's dependency rule stands (two declared
@@ -9,27 +10,39 @@ the caller runs them in a worker thread (`asyncio.to_thread` inside a Textual wo
 event loop never touches the network. Nothing in this module can raise into the UI: every failure
 answers as an `AiError` with a `kind` the panel maps to one marked sentence.
 
-Scope, decided in the B1 brief and restated here so the code's silence is deliberate, not a gap:
+Scope, decided in the B1 brief, widened by one field in chunk AI-1, and restated here so the
+code's silence is deliberate, not a gap:
 
-* **Local Ollama only.** `GET /api/tags` discovers the models (the settings panel lists *those*,
-  never a hardcoded set — the same data-at-the-source rule §6 draws for themes and dictionaries);
-  `POST /api/chat` with one user message, `"stream": false`, and `"think": false` answers the
-  whole plain reply at once (measured reason for the flag, at its use below: reasoning models
-  cold-load for minutes over one word otherwise, and B1 renders no thinking trace).
-  No streaming, no conversation history, no context management, no agent behaviour.
-  §11 Phase B2 (folded Chunk A) adds one *method*, not one more transport: `inline_edit` posts
-  the same `/api/chat` through the same `_request`/`_call` doors with one system message first
-  and the inline 60 s bound — there is still no second HTTP path here, and the module stays as
+* **Two dialects, one endpoint (`ai.protocol`).** `ollama` is what B1 shipped: `GET /api/tags`
+  discovers the models (the settings panel lists *those*, never a hardcoded set — the same
+  data-at-the-source rule §6 draws for themes and dictionaries); `POST /api/chat` with one user
+  message, `"stream": false`, `"think": false` and `options.num_predict` answers the whole plain
+  reply at once (measured reason for the flag, at its use below: reasoning models cold-load for
+  minutes over one word otherwise, and B1 renders no thinking trace). `openai` is the
+  OpenAI-compatible shape the same box can wear — `GET /v1/models` (names from `data[].id`) and
+  `POST /v1/chat/completions` with the **same** messages array, `"stream": false` and
+  `max_tokens` from `ai.num_predict`, and no `think`/`options`: those keys are Ollama's, and a
+  strict OpenAI server rejects unknown body fields. Both dialects leave through the **same**
+  `_request`/`_call` doors, so there is still one transport, one endpoint, one active model and no
+  provider list. No streaming (and the promise is two-sided: a server that ignores `stream:false`
+  and answers `text/event-stream` anyway is a BAD_RESPONSE, never a partial paint), no
+  conversation history, no context management, no agent behaviour.
+  §11 Phase B2 (folded Chunk A) adds one *method*, not one more transport: `inline_edit` posts the
+  same body shape with one system message first and the inline 60 s bound — the module stays as
   stateless as B1 made it.
-* **`AiSettings.api_key` is carried but never read.** No `Authorization` header is ever built
-  here (decision 4). The field exists so the later phase that wants it adds *one line*, not a
-  schema refactor — `tests/test_ai.py` pins both halves: the key survives the settings round trip,
-  and the request leaves with no auth header even when one is configured.
+* **`AiSettings.api_key` is a bearer token with exactly one use.** Since AI-1 the `openai` dialect
+  sends `Authorization: Bearer <key>` when — and only when — the key is a non-empty string; the
+  `ollama` dialect still never builds an Authorization header (B1's pin holds unchanged), and no
+  dialect ever carries credentials in the URL, which the schema refuses at the door (§9). The value
+  is never logged and never echoed into a status line: `origin()` still renders
+  `scheme://host[:port]` and nothing else.
 * **Nothing user-written persists, ever.** No prompt, response or reply text is written to disk
   (this module imports no filesystem at all) or logged (log lines name kinds and origins only).
   Error strings never contain the base URL's userinfo: the URL is rendered by its
   scheme/host/port only, and server-supplied text enters as single-line, control-stripped,
-  length-clipped data (§9).
+  length-clipped data (§9). Since AI-1 the same rule covers the token: an `Authorization` value is
+  built at the one place headers are made, is never interpolated into a log line or an `AiError`
+  detail, and the only exception text ever reported is a type name.
 
 Cancellation: a worker thread cannot be aborted mid-`recv` in pure stdlib Python, so "cancellable"
 here means the two things that are actually provable: the *result* is discarded the moment the
@@ -59,6 +72,7 @@ from nhsd.settings import (
     AI_NUM_PREDICT_DEFAULT,
     AI_NUM_PREDICT_MAX,
     AI_NUM_PREDICT_MIN,
+    AI_PROTOCOL_OPENAI,
     AiSettings,
 )
 from nhsd.util.text import fit, strip_control
@@ -122,6 +136,15 @@ MAX_RESPONSE_BYTES = 128 * 1024
 #: Server-supplied error text enters display strings only through this clip (single-line,
 #: control-stripped): an HTML error page or a junk body must not flood the one-line note.
 _ERROR_DETAIL_CHARS = 80
+
+#: The two dialects' endpoints, as path suffixes of `ai.base_url` (chunk AI-1). One pair each: the
+#: OpenAI-compatible server sits at the ROOT of its own origin (`/v1/…`), the Ollama one under
+#: `/api/…`; nothing here builds a per-provider URL, and both are appended to the same validated
+#: origin by `_request`. Pinned literally by `tests/test_ai.py`, because the wire is the contract.
+OLLAMA_DISCOVER_PATH = "/api/tags"
+OLLAMA_CHAT_PATH = "/api/chat"
+OPENAI_DISCOVER_PATH = "/v1/models"
+OPENAI_CHAT_PATH = "/v1/chat/completions"
 
 
 class AiErrorKind(str, Enum):
@@ -357,7 +380,7 @@ def revision_pin(
 
 
 class AiService:
-    """Blocking, raise-free transport to one Ollama-compatible endpoint.
+    """Blocking, raise-free transport to one endpoint speaking one of two dialects.
 
     Construct it with the **live** `AiSettings` section object from `Config` — the same instance
     `validate()` and the Control Panel mutate — so a settings change lands on the next request
@@ -415,10 +438,16 @@ class AiService:
             # enabled=False blocks **all** network calls: this branch is the whole guarantee, and
             # tests prove it with an opener that raises if touched.
             return AiStatus(AiState.DISABLED, configured=_clean(self._settings.model, 64))
-        data, error = self._call(self._request("/api/tags"), STATUS_TIMEOUT_SECONDS)
+        data, error = self._call(
+            self._request(self._discover_path()), STATUS_TIMEOUT_SECONDS
+        )
         if error is not None:
             return AiStatus(AiState.UNREACHABLE, error=error, configured=_clean(self._settings.model, 64))
-        names = _model_names(data)
+        # One answer shape for both dialects: the tuple of names the endpoint really has. The
+        # panel's model cycler consumes `status().models` and never learns which door produced it
+        # (§0j: no widget change for the second dialect). Which parser runs is the only thing
+        # `status()` branches on; the caps, the typed errors and the byte ceiling are shared.
+        names = _openai_model_names(data) if self._is_openai() else _model_names(data)
         if names is None:
             return AiStatus(
                 AiState.UNREACHABLE,
@@ -456,7 +485,7 @@ class AiService:
             # the UI is the one that was never allowed to throw in the first place).
             LOG.warning("ai request encode failed: %s", type(error).__name__)
             return AiReply(error=AiError(AiErrorKind.BAD_RESPONSE, "the request could not be built"))
-        data, error = self._call(self._request("/api/chat", body), REQUEST_TIMEOUT_SECONDS)
+        data, error = self._call(self._request(self._chat_path(), body), REQUEST_TIMEOUT_SECONDS)
         if error is not None:
             return AiReply(error=error)
         return self._reply_from(data)
@@ -465,8 +494,10 @@ class AiService:
         """§11 Phase B2: one inline-edit request — system prompt + data, own bound, no raises.
 
         The one door the editor's f5 path asks through. It reuses everything `chat` reuses —
-        the same `_request`/`_call` transport (there is no second HTTP path in this module),
-        the same typed-error set, the same response parsing and caps — and differs in exactly
+        the same `_request`/`_call` transport (there is no second HTTP path in this module, and
+        chunk AI-1's second dialect is a different *body and path* through these same doors),
+        the same typed-error set, the same dialect-matched response parsing and caps — and
+        differs in exactly
         two measured facts: the body carries a system message (the user's own configured
         instruction — §9's narrow, deliberate instruction channel: *this* string the desktop
         sends, never anything the model answers back) and the timeout is the inline 60 s
@@ -502,7 +533,7 @@ class AiService:
             LOG.warning("ai inline request encode failed: %s", type(error).__name__)
             return AiReply(error=AiError(AiErrorKind.BAD_RESPONSE, "the request could not be built"))
         data, error = self._call(
-            self._request("/api/chat", body), INLINE_REQUEST_TIMEOUT_SECONDS
+            self._request(self._chat_path(), body), INLINE_REQUEST_TIMEOUT_SECONDS
         )
         if error is not None:
             return AiReply(error=error)
@@ -510,9 +541,37 @@ class AiService:
 
     # -- internals --------------------------------------------------------------------
 
+    def _is_openai(self) -> bool:
+        """True when the live section asks for the OpenAI-compatible dialect (chunk AI-1).
+
+        Read per call, never cached: the Control Panel mutates the *same* `AiSettings` object this
+        service holds (that is what the rows' LIVE tag means), so flipping `ai.protocol` changes the
+        next request, not the next restart. The comparison is the exact word for a reason —
+        `settings._one_of` accepts only `AI_PROTOCOLS` verbatim and resets anything else to
+        `ollama`, so a hand-built section carrying `"OpenAI"`, `" openai "` or `None` speaks the
+        shipped dialect here exactly as it would after a boot. One rule, one answer, no second
+        interpretation of the same field.
+        """
+        return self._settings.protocol == AI_PROTOCOL_OPENAI
+
+    def _discover_path(self) -> str:
+        """The model-list endpoint the live dialect answers on — one answer, both callers."""
+        return OPENAI_DISCOVER_PATH if self._is_openai() else OLLAMA_DISCOVER_PATH
+
+    def _chat_path(self) -> str:
+        """The completion endpoint the live dialect answers on — one answer, both doors."""
+        return OPENAI_CHAT_PATH if self._is_openai() else OLLAMA_CHAT_PATH
+
     def _reply_from(self, data: Optional[bytes]) -> AiReply:
-        """The one response-parse tail both doors share: text or a typed failure, capped."""
-        content = _answer_text(data)
+        """The one response-parse tail both doors share: text or a typed failure, capped.
+
+        Only the *reader* is dialect-aware (AI-1); the cap, the `truncated` honesty and the typed
+        BAD_RESPONSE are the same two doors' behaviour on either shape — which is the point of
+        parsing here instead of at each call site.
+        """
+        content = (
+            _openai_answer_text(data) if self._is_openai() else _answer_text(data)
+        )
         if content is None:
             return AiReply(
                 error=AiError(AiErrorKind.BAD_RESPONSE, "the answer did not arrive as text")
@@ -523,17 +582,38 @@ class AiService:
         return AiReply(text=content, truncated=truncated)
 
     def _chat_payload(self, messages: list) -> bytes:
-        """The one request-body builder — both doors, one shape, one place to change (§2).
+        """The one request-body builder — both doors, one shape per dialect, one place to change (§2).
 
-        `options.num_predict` is the folded Chunk A's line: explicit on every request, chat and
-        inline alike, from the live `ai.num_predict` the Control Panel mutates. A hand-built
-        `AiSettings` skipping the validator gets the shipped default back rather than a nonsense
-        number (`_clamped_num_predict`), because the wire should see only numbers the schema
-        itself would sign off on.
+        `options.num_predict` is the folded Chunk A's line: explicit on every **Ollama** request,
+        chat and inline alike, from the live `ai.num_predict` the Control Panel mutates. A
+        hand-built `AiSettings` skipping the validator gets the shipped default back rather than a
+        nonsense number (`_clamped_num_predict`), because the wire should see only numbers the
+        schema itself would sign off on.
+
+        The OpenAI dialect (chunk AI-1) is the same ask in the other server's vocabulary:
+        `max_tokens` carries that clamped number, `messages` is the array built above (unchanged
+        — one user message, or one system message then one user message), `stream` stays an
+        explicit false, and **`think` and `options` are not sent at all**. They are Ollama keys; a
+        strict OpenAI-compatible server rejects an unknown body field outright, so the flag that
+        keeps a local reasoner from spending minutes on one word buys nothing here. `tests/test_ai.py`
+        pins both bodies literally, which is the only reason the absence of `think`/`options` is a
+        fact rather than a hope.
         """
+        model = (self._settings.model or "").strip()
+        if self._is_openai():
+            return json.dumps(
+                {
+                    "model": model,
+                    "messages": messages,
+                    # Explicit, not left to the server's default: non-streaming is a request this
+                    # desktop makes, and `_openai_answer_text` is the response that checks it.
+                    "stream": False,
+                    "max_tokens": _clamped_num_predict(self._settings),
+                }
+            ).encode("utf-8")
         return json.dumps(
             {
-                "model": (self._settings.model or "").strip(),
+                "model": model,
                 # One user message, no history: B1 is a stateless ask (decision 3); the inline
                 # door adds exactly one system message before it, nothing more.
                 "messages": messages,
@@ -555,8 +635,16 @@ class AiService:
     def _request(self, path: str, body: Optional[bytes] = None) -> urllib.request.Request:
         base = (self._settings.base_url or "").strip().rstrip("/")
         headers = {"Content-Type": "application/json"} if body is not None else {}
-        # No Authorization header, ever, whatever `api_key` holds (decision 4: the field is a
-        # reserved shape, not a feature; a later phase adds the one line that reads it).
+        # Chunk AI-1: the bearer token, on one dialect and under one condition. `ollama` never
+        # sends it (B1's pin still holds — `tests/test_ai.py` keeps proving no header leaves for
+        # the local endpoint whatever the field holds). A key that is None, "" or whitespace is
+        # no key: the header is absent, not empty, so an anonymous local vLLM sees an ordinary
+        # request. Credentials still never travel in the URL — `settings._ai_base_url` refuses
+        # that shape and nothing here reads userinfo (§9).
+        if self._is_openai():
+            key = self._settings.api_key
+            if isinstance(key, str) and key.strip():
+                headers["Authorization"] = f"Bearer {key.strip()}"
         return urllib.request.Request(
             f"{base}{path}", data=body, headers=headers, method="POST" if body is not None else "GET"
         )
@@ -654,6 +742,66 @@ def _answer_text(data: Optional[bytes]) -> Optional[str]:
     return None
 
 
+def _openai_model_names(data: Optional[bytes]) -> Optional[tuple[str, ...]]:
+    """`/v1/models` → the tuple of `data[].id`; None when the payload is not that shape.
+
+    Chunk AI-1's discovery reader. The OpenAI list is `{"object": "list", "data": [{"id": …}, …]}`
+    and `id` is the name the same server's completion call takes, so it is the exact peer of
+    `_model_names`: same return type, same "an empty list is a real answer" rule, same tolerance
+    for unknown fields (`created`, `owned_by`, a whole `root`/`parent` family — all ignored, none
+    required). An entry that is not an object, or whose `id` is missing or empty, is skipped rather
+    than turned into a blank option; a payload that is not the envelope at all is None, which
+    `status()` reports as a malformed list rather than as "no models".
+    """
+    if data is None:
+        return None
+    try:
+        payload = json.loads(data.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    entries = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        return None
+    names: list[str] = []
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]:
+            names.append(entry["id"])
+    return tuple(names)  # an empty list is honest: reachable, zero models served
+
+
+def _openai_answer_text(data: Optional[bytes]) -> Optional[str]:
+    """`/v1/chat/completions` → `choices[0].message.content`; None for anything else.
+
+    Chunk AI-1's response reader, and deliberately narrow. Only that one string is the answer:
+    `usage`, `system_fingerprint`, `logprobs`, a `finish_reason` of `length` (the cap's story the
+    panel already tells through `truncated`) and a `reasoning`/`reasoning_content` field are all
+    **ignored** — the desktop renders one plain answer and no thinking trace, which is the same
+    decision §0c made for `think: false` on the Ollama side. `delta` (a streaming chunk) is not a
+    `message`, so a server that ignored `"stream": false` and answered `text/event-stream` fails
+    the JSON parse and lands as BAD_RESPONSE with one honest status line: non-streaming is a
+    request this desktop makes AND a response it validates. An empty `choices` list and a
+    non-string `content` are the same typed failure, never an empty answer painted as a real one.
+    """
+    if data is None:
+        return None
+    try:
+        payload = json.loads(data.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None
+    first = choices[0]
+    if not isinstance(first, dict):
+        return None
+    message = first.get("message")
+    if isinstance(message, dict) and isinstance(message.get("content"), str):
+        return message["content"]
+    return None
+
+
 __all__ = [
     "AiError",
     "AiErrorKind",
@@ -669,6 +817,10 @@ __all__ = [
     "MAX_PROMPT_CHARS",
     "MAX_RESPONSE_BYTES",
     "MAX_RESPONSE_CHARS",
+    "OLLAMA_CHAT_PATH",
+    "OLLAMA_DISCOVER_PATH",
+    "OPENAI_CHAT_PATH",
+    "OPENAI_DISCOVER_PATH",
     "REQUEST_TIMEOUT_SECONDS",
     "STATUS_TIMEOUT_SECONDS",
     "InlineTarget",

@@ -355,10 +355,24 @@ AI_INLINE_INSTRUCTION_DEFAULT = (
 )
 AI_INLINE_INSTRUCTION_MAX_CHARS = 4000
 
+#: Chunk AI-1 (docs/ai-integration.md §0j): the two request **dialects** one endpoint can speak.
+#: This is not a provider list — still one endpoint, one active model — it is the shape of the
+#: wire that endpoint answers on. `ollama` is the shipped default and the reset target (every
+#: B1/B2 request this desktop has ever sent), `openai` is the OpenAI-compatible
+#: chat-completions shape that vLLM, LM Studio and the hosted APIs all speak. Declared before the
+#: section because the dataclass default IS these values (the `AI_DEFAULT_BASE_URL` single-source
+#: rule), and `apps/settings/view.py` cycles the row over this same tuple rather than restating
+#: the words. Validation is membership, exactly `shell.layout`'s (`_one_of`): a third word is a
+#: typo, and the honest degrade is the shipped dialect with one warning line, never a brick.
+AI_PROTOCOL_DEFAULT = "ollama"
+AI_PROTOCOL_OPENAI = "openai"
+AI_PROTOCOLS: tuple[str, ...] = (AI_PROTOCOL_DEFAULT, AI_PROTOCOL_OPENAI)
+
 
 @dataclass
 class AiSettings:
-    """One local model endpoint (§11 Phase B1: docs/ai-integration.md §0c).
+    """One model endpoint, spoken in one of two dialects (§11 Phase B1: docs/ai-integration.md
+    §0c; chunk AI-1's second dialect: §0j).
 
     The consumers are `services/ai.py` (the transport) reached through two UI doors: this panel
     and the editor window's `f9` chat region. Nothing else in the desktop asks an endpoint
@@ -372,31 +386,50 @@ class AiSettings:
     through the live section — the panel's LIVE tag). All three have consumers the day they
     land; none is a reserve.
 
+    Chunk AI-1 (docs/ai-integration.md §0j) added `protocol`, the second request dialect, and
+    turned `api_key` from a reserved shape into a field with a consumer. Still one endpoint, one
+    active model, one transport: what changed is which path and which body that endpoint is asked
+    through, and whether a bearer token rides with it.
+
     * **`enabled` defaults False on purpose.** A first-time clone, or a desktop booted just to
       fix something, must not knock on `127.0.0.1:11434` because a feature exists. With it off,
       every door refuses to touch the network before any request is built (`services/ai.py`
       gates there, and `tests/test_ai.py` proves it with an opener that fails the test if
       called). The editor's chat panel still opens while off — it says so in one line instead.
-    * **`base_url` is one Ollama-compatible origin.** `validate` checks *shape* only
-      (`http(s)://host[:port]`, credentials refused outright — B1 is local and unauthenticated,
-      so a URL that carries a password can only be a mistake or a leak vector, §9); whether the
-      host *answers* and whether the named model exists are the endpoint's questions, asked per
-      request and degraded with one status line — the §6 `theme.name` split again.
+    * **`base_url` is one model-server origin.** `validate` checks *shape* only
+      (`http(s)://host[:port]`, credentials refused outright — the desktop is local-first and
+      unauthenticated by URL, so a URL that carries a password can only be a mistake or a leak
+      vector, §9); whether the host *answers* and whether the named model exists are the
+      endpoint's questions, asked per request and degraded with one status line — the §6
+      `theme.name` split again. AI-1 left this validator **untouched**: what a second dialect
+      changes is the path and the body, never the shape of an origin.
+    * **`protocol` names the dialect `base_url` speaks** (chunk AI-1, docs/ai-integration.md §0j):
+      `ollama` (the shipped default, `/api/tags` + `/api/chat`) or `openai` (`/v1/models` +
+      `/v1/chat/completions`). It is one word selecting one request shape in one transport — not a
+      provider list, not a per-task model, not a second HTTP path. `validate` checks membership
+      (`_one_of`, the `shell.layout` mechanism verbatim); `services/ai.py` reads it live per
+      request, so the row is LIVE.
     * **`model` names one pulled model** (`qwen3.5:4b`, `library/foo:latest`). The panel cycles
-      the names discovered from `/api/tags` when the endpoint answers, and is free text when it
-      does not — discovered, never hardcoded, the dictionaries/themes rule applied to models.
-      Shape is checked here; existence is the endpoint's answer.
-    * **`api_key` is a reserved shape, not a feature.** Nullable, persisted, and *unread*: B1
-      builds no `Authorization` header with it (`services/ai.py` states this at the one place
-      headers are made, and a test pins that no header leaves even when a key is configured).
-      It exists so the provider-auth phase adds one line of use, not a schema refactor; with no
-      consumer yet it is deliberately **not** a panel row (§10: a knob without a consumer), and
-      `apps/settings/categories.py` carries it as the panel's one declared exemption — pinned
-      by `tests/test_settings_app.py`, so the reservation can neither drift nor multiply.
+      the names the endpoint discovers — `/api/tags` on the Ollama dialect, `/v1/models` on the
+      OpenAI one — and is free text when nothing answers: discovered, never hardcoded, the
+      dictionaries/themes rule applied to models. Shape is checked here; existence is the
+      endpoint's answer.
+    * **`api_key` is a bearer token with a consumer since AI-1.** Nullable, persisted, and read by
+      exactly one line in `services/ai.py`: on the **`openai` dialect only**, when it is a non-empty
+      string, it goes out as `Authorization: Bearer …`. On the `ollama` dialect it is still never
+      sent (`tests/test_ai.py` keeps B1's pin that no header leaves when the local endpoint is
+      speaking Ollama), and credentials are still never embedded in the URL — the shape validator
+      refuses that outright (§9). It is a real panel row now because the knob has a consumer: the
+      B1 reservation (`RESERVED_PANEL_FIELDS`) was declared to flip exactly this way. §9's rule
+      that config must not store secrets is unchanged and still true of the *default* install:
+      writing a key here is the user arming a remote endpoint by hand, the presets doors still
+      refuse to carry the pair, and the value is never logged nor echoed into a status line.
     """
 
     enabled: bool = False
     base_url: str = "http://127.0.0.1:11434"
+    # AI-1: which dialect that origin answers on. Read by every `services/ai.py` request.
+    protocol: str = AI_PROTOCOL_DEFAULT
     model: str = ""
     api_key: Optional[str] = None
     # §11 Phase B2 (folded Chunk A, docs/ai-integration.md §0f): how many tokens an answer may
@@ -425,7 +458,7 @@ AI_DEFAULT_BASE_URL = AiSettings.base_url  # the dataclass default is the single
 AI_MODEL_MAX_CHARS = 128
 
 #: `ai.api_key` shape ceiling — a bearer token is single-line ASCII; the bound exists so the
-#: reserved field can never become an unbounded blob store (§8).
+#: field can never become an unbounded blob store (§8), and so one header value stays one line.
 AI_API_KEY_MAX_CHARS = 256
 
 
@@ -445,8 +478,9 @@ class KeymapSettings:
 
     *v1 is file-only.* `apps/settings/categories.py` carries the "keys" category as a declared
     placeholder and the field rides the panel's reserved exemption (`RESERVED_PANEL_FIELDS`,
-    the `ai.api_key` pattern, pinned by `tests/test_settings_app.py`): §10 refuses a row for a
-    knob no consumer UI reads yet, so no row is invented. The consumers that DO read it are
+    the `ai.api_key` pattern — the pattern AI-1 later retired for that one field, once it had a
+    consumer; `keys.map` still uses it, pinned by `tests/test_settings_app.py`): §10 refuses a row
+    for a knob no consumer UI reads yet, so no row is invented. The consumers that DO read it are
     nhsd's validator and Textual: `WorkspaceScreen.on_mount` validates through
     `shell/keymap.load_keymap` and hands the accepted sub-map to `App.set_keymap` once — with
     the default empty dict that pass is a no-op, which was C1's whole behaviour story and still
@@ -956,6 +990,12 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     # what fails here is syntax a request could never use — including credentials, which B1
     # refuses outright so the "no userinfo ever reaches an error string" rule starts at the door.
     _ai_base_url(config, warnings)
+    # Chunk AI-1: the dialect is a closed two-word vocabulary, so it takes the same door
+    # `shell.layout`, `terminal.mode` and `theme.color_system` take — `_one_of` warns once with
+    # the whole list and resets to `AI_PROTOCOLS[0]`, which IS the section default. A third word
+    # ("openAI", "azure", "mistral") is not a provider request, it is a typo for one of the two
+    # shapes this desktop knows how to speak.
+    _one_of(config.ai, "protocol", AI_PROTOCOLS, "ai.protocol", warnings)
     _ai_model(config, warnings)
     _ai_api_key(config, warnings)
     # §11 Phase B2 (folded Chunk A): the generation bound and the inline-edit pair. The two
@@ -1096,10 +1136,13 @@ def _ai_model(config: "Config", warnings: list[str]) -> None:
 
 
 def _ai_api_key(config: "Config", warnings: list[str]) -> None:
-    """The reserved field's shape: single-line ASCII of bounded length, or None (unused).
+    """The token's shape: single-line ASCII of bounded length, or None (no auth sent).
 
-    Validation is *not* a consumer — the value is stored and never read in B1 (see the section's
-    docstring); this bound exists only so the reserved slot can never grow an unbounded blob.
+    Since chunk AI-1 the value HAS a consumer — `services/ai.py` sends it as a bearer token on the
+    `openai` dialect only — but this door is still not it: the bound exists so the field can never
+    become an unbounded blob store (§8), and a multi-line or non-ASCII string could not survive
+    being a single header value anyway. Empty-after-strip collapses to None so a user who clears
+    the row stops sending a header rather than sending an empty one.
     """
     value = config.ai.api_key
     if value is None:

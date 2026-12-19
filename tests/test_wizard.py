@@ -130,10 +130,18 @@ class SchemaMirrorTest(unittest.TestCase):
         # 62 fields and the mirror excludes it the same way, so offered knobs STAY 57 — the count that
         # matters did not move, because EXCLUDED grew in lockstep with the schema. The full
         # per-field kind/default comparison below is untouched.
-        self.assertEqual(len(self.live), 62, "the schema is 62 fields; a change here needs the mirror")
-        self.assertEqual(len(mirrored), 62 - len(self.wizard.EXCLUDED))
-        self.assertEqual(len(self.wizard.offered_fields()), 57,
-                         "57 offered knobs: 62 fields minus the five EXCLUDED, in lockstep")
+        # AI-1 retarget (named, strength kept, owner ruling 2026-12-18): the schema grew a field, not
+        # a section — `ai.protocol` (the second request dialect) took the 63rd slot. It is a plain
+        # enum string the curses row CAN paint, so it joins the mirror as an offered `str` knob
+        # rather than `EXCLUDED` (the ruling: not the `choice` kind — that overlay is
+        # theme-discovery-only, W-R2, and AI-1 does not generalise it). `ai.api_key` stays EXCLUDED
+        # with its own unchanged reason: a secret is still not a preset. So both counts move by
+        # exactly one — 62→63 fields, 57→58 offered knobs — and the per-field kind/default
+        # comparison below is untouched, which is the half that actually catches drift.
+        self.assertEqual(len(self.live), 63, "the schema is 63 fields; a change here needs the mirror")
+        self.assertEqual(len(mirrored), 63 - len(self.wizard.EXCLUDED))
+        self.assertEqual(len(self.wizard.offered_fields()), 58,
+                         "58 offered knobs: 63 fields minus the five EXCLUDED, in lockstep")
         for key, (kind, default) in self.live.items():
             if key in self.wizard.EXCLUDED:
                 continue
@@ -299,7 +307,7 @@ class EnvelopeTest(unittest.TestCase):
         values = self.wizard.default_values()
         values["notify.history_limit"] = 250
         keys = [p["key"] for p in self.wizard.changed_pairs(values)]
-        self.assertEqual(keys, ["notify.history_limit"], "57 knobs offered, 1 written")
+        self.assertEqual(keys, ["notify.history_limit"], "58 knobs offered, 1 written")
 
     def test_review_lines_name_key_value_and_default(self):
         values = self.wizard.default_values()
@@ -323,6 +331,40 @@ class WriteDisciplineTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, True)
         self.target = self.root / "state" / "nhsd" / "presets.json"
         self.pairs = [{"key": "shell.workspaces", "value": 3}]
+
+    def test_ai_protocol_round_trips_through_the_write_path(self) -> None:
+        """AI-1 (2026-12-18): the schema's 63rd field is a working knob here, not a mirrored word.
+
+        `SchemaMirrorTest`'s counts prove the mirror KNOWS the field exists; this proves the path a
+        user actually walks — the knob is offered (as a plain `str` entry, because the `choice`
+        overlay is theme-discovery-only per W-R2 and AI-1 does not generalise it), its default is
+        the schema's default, choosing `openai` is the only pair that changes, it lands in the
+        written batch, re-reading the file gives the same bytes back, and the desktop's own
+        validator accepts that pair and answers `openai`. One word, one meaning, both sides of the
+        install boundary.
+        """
+        offered = {field.key: field for field in self.wizard.offered_fields()}
+        self.assertIn("ai.protocol", offered, "AI-1's field must be an offered knob")
+        self.assertEqual(offered["ai.protocol"].kind, "str",
+                         "a plain entry: the choice overlay stays theme-only (W-R2)")
+        self.assertEqual(offered["ai.protocol"].default, "ollama",
+                         "the wizard's default IS the schema's, never a second answer")
+        values = self.wizard.default_values()
+        values["ai.protocol"] = "openai"
+        pairs = self.wizard.changed_pairs(values)
+        self.assertEqual([(p["key"], p["value"]) for p in pairs], [("ai.protocol", "openai")],
+                         "nothing else moved: defaults still produce no pairs")
+        self.wizard.write_batch(self.target, pairs)
+        reread = json.loads(self.target.read_text(encoding="utf-8"))
+        self.assertEqual(reread["presets"], pairs, "the file holds exactly what was collected")
+        # The desktop's answer to the bytes the wizard wrote (the test side may import nhsd; the
+        # wizard may not — W-R1/W-R10, the same split the mirror test uses).
+        from nhsd import settings as live_settings
+        config, warnings = live_settings.validate(
+            {"ai": {"protocol": reread["presets"][0]["value"]}}
+        )
+        self.assertEqual(warnings, [], "the wizard's word must not warn at boot")
+        self.assertEqual(config.ai.protocol, "openai")
 
     def test_directory_is_0700_and_file_0600(self):
         self.wizard.write_batch(self.target, self.pairs)

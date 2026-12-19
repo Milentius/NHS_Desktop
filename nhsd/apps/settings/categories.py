@@ -12,7 +12,9 @@ lives here or in `view.py`:
 * **Coverage is asserted, not remembered.** `tests/test_settings_app.py` pins that every schema
   field lands in exactly one category, or is *rendered* specially (declared in `renders`), or is
   an explicitly *reserved* field (declared in `RESERVED_PANEL_FIELDS` with its reason — §10
-  refuses a row for a knob nobody reads, so B1's `ai.api_key` is listed there, not shown) — so an
+  refuses a row for a knob nobody reads, so `keys.map`, `window.sizes` and `bashrc.overrides` are
+  listed there, not shown, while B1's `ai.api_key` **left** the list in chunk AI-1 the moment
+  `services/ai.py` grew the consumer that reads it) — so an
   application that grows a config section cannot silently vanish from the panel, and a field
   cannot appear twice with two answers. A later app's settings join the panel by adding one
   `Category` line here plus its section in `settings.py`: no rewrite (§7's modularity rule).
@@ -22,7 +24,10 @@ lives here or in `view.py`:
   spellcheck was re-homed to `editor` — dictionary checks are an editor behaviour, not an AI
   provider (§2) — and the section left with it, and §11 Phase B1 revived the same line with a
   real section whose consumer exists first (`services/ai.py`, wired by `apps/editor`'s `f9`
-  panel) before any knob appeared. The table, the rail, the pane machinery and the coverage
+  panel) before any knob appeared, and chunk AI-1 closed the other half of the same rule: the
+  reserved `ai.api_key` became a row only once the transport started sending it, and `ai.protocol`
+  joined because one line of that transport reads it. The table, the rail, the pane machinery and
+  the coverage
   test absorbed the whole round trip unmodified: precisely the "accommodate later without
   redesigning" requirement, exercised twice.
 
@@ -247,25 +252,37 @@ CATEGORIES: tuple[Category, ...] = (
         label=_("AI"),
         glyph="✦",
         title=_("AI"),
-        blurb=_("One local model endpoint: what is on, where it lives, which model answers."),
+        blurb=_("One model endpoint: what is on, where it lives, which dialect it speaks, which"
+                " model answers."),
         groups=(
             # §11 Phase B1: the category's first real rows, and the consumer exists first —
             # `services/ai.py` is the transport, `apps/editor`'s `f9` panel is its mouthpiece.
             # `ai.enabled` gates every network call at the service door; clicking `ai.model`
-            # opens a picker over the names discovered from `/api/tags` — the endpoint re-probed
+            # opens a picker over the names the endpoint discovers — `/api/tags` on the Ollama
+            # dialect, `/v1/models` on the OpenAI one (chunk AI-1: the service picks the path, the
+            # picker, the tuple and the widget are unchanged either way) — the endpoint re-probed
             # off the loop, a bounded wait line shown while it runs, names shown verbatim — and
             # falls back to free text (with the one-line reason) when nothing answers (the
             # `spell_languages` mechanism, threaded into `build_rows` as `ai_models`) —
-            # discovered, never hardcoded (§6). `ai.api_key` is the schema's reserved
-            # nullable field and deliberately NOT a row here: a knob nobody reads yet is exactly
-            # what §10 refuses, and `tests/test_settings_app.py` pins both halves of that — the
-            # exemption is named in the coverage test, so it can neither drift nor multiply.
+            # discovered, never hardcoded (§6).
+            # Chunk AI-1 added the two rows this category had been holding back, both because a
+            # consumer now reads them. `ai.protocol` cycles the schema's two dialect words
+            # (`AI_PROTOCOLS`, the `shell.layout` mechanism verbatim) — a closed table, not a
+            # discovery, because nothing on the network decides which shape an endpoint speaks.
+            # `ai.api_key` moved out of `RESERVED_PANEL_FIELDS` for exactly the reason the
+            # reservation declared: `services/ai.py` now sends it as a bearer token on the OpenAI
+            # dialect, so the knob has a consumer and §10's objection is gone. The panel has no
+            # masked-entry control and no widget was invented for it, so it is an ordinary string
+            # row — the value shows in the Value cell and the prompt placeholder. Nothing writes it
+            # for the user, the presets doors still refuse the pair in and out (§9), and the service
+            # never logs it.
             Group(_("Assistant"), ("ai.enabled", "ai.num_predict")),
-            Group(_("Endpoint"), ("ai.base_url", "ai.model")),
+            Group(_("Endpoint"), ("ai.base_url", "ai.protocol", "ai.model", "ai.api_key")),
             # §11 Phase B2 (folded Chunk A): the generation bound joins *Assistant* (it is how
             # the assistant answers — read by both request bodies in `services/ai.py`), and the
             # inline pair forms one new group because its consumer is one feature: the editor's
-            # f5 path (`apps/editor/view.py`). All five rows are LIVE for B1's own reason — the
+            # f5 path (`apps/editor/view.py`). Every row in this category — B1's three, B2's
+            # three, AI-1's two — is LIVE for B1's own reason: the
             # service and the view read the live section object per request/per ask, so the next
             # one carries the edit; no restart, no second source of truth (§6).
             Group(_("Inline edits"), ("ai.inline_instruction", "ai.inline_context_lines")),
@@ -273,7 +290,7 @@ CATEGORIES: tuple[Category, ...] = (
         placeholder=(
             # Info lines stay honest about what B1 does NOT wire (the reserve's old rule, now
             # applied beside real rows instead of instead of them).
-            _("Local models only: no remote providers, no streaming, no conversation history yet."),
+            _("One endpoint, two dialects: no streaming, no conversation history, no cloud defaults."),
             _("The chat panel is the editor window's f9; the IDE panel is a later phase."),
             # §11 Phase B2: the inline door's promise, stated where its knobs live (§9: every
             # apply is user-confirmed in the diff review before it can touch a buffer).
@@ -332,16 +349,20 @@ CATEGORIES: tuple[Category, ...] = (
 #: coverage test in `tests/test_settings_app.py` asserts this set is exactly what it covers: a
 #: field may be reserved (persisted, no consumer yet — §10 forbids a *row* for that), but no
 #: setting may be neither shown nor declared, and nothing may join this list without a reason.
-#: Three members, each with its named chunk: §11 Phase B1's `ai.api_key` (a reserved nullable
-#: field whose consumer is a later auth phase — services/ai.py reads nothing with it today; a
-#: test pins no header leaves), C1's `keys.map` (file-only v1 — the map DOES have consumers,
-#: `shell/keymap.load_keymap` and `App.set_keymap` via the workspace mount, but no panel UI
-#: until the keymap chunks, and a plain row cannot paint a mapping honestly), and W1's
+#: Three members, each with its named chunk: C1's `keys.map` (file-only v1 — the map DOES have
+#: consumers, `shell/keymap.load_keymap` and `App.set_keymap` via the workspace mount, but no panel
+#: UI until the keymap chunks, and a plain row cannot paint a mapping honestly), W1's
 #: `window.sizes` (file-only v1, the same pattern: the map's consumer is `WindowManager.open_spec`
 #: reading it live on the next window, but §10's row machinery cannot paint a `dict[str, str]`, so
-#: no dict row is invented and the field stays declared-here-not-shown).
+#: no dict row is invented and the field stays declared-here-not-shown), and BM3's
+#: `bashrc.overrides` (file-only, the same shape of reason again: the BashRC Manager decodes it at
+#: mount and its Save door writes it, but no panel row can paint a map).
+#: `ai.api_key` **left this list in chunk AI-1**, exactly as its reason anticipated: it was reserved
+#: for "a later provider-auth phase", that phase landed, `services/ai.py` now reads the field and
+#: sends it on the OpenAI dialect, and a knob with a consumer is a row. The coverage test's pinned
+#: set shrank by that one named member and nothing else joined — the same equality pin that made
+#: the reservation safe is what makes its removal auditable.
 RESERVED_PANEL_FIELDS: dict[str, str] = {
-    "ai.api_key": "reserved shape for a later provider-auth phase; unused in B1, no consumer, no row",
     "keys.map": "file-only in C1 (keybind rethink): remaps persist in the config and reach Textual "
     "through App.set_keymap, but the panel's keymap UI is a later chunk — no fake row for a mapping",
     "window.sizes": "file-only in W1 (per-app window sizes): each entry reaches the window manager "

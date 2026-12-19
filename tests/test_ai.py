@@ -5,11 +5,21 @@ Four layers, each tested where it lives (the Phase A file is the structural mode
 * `BoundsAndShapeTest` / `FakeTransportTest` — the service's whole failure contract, **offline**
   with an injected opener: every `AiErrorKind` mapped from the real exception shapes urllib
   raises, the prompt/response caps, the disabled gate, credential scrubbing, and the promise that
-  *no* auth header and *no* oversized prompt ever reaches the wire. These are the mandatory
-  offline tests the B1 brief names.
+  *no* oversized prompt and *no* auth header on the **Ollama** dialect ever reaches the wire. These
+  are the mandatory offline tests the B1 brief names. (AI-1 gave `api_key` a consumer on the other
+  dialect; `test_no_authorization_header_is_ever_built` still proves the local half, and
+  `OpenaiDialectTest` owns the new half — header absent when the key is empty, exact when it is not.)
 * `StallEndpointTest` — a **real TCP socket server** that accepts and never answers, on
   127.0.0.1 (loopback only, no internet, no Ollama needed): the timeout paths run on actual
   sockets, exactly like Phase A's stalled-hunspell case.
+* `OpenaiDialectTest` — chunk AI-1 (docs/ai-integration.md §0j): the second dialect, offline on the
+  same fake-opener pattern. `/v1/models` discovery, the pinned `/v1/chat/completions` body (with
+  `think`/`options` provably ABSENT), `choices[0].message.content` and nothing else, the bearer
+  header present-when-set and absent-when-empty, the 404 → `model_missing` shape, the read cap, the
+  `ai.protocol` validate/degrade table, and `enabled=False` blocking all network on BOTH dialects.
+* `StreamingServerTest` — a real loopback server that ignores `stream:false` and answers
+  `text/event-stream` anyway: the promise is two-sided, so the reply must degrade to one
+  `BAD_RESPONSE` line with no partial paint and no crash.
 * `OllamaLiveTest` — the live local endpoint: model discovery, a real completion, a missing
   model. The whole class skips with an explicit reason when nothing is listening on
   127.0.0.1:11434 (a listening server with zero pulled models skips the chat cases on its own).
@@ -57,7 +67,7 @@ from nhsd.services.ai import (
     AiState,
     AiErrorKind,
 )
-from nhsd.settings import AiSettings
+from nhsd.settings import AiSettings, overrides_of, validate
 from nhsd.widgets.ai_chat import AiChatPanel
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
 from tests.helpers import close_nhsd_handlers, wait_until
@@ -157,6 +167,9 @@ class BoundsAndShapeTest(unittest.TestCase):
         self.assertEqual(service.origin(), "http://[::1]:11434")
 
     def test_no_authorization_header_is_ever_built(self):
+        # Chunk AI-1 gave `api_key` a consumer — on the OPENAI dialect only. This B1 pin stands
+        # exactly as written (the settings default is `ollama`), and `OpenaiDialectTest` carries
+        # the other half: the header is absent when the key is empty and byte-exact when it is set.
         spy = _Spy(respond=lambda request: reply_body("ok"))
         service = AiService(
             AiSettings(enabled=True, model="q:1", api_key="sk-should-not-travel"), opener=spy
@@ -304,6 +317,395 @@ class FakeTransportTest(unittest.TestCase):
             self.assertTrue(reply.text or reply.error is not None, repr(error))
 
 
+# -- the second dialect (chunk AI-1): the OpenAI-compatible shape, offline ----------------------
+
+
+def openai_models_body(*ids: str) -> io.BytesIO:
+    """`GET /v1/models` as an OpenAI-compatible server answers it, unknown fields included."""
+    return io.BytesIO(json.dumps(
+        {
+            "object": "list",
+            "data": [
+                {"id": name, "object": "model", "created": 1700000000, "owned_by": "whoever"}
+                for name in ids
+            ],
+        }
+    ).encode())
+
+
+def openai_reply_body(text: str, **extra) -> io.BytesIO:
+    """`POST /v1/chat/completions` — the shipped shape plus whatever a chatty server adds."""
+    payload = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1700000000,
+        "model": "q:1",
+        "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": text},
+             "finish_reason": "stop"}
+        ],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+    }
+    payload.update(extra)
+    return io.BytesIO(json.dumps(payload).encode())
+
+
+class OpenaiDialectTest(unittest.TestCase):
+    """Chunk AI-1: the same two doors, the other dialect, proven on the exact wire.
+
+    Every case uses the file's existing fake-opener pattern (`_Spy`), because the promise under
+    test is what leaves the box and what is read back — not whether some vendor's server is up.
+    """
+
+    def _service(self, settings: AiSettings, opener) -> AiService:
+        return AiService(settings, opener=opener)
+
+    def _openai(self, **kw) -> AiSettings:
+        defaults = dict(enabled=True, model="q:1", protocol="openai",
+                        base_url="http://endpoint.test:8000")
+        defaults.update(kw)
+        return AiSettings(**defaults)
+
+    # -- discovery ----------------------------------------------------------------------
+
+    def test_discovery_asks_v1_models_and_the_panel_gets_the_same_tuple(self):
+        spy = _Spy(respond=lambda request: openai_models_body("qwen/qwen3.5:0.8b", "llama3.2"))
+        status = self._service(self._openai(model=""), spy).status()
+        request, _timeout = spy.calls[-1]
+        self.assertEqual(request.full_url, "http://endpoint.test:8000/v1/models")
+        self.assertEqual(request.get_method(), "GET", "discovery is a read, never a post")
+        self.assertIsNone(request.data, "no body on the model list")
+        self.assertIs(status.state, AiState.REACHABLE)
+        # The cycler's contract is unchanged: `models()` is the same tuple the Ollama dialect
+        # produces, so `build_rows(ai_models=…)` and `ModelPickerScreen` needed no edit (§0j).
+        self.assertEqual(status.models, ("qwen/qwen3.5:0.8b", "llama3.2"))
+        self.assertEqual(self._service(self._openai(model=""), spy).models(), status.models)
+
+    def test_discovery_never_asks_the_ollama_path_on_this_dialect(self):
+        spy = _Spy(respond=lambda request: openai_models_body("a"))
+        self._service(self._openai(), spy).status()
+        self.assertNotIn("/api/tags", spy.calls[-1][0].full_url)
+
+    def test_the_ollama_tag_list_is_not_a_model_list_here(self):
+        """The parsers are dialect-bound: `{"models": […]}` is not the `/v1/models` shape."""
+        service = self._service(
+            self._openai(), _Spy(respond=lambda request: tags_body("a:1", "b:2"))
+        )
+        status = service.status()
+        self.assertIs(status.state, AiState.UNREACHABLE)
+        self.assertIs(status.error.kind, AiErrorKind.BAD_RESPONSE)
+
+    def test_discovery_skips_entries_without_a_usable_id(self):
+        body = io.BytesIO(json.dumps({"data": [
+            {"id": "good:1"}, {"id": ""}, {"name": "no-id"}, "junk", {"id": 7}, {"id": "good:2"},
+        ]}).encode())
+        service = self._service(self._openai(), _Spy(respond=lambda request: body))
+        self.assertEqual(service.models(), ("good:1", "good:2"))
+
+    def test_an_empty_model_list_is_a_real_answer(self):
+        service = self._service(
+            self._openai(model=""), _Spy(respond=lambda request: openai_models_body())
+        )
+        status = service.status()
+        self.assertIs(status.state, AiState.REACHABLE)
+        self.assertEqual(status.models, (), "serving zero models is not a failure")
+
+    def test_a_named_model_the_server_does_not_have_is_model_missing(self):
+        service = self._service(
+            self._openai(model="ghost:9"),
+            _Spy(respond=lambda request: openai_models_body("a:1")),
+        )
+        self.assertIs(service.status().state, AiState.MODEL_MISSING)
+        named = self._service(
+            self._openai(model="a:1"),
+            _Spy(respond=lambda request: openai_models_body("a:1", "b:2")),
+        )
+        self.assertIs(named.status().state, AiState.REACHABLE, "a name the ids carry is a match")
+
+    # -- the two doors' bodies ----------------------------------------------------------
+
+    def test_chat_body_is_the_pinned_openai_shape(self):
+        """The wire, literally: four keys, and the two Ollama-only ones ABSENT."""
+        spy = _Spy(respond=lambda request: openai_reply_body("ok"))
+        self._service(self._openai(), spy).chat("why?")
+        request, timeout = spy.calls[-1]
+        self.assertEqual(request.full_url, "http://endpoint.test:8000/v1/chat/completions")
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(timeout, ai.REQUEST_TIMEOUT_SECONDS)
+        self.assertEqual(
+            json.loads(request.data.decode("utf-8")),
+            {
+                "model": "q:1",
+                "messages": [{"role": "user", "content": "why?"}],
+                "stream": False,
+                "max_tokens": 1024,
+            },
+        )
+        body = json.loads(request.data.decode("utf-8"))
+        self.assertNotIn("think", body, "an Ollama key: a strict OpenAI server rejects it")
+        self.assertNotIn("options", body, "the OpenAI bound is `max_tokens`, not `options`")
+
+    def test_max_tokens_carries_the_clamped_num_predict(self):
+        for value, expected in ((16, ai.AI_NUM_PREDICT_DEFAULT), (99999, ai.AI_NUM_PREDICT_DEFAULT),
+                                (256, 256)):
+            spy = _Spy(respond=lambda request: openai_reply_body("ok"))
+            self._service(self._openai(num_predict=value), spy).chat("ask")
+            body = json.loads(spy.calls[-1][0].data.decode("utf-8"))
+            self.assertEqual(body["max_tokens"], expected, value)
+
+    def test_chat_reads_message_content_and_ignores_everything_else(self):
+        spy = _Spy(respond=lambda request: openai_reply_body(
+            "  the answer  ",
+            reasoning="a whole thinking trace nobody asked for",
+            choices=[{"index": 0, "message": {"role": "assistant", "content": "  the answer  ",
+                                              "tool_calls": []},
+                      "finish_reason": "stop"}],
+        ))
+        reply = self._service(self._openai(), spy).chat("ask")
+        self.assertIsNone(reply.error)
+        self.assertEqual(reply.text, "  the answer  ", "verbatim, like the Ollama door")
+        self.assertFalse(reply.truncated)
+
+    def test_a_second_choice_is_not_read_and_an_empty_choices_is_a_failure(self):
+        for payload in (
+            {"choices": []},
+            {"choices": [{"message": {"content": 42}}]},
+            {"choices": [{"message": "x"}]},
+            {"choices": "nope"},
+            {"object": "chat.completion", "text": "a completions-shape answer"},
+            {},
+        ):
+            body = io.BytesIO(json.dumps(payload).encode())
+            reply = self._service(
+                self._openai(), _Spy(respond=lambda request, b=body: b)
+            ).chat("ask")
+            self.assertIs(reply.error.kind, AiErrorKind.BAD_RESPONSE, payload)
+            self.assertEqual(reply.text, "", "a failure paints nothing")
+
+    def test_the_oversized_answer_truncates_with_the_flag_on_this_dialect_too(self):
+        big = "y" * (MAX_RESPONSE_CHARS + 5)
+        service = self._service(
+            self._openai(), _Spy(respond=lambda request: openai_reply_body(big))
+        )
+        reply = service.chat("ask")
+        self.assertEqual(len(reply.text), MAX_RESPONSE_CHARS)
+        self.assertTrue(reply.truncated, "the cap honesty rules are shared, not copied")
+
+    def test_inline_edit_body_is_the_same_messages_through_the_same_door(self):
+        spy = _Spy(respond=lambda request: openai_reply_body("def f():\n    pass"))
+        service = self._service(self._openai(inline_instruction="Be terse."), spy)
+        with mock.patch.object(ai, "INLINE_REQUEST_TIMEOUT_SECONDS", 12.0):
+            reply = service.inline_edit("make it lazy", "x = 1")
+        request, timeout = spy.calls[-1]
+        self.assertEqual(request.full_url, "http://endpoint.test:8000/v1/chat/completions")
+        self.assertEqual(timeout, 12.0, "the inline bound is the inline bound on either dialect")
+        body = json.loads(request.data.decode("utf-8"))
+        self.assertEqual([m["role"] for m in body["messages"]], ["system", "user"])
+        self.assertEqual(body["messages"][0]["content"], "Be terse.")
+        self.assertIn("BEGIN TEXT TO REPLACE", body["messages"][1]["content"])
+        self.assertEqual(body["max_tokens"], 1024)
+        self.assertNotIn("options", body)
+        self.assertNotIn("think", body)
+        self.assertEqual(reply.text, "def f():\n    pass")
+
+    def test_the_refusals_still_happen_before_the_wire(self):
+        """The gate order is the transport's, not the dialect's: nothing here reaches a socket."""
+        spy = _Spy()
+        self.assertIs(self._service(self._openai(model=""), spy).chat("ask").error.kind,
+                      AiErrorKind.NOT_CONFIGURED)
+        self.assertIs(self._service(self._openai(), spy).chat("   ").error.kind,
+                      AiErrorKind.EMPTY_PROMPT)
+        self.assertIs(self._service(self._openai(), spy).chat("x" * (MAX_PROMPT_CHARS + 1))
+                      .error.kind, AiErrorKind.PROMPT_TOO_LARGE)
+        self.assertIs(self._service(self._openai(), spy).inline_edit("", "data").error.kind,
+                      AiErrorKind.EMPTY_PROMPT)
+        self.assertEqual(spy.calls, [])
+
+    # -- the bearer token ---------------------------------------------------------------
+
+    def test_authorization_header_is_the_exact_wire_when_a_key_is_set(self):
+        for path, call in (
+            ("/v1/models", lambda s: s.status()),
+            ("/v1/chat/completions", lambda s: s.chat("ask")),
+        ):
+            spy = _Spy(respond=lambda request: openai_reply_body("ok"))
+            call(self._service(self._openai(api_key="sk-test-abcdef"), spy))
+            request = spy.calls[-1][0]
+            self.assertTrue(request.full_url.endswith(path), path)
+            self.assertEqual(request.get_header("Authorization"), "Bearer sk-test-abcdef",
+                             "one spelling: `Bearer` + the key, nothing else")
+            if path == "/v1/models":
+                self.assertIsNone(request.get_header("Content-type"), "a GET carries no body header")
+            else:
+                self.assertEqual(request.get_header("Content-type"), "application/json")
+
+    def test_no_authorization_header_when_the_key_is_empty(self):
+        for key in (None, "", "   "):
+            spy = _Spy(respond=lambda request: openai_reply_body("ok"))
+            self._service(self._openai(api_key=key), spy).chat("ask")
+            self.assertIsNone(spy.calls[-1][0].get_header("Authorization"),
+                              f"an empty key ({key!r}) is no key: no header, not an empty one")
+
+    def test_the_ollama_dialect_still_never_sends_the_token(self):
+        """B1's pin, restated for the field's new life: local endpoint, key set, header absent."""
+        spy = _Spy(respond=lambda request: reply_body("ok"))
+        service = AiService(
+            AiSettings(enabled=True, model="q:1", api_key="sk-should-not-travel"), opener=spy
+        )
+        service.chat("hello")
+        self.assertIsNone(spy.calls[-1][0].get_header("Authorization"))
+        service.status()
+        self.assertIsNone(spy.calls[-1][0].get_header("Authorization"))
+        self.assertNotIn("sk-should-not-travel", repr(spy.calls[-1][0]))
+
+    def test_the_token_never_reaches_a_log_line_or_an_error_detail(self):
+        spy = _Spy(raises=urllib.error.URLError(ConnectionRefusedError()))
+        service = self._service(self._openai(api_key="sk-leak-canary"), spy)
+        records: list = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        handler = Capture()
+        logger = logging.getLogger("nhsd.ai")
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        reply = service.chat("ask")
+        blob = "\n".join(records) + repr(reply) + service.origin()
+        self.assertNotIn("sk-leak-canary", blob, "a token is not display data (§9)")
+
+    def test_credentials_still_never_travel_in_the_url(self):
+        """The shape validator is untouched by AI-1: userinfo is refused at the door."""
+        config, warnings = validate({"ai": {"base_url": "http://u:p@host.test:11434",
+                                            "protocol": "openai"}})
+        self.assertEqual(config.ai.base_url, "http://127.0.0.1:11434")
+        self.assertTrue(any(w.startswith("ai.base_url") for w in warnings))
+
+    # -- the typed errors, on this dialect ----------------------------------------------
+
+    def test_http_404_is_the_model_missing_shape(self):
+        body = io.BytesIO(json.dumps(
+            {"error": {"message": "The model `ghost` does not exist",
+                       "type": "invalid_request_error", "code": 404}}
+        ).encode())
+        error = urllib.error.HTTPError("http://h/v1/chat/completions", 404, "Not Found", {}, body)
+        reply = self._service(self._openai(), _Spy(raises=error)).chat("ask")
+        self.assertIs(reply.error.kind, AiErrorKind.MODEL_MISSING)
+        # Recorded limit, stated not hidden: the NESTED OpenAI error object is not parsed (only
+        # Ollama's `{"error": "…"}` string shape is), so the detail names the code. The kind — the
+        # thing the panel's one line is built on — is identical on both dialects.
+        self.assertIn("404", reply.error.detail)
+
+    def test_the_other_typed_errors_map_identically(self):
+        for raises, kind in (
+            (urllib.error.HTTPError("u", 500, "boom", {}, io.BytesIO(b"{}")),
+             AiErrorKind.HTTP_ERROR),
+            (urllib.error.URLError(ConnectionRefusedError()), AiErrorKind.UNREACHABLE),
+            (TimeoutError(), AiErrorKind.TIMEOUT),
+            (RuntimeError("shape nobody predicted"), AiErrorKind.BAD_RESPONSE),
+        ):
+            service = self._service(self._openai(), _Spy(raises=raises))
+            self.assertIs(service.chat("ask").error.kind, kind, repr(raises))
+
+    def test_a_flooding_server_is_cut_at_the_read_cap_on_this_dialect_too(self):
+        flood = (b'{"choices": [{"message": {"content": "' + b"z" * (4 * MAX_RESPONSE_BYTES)
+                 + b'"}}]}')
+        service = self._service(self._openai(), _Spy(respond=lambda request: io.BytesIO(flood)))
+        reply = service.chat("ask")
+        self.assertIsNotNone(reply.error, "128 KiB is the ceiling on either dialect")
+        self.assertIs(reply.error.kind, AiErrorKind.BAD_RESPONSE)
+
+    # -- the gate, on both dialects -----------------------------------------------------
+
+    def test_disabled_blocks_all_network_on_both_dialects(self):
+        """The one promise AI-1 must not weaken: `enabled=False` touches nothing, twice."""
+        for protocol in ("ollama", "openai"):
+            spy = _Spy()  # any call is recorded; the assertion is that none happens
+            service = AiService(
+                AiSettings(enabled=False, model="q:1", protocol=protocol,
+                           api_key="sk-never-sent"),
+                opener=spy,
+            )
+            self.assertIs(service.status().state, AiState.DISABLED, protocol)
+            self.assertEqual(service.models(), (), protocol)
+            self.assertIs(service.chat("anything").error.kind, AiErrorKind.DISABLED, protocol)
+            self.assertIs(service.inline_edit("do it", "x = 1").error.kind, AiErrorKind.DISABLED,
+                          protocol)
+            self.assertEqual(spy.calls, [], f"{protocol}: enabled=False must touch nothing")
+
+    def test_the_default_dialect_is_ollama_and_the_old_wire_is_unchanged(self):
+        """AI-1 ships a second shape, it does not move the first one's byte-for-byte contract."""
+        settings = AiSettings(enabled=True, model="q:1")
+        self.assertEqual(settings.protocol, "ollama", "the shipped default speaks Ollama")
+        spy = _Spy(respond=lambda request: reply_body("ok"))
+        AiService(settings, opener=spy).chat("why?")
+        request = spy.calls[-1][0]
+        self.assertTrue(request.full_url.endswith("/api/chat"))
+        self.assertEqual(
+            json.loads(request.data.decode("utf-8")),
+            {"model": "q:1", "messages": [{"role": "user", "content": "why?"}],
+             "stream": False, "think": False, "options": {"num_predict": 1024}},
+        )
+
+    def test_a_hand_built_section_that_skipped_validate_speaks_ollama(self):
+        """One rule, one answer: only the exact word `openai` switches the dialect."""
+        for value in ("OpenAI", " openai ", "OPENAI", "openai ", None, 0, "mistral"):
+            spy = _Spy(respond=lambda request: reply_body("ok"))
+            service = AiService(AiSettings(enabled=True, model="q:1", protocol=value), opener=spy)
+            service.status()
+            self.assertTrue(spy.calls[-1][0].full_url.endswith("/api/tags"), repr(value))
+            service.chat("ask")
+            self.assertIn("options", json.loads(spy.calls[-1][0].data.decode("utf-8")), repr(value))
+
+    # -- the field's own validate/degrade table -----------------------------------------
+
+    def test_protocol_validates_and_degrades_by_table(self):
+        table = (
+            # (stored value, answer, warned)
+            ("ollama", "ollama", False),
+            ("openai", "openai", False),
+            ("", "ollama", True),           # an empty word is not a dialect
+            ("Ollama", "ollama", True),     # the table is closed and case-exact
+            ("open_ai", "ollama", True),
+            ("azure-openai", "ollama", True),   # not a provider list, whatever the name says
+            ("vllm", "ollama", True),
+            ("ollama ", "ollama", True),    # `_one_of` compares verbatim; the reset is the default
+            ("mistral", "ollama", True),
+        )
+        for stored, expected, warned in table:
+            config, warnings = validate({"ai": {"protocol": stored}})
+            self.assertEqual(config.ai.protocol, expected, repr(stored))
+            self.assertEqual(bool(warnings), warned, f"{stored!r}: {warnings}")
+            if warned:
+                self.assertTrue(
+                    any(w.startswith("ai.protocol must be one of ollama, openai")
+                        for w in warnings),
+                    f"{stored!r}: the warning must name the whole closed set: {warnings}",
+                )
+                self.assertTrue(all("\n" not in w for w in warnings), "one line per warning")
+
+    def test_protocol_degrades_like_base_url_and_keeps_the_other_fields(self):
+        config, warnings = validate({"ai": {"protocol": "claude", "base_url": "https://box.lan:8000",
+                                           "model": "qwen/qwen3:4b"}})
+        self.assertEqual(config.ai.protocol, "ollama", "the shipped default keeps the desktop working")
+        self.assertEqual(config.ai.base_url, "https://box.lan:8000", "a neighbour field survives")
+        self.assertEqual(config.ai.model, "qwen/qwen3:4b")
+        self.assertEqual(len(warnings), 1, f"exactly one line: {warnings}")
+
+    def test_protocol_round_trips_as_an_override_and_null_degrades(self):
+        config, warnings = validate({"ai": {"protocol": "openai"}})
+        self.assertEqual(warnings, [])
+        self.assertEqual(overrides_of(config), {"ai": {"protocol": "openai"}})
+        config, warnings = validate({"ai": {"protocol": None}})
+        self.assertEqual(config.ai.protocol, "ollama")
+        self.assertTrue(any(w.startswith("ai.protocol") for w in warnings))
+        # The shipped default is never written: an ollama config stays clean (§6).
+        self.assertEqual(overrides_of(validate({"ai": {"protocol": "ollama"}})[0]), {})
+
+
+
+
 # -- real sockets, no Ollama needed -------------------------------------------------------------
 
 
@@ -351,6 +753,91 @@ class _StallServer:
             pass
 
 
+class _SseServer:
+    """A real one-shot HTTP listener that answers `text/event-stream` with whatever body it is given.
+
+    The `StreamingServerTest` fixture: it deliberately ignores `stream:false`. The request is
+    captured so the test can prove what was asked, and the reply is written and the socket closed
+    (`Connection: close`, no Content-Length — the shape a chunked SSE endpoint leaves when it
+    finishes), so `urllib` reads to EOF and the service sees one undivided blob.
+    """
+
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(4)
+        self.port = self._sock.getsockname()[1]
+        self._stop = threading.Event()
+        self.received = b""
+
+    def start(self) -> None:
+        def serve() -> None:
+            self._sock.settimeout(0.2)
+            while not self._stop.is_set():
+                try:
+                    conn, _ = self._sock.accept()
+                except (TimeoutError, OSError):
+                    continue
+                threading.Thread(target=self._answer, args=(conn,), daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+
+    def _answer(self, conn: socket.socket) -> None:
+        conn.settimeout(3.0)
+        try:
+            self.received = self._read_request(conn)
+            head = (
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/event-stream\r\n"
+                b"Cache-Control: no-cache\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            conn.sendall(head + self._body)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _read_request(conn: socket.socket) -> bytes:
+        """Headers, plus the body the request announced — so the assertion sees the whole POST."""
+        data = b""
+        while True:
+            try:
+                chunk = conn.recv(65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            data += chunk
+            head, sep, rest = data.partition(b"\r\n\r\n")
+            if not sep:
+                continue
+            length = 0
+            for line in head.split(b"\r\n"):
+                name, colon, value = line.partition(b":")
+                if colon and name.strip().lower() == b"content-length":
+                    try:
+                        length = int(value.strip())
+                    except ValueError:
+                        length = 0
+            if len(rest) >= length:
+                break
+        return data
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
 class StallEndpointTest(unittest.TestCase):
     def test_status_times_out_against_a_silent_server(self):
         server = _StallServer()
@@ -378,6 +865,44 @@ class StallEndpointTest(unittest.TestCase):
             )
             reply = service.chat("hello")
         self.assertIs(reply.error.kind, AiErrorKind.TIMEOUT)
+
+
+class StreamingServerTest(unittest.TestCase):
+    """AI-1's adversarial case (owner ruling 2026-12-18): a server that streams anyway.
+
+    Non-streaming is a request this desktop makes AND a response it validates. This is a real
+    socket that ignores `"stream": false` and answers `text/event-stream` in OpenAI's delta shape,
+    so the whole `urllib` path runs against it — status line, headers, split body, close.
+    """
+
+    def test_a_streaming_answer_degrades_to_one_line_and_paints_nothing(self):
+        chunks = b"".join(
+            b'data: {"choices":[{"index":0,"delta":{"content":"' + word.encode("ascii")
+            + b'"}}]}\n\n'
+            for word in ("Hel", "lo ", "wor", "ld")
+        ) + b"data: [DONE]\n\n"
+        server = _SseServer(chunks)
+        server.start()
+        self.addCleanup(server.stop)
+        service = AiService(AiSettings(
+            enabled=True, model="q:1", protocol="openai",
+            base_url=f"http://127.0.0.1:{server.port}",
+        ))
+        reply = service.chat("say hi")
+        # The request really did ask for one complete answer (proven on the wire, not assumed).
+        self.assertIn(b"POST /v1/chat/completions", server.received)
+        self.assertIn(b'"stream": false', server.received)
+        self.assertIs(reply.error.kind, AiErrorKind.BAD_RESPONSE, "SSE is not a chat completion")
+        self.assertEqual(reply.text, "", "no partial paint: a fragment is not an answer")
+        self.assertFalse(reply.truncated)
+        self.assertNotIn("\n", reply.error.detail, "one honest status line")
+        self.assertLessEqual(len(reply.error.detail), 80)
+        # Discovery on the same lying server is a typed failure too, never a crash and never a
+        # half-list: the panel falls back to the free-text prompt exactly as it does offline.
+        status = service.status()
+        self.assertIs(status.state, AiState.UNREACHABLE)
+        self.assertIs(status.error.kind, AiErrorKind.BAD_RESPONSE)
+        self.assertEqual(status.models, ())
 
 
 # -- live Ollama (skips cleanly when it is not listening) ---------------------------------------

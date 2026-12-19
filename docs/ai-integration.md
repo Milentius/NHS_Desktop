@@ -14,7 +14,10 @@
 > see **§0b**. **§0c** is the Phase B1 record: the local AI chat service (`services/ai.py`), the
 > revived **AI** settings category (`AiSettings`), and the editor's `f9` chat panel
 > (`widgets/ai_chat.py`) — and it names what B1 **defers**: the IDE panel wiring, streaming,
-> conversation history, remote providers/auth, and document-aware prompts. The original inspection
+> conversation history, remote providers/auth, and document-aware prompts — **§0j** is chunk AI-1's
+> record (2026-12-18): the second request dialect (`ai.protocol`: Ollama or OpenAI-compatible) and the
+> day `api_key` stopped being a reservation, which delivers the *auth* half of that deferral list and
+> leaves the rest of it standing. The original inspection
 > sections (§§1–7) remain as the design record; where they and §0/§0b/§0c disagree, those record
 > what the code does.
 >
@@ -887,6 +890,146 @@ Two user-visible facts changed, both honest:
 No new settings keys, no service or transport change, no new file under `apps/editor/` (the
 widget lives in `nhsd/widgets/menubar.py` on the `ai_region.py` seat), and the region's own
 focus/cursor rules are re-pinned unchanged by `tests/test_ai_region.py`.
+
+---
+
+## 0j. Chunk AI-1 implementation record (2026-12-18): the second dialect — OpenAI-compatible endpoints
+
+**What this chunk is.** One field and one branch. `AiSettings` gains `protocol`, `services/ai.py`
+learns the OpenAI-compatible request/response shape behind the doors it already had, and the
+`api_key` reservation flipped the way it was declared to. Everything else in §§0c–0i crossed
+unchanged: one endpoint, one active model, one transport, no provider list, no streaming, no
+history, no cloud defaults.
+
+**What shipped.**
+
+* `nhsd/settings.py` — `AI_PROTOCOL_DEFAULT` / `AI_PROTOCOL_OPENAI` / `AI_PROTOCOLS`
+  (`("ollama", "openai")`, declared before the section so the dataclass default IS the table's first
+  word — the `AI_DEFAULT_BASE_URL` single-source rule), and
+  `AiSettings.protocol: str = AI_PROTOCOL_DEFAULT`. Validation is the closed-vocabulary door every
+  other enum on this desktop uses — `_one_of`, verbatim `shell.layout` — so anything else (case,
+  spacing, `azure-openai`, `vllm`, `null`) is refused with **one** line naming the whole set, and the
+  shipped default keeps the desktop working. `_ai_base_url` was **not touched**: what a second dialect
+  changes is the path and the body, never the shape of an origin, and credentials in a URL stay
+  refused outright (§9). The section's docstring now states what `api_key` does, because it does
+  something.
+* `nhsd/services/ai.py` — the dialect is read from the live section per request (`_is_openai`,
+  exact-word comparison so the service answers exactly what `validate` would have left), and it moves
+  **four** things and nothing else: the discovery path (`/api/tags` → `/v1/models`), the completion
+  path (`/api/chat` → `/v1/chat/completions`), the body (`max_tokens` from the same clamped
+  `ai.num_predict`; `think` and `options` are **not sent** — they are Ollama keys and a strict
+  OpenAI server rejects unknown fields), and the reader (`choices[0].message.content` only; `usage`,
+  `finish_reason`, a `reasoning` field and a second choice are ignored, and a `delta` is not a
+  `message`). `chat` and `inline_edit` both keep their existing timeouts, caps, typed-error set and
+  refusal-before-the-wire order; `_request`/`_call` are still the only doors, so there is **no second
+  HTTP path** — the module gained a shape, not a stack.
+* **The bearer token.** `_request` adds `Authorization: Bearer <api_key>` when, and only when, the
+  dialect is `openai` **and** the key is a non-empty string. `None`, `""` and `"   "` send no header
+  at all (not an empty one). On the `ollama` dialect the header is still never built — B1's
+  `test_no_authorization_header_is_ever_built` stands exactly as written, and the new tests carry the
+  other half. The token never reaches a log line, an `AiError` detail or `origin()`; the only
+  exception text ever reported is still a type name.
+* `apps/settings/categories.py` + `apps/settings/view.py` — the Endpoint group is now
+  `ai.base_url, ai.protocol, ai.model, ai.api_key`, all four LIVE (the transport reads the live
+  section per request). `ai.protocol` is a two-choice **cycle** row (`options = AI_PROTOCOLS`, the
+  `shell.layout` mechanism — a closed table, not a discovery: nothing on the network decides which
+  shape a server speaks). `ai.api_key` **left `RESERVED_PANEL_FIELDS`**: the exemption was declared to
+  flip exactly this way ("reserved shape for a later provider-auth phase"), the consumer landed, and
+  the coverage pin moved from four members to three by equality. The panel has no masked-entry control
+  and **no widget was invented**, so the token is an ordinary string row — visible in the Value cell
+  and the prompt placeholder. That is the honest shape of "a knob with a consumer" here; §9's posture
+  survives because nothing writes the field for the user, the presets doors still refuse the pair in
+  **and** out, and the wizard still refuses to offer it.
+* `tools/wizard.py` — the schema mirror grew in lockstep (owner ruling 1, below): `ai.protocol` joins
+  the `ai` page as a plain `str` entry, not a `choice` (that overlay is theme-discovery-only, W-R2,
+  and this chunk does not generalise it).
+
+**The bounds, restated for the new paths.** AI-1 invented **no new number**. Every bound §0c and §0f
+chose is a property of the request, not of the dialect, and the tests patch the same constants on
+both paths:
+
+| path | bound | value | why it did not move |
+|---|---|---|---|
+| `GET /v1/models` | `STATUS_TIMEOUT_SECONDS` | 2.0 s | same question, same cost: a server that is up answers a model list in milliseconds and a closed port refuses instantly; the cap exists only for a wedged listener. |
+| `POST /v1/chat/completions` (chat) | `REQUEST_TIMEOUT_SECONDS` | 300.0 s | a non-streaming completion holds the socket until the whole answer exists on either dialect; §0c's measured cold-load facts are about the model, not the wire format. |
+| `POST /v1/chat/completions` (inline) | `INLINE_REQUEST_TIMEOUT_SECONDS` | 60.0 s | the inline door's own ceiling, unchanged by the body shape (§0f's reasoning still holds). |
+| both bodies | `MAX_PROMPT_CHARS` | 8 192 | the same messages array is what gets framed; the cap is on the text, which AI-1 did not alter. Refused before the wire. |
+| both replies | `MAX_RESPONSE_CHARS` | 16 384 | truncation stays reported (`truncated=True`) on either shape. |
+| every response | `MAX_RESPONSE_BYTES` | 128 KiB | a flooding or chatty server bounds our memory the same way; a body past the cap is unparsable JSON and lands as `BAD_RESPONSE`. |
+| both bodies | `max_tokens` ← `ai.num_predict` | 64–8192, default 1024 | the same `_clamped_num_predict` result, spelled `options.num_predict` on Ollama and `max_tokens` on OpenAI. |
+
+**Owner rulings received (2026-12-18, before the code was written).** Two questions were stopped and
+ruled rather than guessed:
+
+1. **The wizard mirror.** A schema field addition breaks `tests/test_wizard.py`'s declared drift
+   guard, which says a growing schema must grow the mirror. Ruling: grow it in lockstep, paint
+   `ai.protocol` as a plain `str` entry (not the theme-only `choice` overlay), keep `ai.api_key`
+   EXCLUDED unchanged, retarget every stale count by name in the W1/BM3 voice (62→63 fields, 57→58
+   offered knobs), and add one case proving the field round-trips through the wizard's write path —
+   the guard pattern, not the count, is what matters.
+2. **`stream` on the OpenAI body.** Ruling: send `"stream": false` explicitly (matching B1's existing
+   explicitness on the Ollama body), pinned literally alongside `max_tokens` and the absence of
+   `think`/`options`; and do **not** rely on the flag alone — add an adversarial fixture whose server
+   ignores it and answers `text/event-stream` anyway, proving the reply degrades to `BAD_RESPONSE`
+   with one honest status line, no crash and no partial paint. Non-streaming is a request we make
+   **and** a response we validate.
+
+**What AI-1 does NOT do, plainly.** **No streaming** — the request asks for one complete answer and a
+server that streams instead is a typed failure, not a feature. **No conversation history**, no context
+management, no token counting: still one stateless ask per door, one system message on the inline path
+only. **No cloud defaults** — `enabled` still ships False, `base_url` still ships
+`http://127.0.0.1:11434`, `protocol` still ships `ollama`, and `api_key` still ships `None`; a hosted
+endpoint is reachable only because the user typed an https URL and a token himself. **No provider
+list, no per-task model, no second endpoint, no second transport** — `protocol` selects a wire shape
+for the one endpoint that already exists, and a third word is a typo, not a vendor. No new dependency
+(`urllib.request` already speaks https), no masked-entry widget, no streaming renderer, no retry, no
+proxy support, no embeddings, no tool calling, no IDE wiring.
+
+**Recorded limits (stated, not hidden).** (1) A server's nested OpenAI error object
+(`{"error": {"message": …}}`) is **not** parsed — only Ollama's string shape is — so a remote 404
+names the code, not the vendor's sentence; the `model_missing` *kind*, which is what the panel's one
+line is built from, is identical on both dialects. (2) The `ai.api_key` row is a plain string row: the
+token is visible on screen while it is typed and afterwards. (3) Nothing exercises a *live*
+OpenAI-compatible server: none exists on this box, so the dialect is proven on the exact wire (fake
+openers) and on real loopback sockets (the streaming liar), and a real vLLM / LM Studio handshake
+stays the owner's hand-verification. (4) `finish_reason: "length"` is ignored — the desktop's own caps
+are what bound an answer, and `truncated` already says so.
+
+**Deviations from the brief, and why.** (1) `tools/wizard.py` and `tests/test_wizard.py` are not in the
+brief's file list; the schema-drift guard made them unavoidable, and the owner ruled the lockstep
+route above. (2) `nhsd/services/presets.py`'s `ai.api_key` refusal **reason string** was reworded —
+the rule, the refusal and every test are untouched; only the clause "the field stays reserved and
+unread until its provider-auth phase" became false the moment the field became a header, and that
+sentence is shown verbatim in a user-facing report. (3) `README.md`'s AI paragraphs carried the same
+two stale claims ("local Ollama only", "no auth header is ever sent") and were corrected in place.
+(4) The OpenAI body sends `"stream": false` explicitly (ruling 2), which the brief's wording left open.
+
+**Tests.** `tests/test_ai.py` gains `OpenaiDialectTest` (27) and `StreamingServerTest` (1):
+`/v1/models` discovery on the exact URL and method with no body, the Ollama tag list *rejected* as a
+model list on this dialect, `data[].id` skipping unusable entries, empty-list-is-a-real-answer, the
+reachable/model_missing pair, the pinned chat body (four keys, `think`/`options` absent), `max_tokens`
+carrying the clamped bound, `choices[0].message.content` verbatim with unknown fields ignored, six
+wrong shapes as `BAD_RESPONSE` with nothing painted, the inline round trip through the same door under
+the inline bound, the four pre-wire refusals touching no socket, the bearer header byte-exact when set
+(on both paths) and absent for `None`/`""`/`"   "`, the Ollama dialect still never sending it, the
+token absent from every log line and error detail, credentials still refused in the URL, 404 →
+`model_missing`, the other typed errors mapping identically, the 128 KiB read cap on this dialect too,
+`enabled=False` blocking **all** network on both dialects across all four doors, the default dialect's
+body pinned byte-for-byte against B1's original, a hand-built section that skipped `validate` speaking
+Ollama for all seven near-miss spellings, and the validate/degrade table (nine stored values, one
+warning line each, plus the override round trip and the null degrade). `StreamingServerTest` runs a
+real loopback `text/event-stream` server, asserts the request asked for `"stream": false` on the wire,
+then that the answer degrades to one clipped `BAD_RESPONSE` line with no partial paint — and that
+discovery on the same liar is a typed failure, not a half-list. Plus: `tests/test_settings_app.py` —
+the AI refs tuple pinned to eight rows in group order, the exemption set pinned by equality at three
+members, `ai.protocol`/`ai.api_key` tagged LIVE, a new row-shape test (the cycle is `AI_PROTOCOLS` in
+reset order, the key row is plain text with no options, and the model cycler's tuple is identical on
+either dialect), the desktop pane test extended to eight rows with a real `enter` cycling
+`ollama → openai` and a typed token persisting through the one apply path, and the 46×13 resilience
+pin grown to the same eight; `tests/test_wizard.py` — the two count pins retargeted by name plus the
+new write-path round trip. `tests/test_ai.py`'s B1 classes, `tests/test_ai_inline.py` and
+`tests/test_ai_region.py` were not modified and still pass: the shipped dialect is the old wire, byte
+for byte.
 
 ---
 

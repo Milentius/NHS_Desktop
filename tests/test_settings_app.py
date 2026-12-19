@@ -28,8 +28,11 @@ The gate list, restated for the panel (and every §11 P6 gate from the old list 
   (`services/ai.py`, driven by the editor's `f9` panel). One real click on the model row opens a
   picker over the names **discovered from the endpoint** — verbatim, a bounded wait line while
   the probe runs, free text with a one-line reason when nothing answers — never a hardcoded
-  list. `ai.api_key`, the schema's reserved nullable field, is deliberately *not* a row (a knob
-  without a consumer is §10's creep); the coverage test pins exactly that one declared exemption;
+  list. Chunk AI-1 added `ai.protocol` (a two-word cycle, because the dialect is what the user
+  says the endpoint speaks) and moved `ai.api_key` out of the panel's declared exemptions into a
+  row: the token now reaches the wire on the OpenAI dialect, so §10's objection is gone — the
+  coverage test pins the exemption set by equality, now at three members, and the desktop test
+  proves both new rows edit and persist through the one apply path;
 * nothing here writes JSON by hand — every write goes through `ConfigService.save()` (§6), into a
   throwaway `$HOME` (§9: tests never touch the user's config).
 """
@@ -116,9 +119,10 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         """The coverage invariant: one category per setting, no orphans, no doubles — plus the
         panel's declared exemptions, each named in `RESERVED_PANEL_FIELDS` with a reason: a
         reserved schema field is persisted but not shown (§10 refuses a row for a knob with no
-        row-worthy consumer UI — §11 B1's `ai.api_key`, and C1's `keys.map`, file-only until
-        the keymap chunks). The three sets are checked against each other so neither a
-        silently-vanishing setting nor a growing exemption list is possible.
+        row-worthy consumer UI — C1's `keys.map`, file-only until the keymap chunks, and the two
+        dict fields after it; §11 B1's `ai.api_key` **left** this set in chunk AI-1, when the
+        transport grew the consumer that sends it). The three sets are checked against each other
+        so neither a silently-vanishing setting nor a growing exemption list is possible.
         """
         cfg = default_config()
         fields = {
@@ -147,12 +151,17 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         §11 Phase B2 (folded Chunk A) joins its three real rows to the same table — the test
         was EXTENDED, not deleted, exactly the supersession rule above: `ai.num_predict` (both
         request bodies), `ai.inline_instruction` + `ai.inline_context_lines` (the editor's f5
-        path), all LIVE, all with consumers in `services/ai.py` / `apps/editor/view.py`."""
+        path), all LIVE, all with consumers in `services/ai.py` / `apps/editor/view.py`.
+        Chunk AI-1 extends it a third time (2026-12-18): `ai.protocol` (the dialect selector
+        `services/ai.py`'s `_is_openai` reads on every request) joins the Endpoint group, and
+        `ai.api_key` **leaves the reserved exemption for a row** — the flip the exemption's own
+        reason declared, earned the day the transport started sending the token. The pinned
+        exemption set therefore shrinks by exactly that one named member; nothing joined."""
         ai = next(c for c in CATEGORIES if c.id == "ai")
         self.assertEqual(
             tuple(ref for g in ai.groups for ref in g.refs),
-            ("ai.enabled", "ai.num_predict", "ai.base_url", "ai.model",
-             "ai.inline_instruction", "ai.inline_context_lines"),
+            ("ai.enabled", "ai.num_predict", "ai.base_url", "ai.protocol", "ai.model",
+             "ai.api_key", "ai.inline_instruction", "ai.inline_context_lines"),
             "the AI tab carries exactly the rows its consumer honours",
         )
         self.assertEqual(ai.renders, ())
@@ -163,17 +172,19 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         cfg = default_config()
         self.assertTrue(hasattr(cfg, "ai"), "B1 revived the section with its consumer")
         self.assertFalse(cfg.ai.enabled, "…and it ships off: no network on a fresh box")
-        # The reserved key is real in the schema and deliberately invisible in the panel.
+        # The token is real in the schema AND in the panel now: AI-1 gave it a consumer.
         self.assertIn("api_key", {f.name for f in dataclasses.fields(cfg.ai)})
         self.assertEqual(
-            set(RESERVED_PANEL_FIELDS), {"ai.api_key", "keys.map", "window.sizes", "bashrc.overrides"},
-            "the exemption list is exactly the reserved fields — B1's api key, C1's file-only "
-            "keymap, W1's file-only per-app sizes and BM3's file-only saved presets — no more "
-            "(§10; the list grew by ONE named member in BM3, pinned by equality exactly as it did "
-            "in C1 and W1, so it cannot silently multiply)",
+            set(RESERVED_PANEL_FIELDS), {"keys.map", "window.sizes", "bashrc.overrides"},
+            "the exemption list is exactly the fields with no row-worthy consumer UI — C1's "
+            "file-only keymap, W1's file-only per-app sizes and BM3's file-only saved presets. "
+            "AI-1 removed `ai.api_key` from this set (the flip B1's reason anticipated: the "
+            "transport now sends it), and added nothing, so the list shrank by exactly one named "
+            "member — pinned by equality as it grew in C1, W1 and BM3, so it can neither drift "
+            "nor multiply (§10)",
         )
-        for ref in ("ai.enabled", "ai.base_url", "ai.model"):
-            self.assertNotIn(ref, RESERVED_PANEL_FIELDS)
+        for ref in ("ai.enabled", "ai.base_url", "ai.model", "ai.protocol", "ai.api_key"):
+            self.assertNotIn(ref, RESERVED_PANEL_FIELDS, f"{ref} is a row now, not a reservation")
         # The Editor category still carries the spelling pair — B1 moved nothing of Phase A.
         editor = next(c for c in CATEGORIES if c.id == "editor")
         self.assertEqual(
@@ -231,6 +242,16 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         self.assertEqual(entries["ai.enabled"], LIVE)
         self.assertEqual(entries["ai.base_url"], LIVE)
         self.assertEqual(entries["ai.model"], LIVE)
+        # ...§11 Phase B2: the generation bound and the inline pair — read per request/per f5 ask
+        # by the live section object, so the same LIVE reason holds (see categories.py).
+        self.assertEqual(entries["ai.num_predict"], LIVE)
+        self.assertEqual(entries["ai.inline_instruction"], LIVE)
+        self.assertEqual(entries["ai.inline_context_lines"], LIVE)
+        # ...chunk AI-1: both new rows are read per request by `services/ai.py` against the live
+        # section (`_is_openai` picks the path/body/reader; `_request` builds the bearer header),
+        # so the next request carries the edit. LIVE is that read, not a signal.
+        self.assertEqual(entries["ai.protocol"], LIVE)
+        self.assertEqual(entries["ai.api_key"], LIVE)
         # ...and restart where re-wiring would mean a second mechanism (§6: say so).
         self.assertEqual(entries["shell.show_clock"], RESTART)
         self.assertEqual(entries["system.history_samples"], RESTART)
@@ -271,9 +292,38 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         self.assertIsNone(by_key["ai.model"].options)
         self.assertIs(by_key["ai.enabled"].kind, bool)
         self.assertIs(by_key["ai.base_url"].kind, str)
-        # The reserved key projects like any field (the flat list is the schema); the *pane*
-        # slices it out — categories.py's groups and the coverage test own that half.
+        # The token still projects like any field (the flat list is the schema); since AI-1 the
+        # *pane* shows it too — categories.py's Endpoint group owns that half, and the coverage
+        # test above pins that it is no longer in `RESERVED_PANEL_FIELDS`.
         self.assertIn("ai.api_key", {f"{e.row.section}.{e.row.key}" for e in bare if e.row})
+
+    def test_the_protocol_row_cycles_two_words_and_the_key_row_is_plain_text(self) -> None:
+        """Chunk AI-1's row shapes, pinned as data.
+
+        `ai.protocol` is a CLOSED table, not a discovery: nothing on the network says which shape an
+        endpoint speaks, so the row cycles exactly `AI_PROTOCOLS` in order — the `shell.layout`
+        mechanism, and the reason `enter` cannot author a typo into a config file. `ai.api_key` is an
+        ordinary string row (the panel has no masked-entry control and none was invented), and the
+        model cycler's contract did not move: the same `ai_models` tuple lands on `ai.model` on
+        either dialect, which is the whole reason the picker needed no widget change.
+        """
+        from nhsd.settings import AI_PROTOCOLS
+
+        bare = build_rows(default_config())
+        by_key = {f"{e.row.section}.{e.row.key}": e.row for e in bare if e.row}
+        self.assertEqual(by_key["ai.protocol"].options, AI_PROTOCOLS)
+        self.assertEqual(AI_PROTOCOLS, ("ollama", "openai"), "the cycle order is the reset order")
+        self.assertIs(by_key["ai.protocol"].kind, str)
+        self.assertIs(by_key["ai.api_key"].kind, str)
+        self.assertIsNone(by_key["ai.api_key"].options, "a token is typed, not chosen")
+        # The dialect does not touch the discovery mechanism (§0j: no widget change).
+        for protocol in AI_PROTOCOLS:
+            config = default_config()
+            config.ai.protocol = protocol
+            probed = build_rows(config, ai_models=("qwen/qwen3.5:0.8b", "llama3.2"))
+            rows = {f"{e.row.section}.{e.row.key}": e.row for e in probed if e.row}
+            self.assertEqual(rows["ai.model"].options, ("qwen/qwen3.5:0.8b", "llama3.2"), protocol)
+            self.assertEqual(rows["ai.protocol"].options, AI_PROTOCOLS, protocol)
 
     def test_an_unlisted_field_defaults_to_the_conservative_answer(self):
         from nhsd.apps.settings import view as settings_view
@@ -742,10 +792,11 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.changes, [])
         keys = [e.row.key for e in entries if e.row]
         self.assertEqual(
-            keys, ["enabled", "num_predict", "base_url", "model",
-                   "inline_instruction", "inline_context_lines"],
-            "group order, schema rows, nothing else (§11 B2 joined three rows; the list grew "
-            "by extension, exactly as B1's supersession of the placeholder test did)",
+            keys, ["enabled", "num_predict", "base_url", "protocol", "model",
+                   "api_key", "inline_instruction", "inline_context_lines"],
+            "group order, schema rows, nothing else (§11 B2 joined three rows and chunk AI-1 two "
+            "more — `protocol` and the token that finally earned its row; the list grew by "
+            "extension, exactly as B1's supersession of the placeholder test did)",
         )
         # The bool row flips in place through the same keyboard route as every other toggle —
         # and its default is OFF, so the first enter turns the assistant ON (§11 B1 default).
@@ -768,8 +819,25 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         await self.pilot.press("enter")
         self.assertTrue(await self._wait_changes(view, 2))
         self.assertEqual(self.workspace.config.ai.base_url, "http://ollama.lan:11434")
-        # The reserved field: persisted in the schema, absent from every pane row (§10).
-        self.assertNotIn("api_key", keys)
+        # Chunk AI-1: the dialect row CYCLES in the real pane — one enter moves it to the other
+        # word through the same one apply path (no prompt, so no typo can reach the file).
+        await self._enter_row(view, "ai", "protocol")
+        self.assertTrue(await self._wait_changes(view, 3))
+        self.assertEqual(view.changes[-1], ("ai.protocol", "ollama", "openai"))
+        # The token is a row now, not a reservation: typed by hand, persisted, and never written by
+        # anything on the user's behalf (§9 — the presets doors still refuse the pair in and out).
+        view.edit(self._row(view, "ai", "api_key"))
+        await self.pilot.pause()
+        await self._type("sk-panel-typed")
+        await self.pilot.press("enter")
+        self.assertTrue(await self._wait_changes(view, 4))
+        self.assertEqual(view.changes[-1], ("ai.api_key", None, "sk-panel-typed"))
+        self.assertTrue(await self._wait_persist(view, True))
+        saved = json.loads(self._config_file().read_text(encoding="utf-8"))
+        self.assertEqual(saved["ai"]["protocol"], "openai", "the cycled word persisted")
+        self.assertEqual(saved["ai"]["api_key"], "sk-panel-typed")
+        self.assertEqual(self.workspace.config.ai.protocol, "openai")
+        self.assertEqual(self.workspace.config.ai.api_key, "sk-panel-typed")
 
     async def test_a_single_click_on_the_bool_row_toggles_once(self) -> None:
         """§11 B1 bugfix (box report #1/#2): ONE physical mouse click on the `ai.enabled` bool row
@@ -1791,9 +1859,11 @@ class PaneResilienceTest(unittest.IsolatedAsyncioTestCase):
                     rows = [e.row for e in view.pane_entries() if e.row]
                     self.assertEqual(
                         [f"{r.section}.{r.key}" for r in rows],
-                        ["ai.enabled", "ai.num_predict", "ai.base_url", "ai.model",
-                         "ai.inline_instruction", "ai.inline_context_lines"],
-                        "the narrow pane still paints exactly the six real rows (§11 B2)",
+                        ["ai.enabled", "ai.num_predict", "ai.base_url", "ai.protocol", "ai.model",
+                         "ai.api_key", "ai.inline_instruction", "ai.inline_context_lines"],
+                        "the narrow pane still paints exactly the eight real rows (§11 B2 joined "
+                        "six; chunk AI-1's dialect and token took it to eight — the pane degrades "
+                        "columns, never settings)",
                     )
             # Editing still works at this size — the prompt is a modal, never width-bound.
             row = view._rows_by_key()["notify.history_limit"]

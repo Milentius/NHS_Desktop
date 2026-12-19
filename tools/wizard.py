@@ -19,10 +19,11 @@ this file, and one of those tests cross-checks the schema mirror below against t
 
 The schema mirror (owner ruling W-R9)
 -------------------------------------
-`SCHEMA` transcribes `nhsd/settings.py`'s `Config` (15 sections / 62 fields; W-R9's original
-transcription was 13/60 at HEAD `eaa9600` on 2026-12-10, W1's `window` section grew it to 14/61 and
-BM3's `bashrc` section to 15/62) as of the current tree, in schema order, minus five named fields
-(`EXCLUDED`) → 57 offered knobs. The
+`SCHEMA` transcribes `nhsd/settings.py`'s `Config` (15 sections / 63 fields; W-R9's original
+transcription was 13/60 at HEAD `eaa9600` on 2026-12-10, W1's `window` section grew it to 14/61,
+BM3's `bashrc` section to 15/62 and AI-1's `ai.protocol` field to 15/63) as of the current tree, in
+schema order, minus five named fields
+(`EXCLUDED`) → 58 offered knobs. The
 panel's reserved-field precedent is `nhsd/apps/settings/categories.py::RESERVED_PANEL_FIELDS`. When the
 schema grows, the drift test fails and this table grows with it — nothing else.
 
@@ -243,6 +244,10 @@ SCHEMA: tuple[Section, ...] = (
     Section("ai", "AI endpoint", "One local model endpoint. Off until you arm it.", (
         _f(AI_ENABLED_KEY, "Enable AI requests", _B, False, "arming it gets its own screen"),
         _f("ai.base_url", "Base URL", "str", "http://127.0.0.1:11434", "http(s)://host[:port]"),
+        # AI-1 (2026-12-18): the field that took the schema from 62 to 63. A plain `str` entry,
+        # deliberately NOT the `choice` kind — that overlay is theme-discovery-only (W-R2) and this
+        # chunk does not generalise it. The note states the two words the validator accepts.
+        _f("ai.protocol", "Provider dialect", "str", "ollama", "ollama or openai"),
         _f("ai.model", "Model name", "str", "", "an ollama tag, e.g. qwen3.5:4b"),
         _f("ai.num_predict", "Max answer tokens", "int", 1024, "64..8192"),
         _f("ai.inline_instruction", "Inline-edit prompt", "str",

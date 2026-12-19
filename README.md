@@ -107,7 +107,7 @@ separate; the workspace screen is the broker between them.
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
 | Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+f` or `ctrl+/` (C2 R5: Find reclaimed) · `ctrl+]` next · `ctrl+^` prev · `ctrl+end` (classic control bytes; literal search, no regex) |
 | Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → Editor; dictionaries from the machine); `f8` on an underlined word asks suggestions |
-| Editor: AI region | — | `f9` toggles the chat mode of the **right-docked** region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); local Ollama only, off until Control Panel → AI enables it; windows below the dock floor decline with a note and the layout never moves; every close lands the keyboard back on the text — no click needed to type |
+| Editor: AI region | — | `f9` toggles the chat mode of the **right-docked** region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); one endpoint, either dialect (Ollama or OpenAI-compatible, Control Panel → AI → `protocol`), off until Control Panel → AI enables it; windows below the dock floor decline with a note and the layout never moves; every close lands the keyboard back on the text — no click needed to type |
 | Editor: AI inline edit | select text (or park the cursor), press `f5` | the same right-docked region switches to **inline** mode: the instruction field sends on `enter` (`esc` closes; typing while it thinks asks nothing); the answer returns in-region as a unified diff — real `Apply`/`Reject` buttons (Apply wears the same primary variant as chat's `Insert`) plus `a`/`r` keys — while the editor keeps every row. One `ctrl+z` reverses an apply; a document change since sending refuses the apply outright; markdown fences are stripped from small-model answers; after `Apply` the caret sits at the END of the applied edit with the keyboard in the text, and `Reject`/a plain close return it exactly where the send captured it. Both keys are editor-local (the IDE binds neither f5 nor this f9 shape) |
 | Editor: menu bar | click `File` / `Edit` / `View` / `AI` in the strip below the title (outside the open sheet, or the open title again, closes it) | `f12` opens/closes — `↑`/`↓` walk entries, `←`/`→` walk menus, `enter` runs, `esc` closes (post-release, 2026-12-06; every entry runs the same action its listed chord runs — the sheet's chords are read from the app's own binding tables, never retyped; narrow windows collapse the strip to a single `Menu` chip, never a cut label; after any close the keyboard is back in the text, no click needed) |
 | Switch workspace | click a `[n]` chip in the taskbar's bottom-right cluster | `ctrl+pageup` / `ctrl+pagedown` (the classic-wire pair; C2 R2 retired the kitty-only `alt+1..9` family — the chips are the jump door now) |
@@ -377,17 +377,22 @@ Python sense — hunspell is the machine's own.
 And §11 Phase B1 added the **local AI chat panel**: `f9` toggles a shared panel region inside the
 editor window (`widgets/ai_chat.py` — one widget, outside both app packages by design, so the
 later IDE pane re-uses it): one prompt line, one answer area, and exactly `Insert` and `Clear`.
-The transport is `services/ai.py` — stdlib `urllib.request` to a **local** Ollama, one POST, one
+The transport is `services/ai.py` — stdlib `urllib.request` to **one** endpoint, one POST, one
 complete answer (no streaming yet), run on a worker thread so the desktop never waits on a socket;
+since chunk AI-1 that endpoint can be asked in either of two dialects — `ollama` (the default:
+`/api/tags`, `/api/chat`) or `openai` (`/v1/models`, `/v1/chat/completions`) — chosen by
+Control Panel → AI → `protocol`, with one transport and one model behind both;
 every failure is a one-line note in the panel — assistant off, endpoint unreachable, model
 missing, request timed out — never a traceback, never a dialog. `Insert` places the answer at the
 cursor through the same edit door typing uses (it dirties and **undoes as one step**, and offsets
 hold in multibyte text). Below the panel's own size floor `f9` declines with one notification
 naming the fix instead of overlaying anything; a shrinking window closes the panel, never the
-text. Nothing the feature carries — prompt, answer, URL — is ever written to disk or logged, no
-auth header is ever sent (the `api_key` setting is reserved, unread), and the assistant ships
+text. Nothing the feature carries — prompt, answer, URL — is ever written to disk or logged,
+credentials never travel in the URL (the validator refuses that shape), and the `api_key` bearer
+token is sent on the `openai` dialect only and never logged, and the assistant ships
 **off**: Control Panel → AI turns it on, and clicking the model row opens a **picker** over the
-names the endpoint itself reports — verbatim from `/api/tags` (a bounded wait line shows while
+names the endpoint itself reports — verbatim from `/api/tags`, or `/v1/models` on the OpenAI
+dialect (a bounded wait line shows while
 it probes; an offline or empty endpoint falls back to free text with the reason on one line),
 §6's discovery rule, third application. Spellcheck's default also flipped **off** in
 this change, so a first-time clone opens without red underlines.
@@ -484,12 +489,19 @@ green-on-black in the editor is not a theme change, and no editor colour can rep
 the redesign). The **AI** category carries real settings since §11 Phase B1: **enable** (off by default — with it
 off, nothing in the desktop touches the network, and the panel proves that with a transport that
 fails the test if called), the **endpoint URL** (`http(s)://host[:port]`; the validator refuses
-credentials outright, so they can never reach a log line or an error string), and the **model** —
-cycled over the names discovered from the endpoint's own `/api/tags` when it answers (probed off
+credentials outright, so they can never reach a log line or an error string), the **dialect**
+(`protocol`: cycles `ollama` → `openai`, chunk AI-1 — which path, which body shape and whether a
+bearer token is sent at all; the default is Ollama and a third word is refused at validation),
+and the **model** —
+cycled over the names discovered from the endpoint itself when it answers: `/api/tags` on the
+Ollama dialect, `/v1/models` on the OpenAI one, the same picker either way (probed off
 the loop when the panel opens), free text when it does not; never a hardcoded list (§6, third
-application). `api_key` exists in the schema as the one reserved nullable field for a later auth
-phase and is deliberately *not* a row (no consumer yet, §10). What the pane's info lines still
-defer: streaming, conversation history, remote providers, and the IDE panel.
+application). `api_key` is a row since AI-1 — it earned one the day `services/ai.py` began sending
+it, as `Authorization: Bearer …` on the `openai` dialect only, and never on `ollama`. The panel has
+no masked-entry control, so the token is an ordinary string row; nothing writes it for you, the
+presets export/import doors still refuse it in and out (§9), and it never reaches a log line. What
+the pane's info lines still
+defer: streaming, conversation history, and the IDE panel.
 
 **Themes are files.** The service (`services/theme.py`) discovers `nhsd/themes/*.json` (built-ins) and
 `~/.config/nhsd/themes/*.json` (yours; same name wins), each a flat JSON map of semantic colour names —
