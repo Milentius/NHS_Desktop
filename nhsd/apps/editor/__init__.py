@@ -61,6 +61,13 @@ SPEC = AppSpec(
     # new default, region opens at default, refuses below the new floor); the 80×24 desktop
     # case is pinned in `tests/test_registry.py` (area 80×21: the cascaded window at y=2
     # still lands fully on screen, 2 + 19 = 21, and the tiled cell keeps content ≥ 36×16).
+    # AI-2 CHUNK: the multiline composer moves the floor 15 → 16 (inline body 12 → 13; the
+    # 2-content-row `AiComposer` is a 4-row box — Textual is border-box, the `border: tall`
+    # rows live INSIDE the declared height, geometry.py:7's convention verified by row-dump).
+    # The default STAYS 76×19 by owner ruling: content 16 now EQUALS the floor — zero slack,
+    # first-use docking preserved — and that equality is PINNED by
+    # `tests/test_ai_region.py::RegionFloorsTest.test_the_default_editor_window_meets_the_floor_exactly`,
+    # so the next row added to either body fails a test instead of silently closing the dock.
     default_size=(76, 19),
     key="",  # C2 ruling R1: `ctrl+l` freed — the palette (C3), the Start menu and the tiles open it
 )

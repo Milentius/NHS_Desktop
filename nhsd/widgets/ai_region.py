@@ -26,6 +26,17 @@ range and pins exactly that sentence.
 Display honesty is the `ai_chat.py` discipline restated: model text enters as `Text` (no
 markup parsing), controls are stripped per line, and a TAB survives in the diff because a
 code review that silently eats indentation describes bytes the apply will not write.
+AI-2 added the third face of the same rule: a paste taller than the composer is NAMED on
+the status line instead of being silently cut (the `Input` it replaced kept only the first
+line — the owner's finding), and the inline door's identity rides its head Static ("AI
+inline edit · f5 closes"), which already named itself — no duplicate frame title here.
+
+Keys (AI-2): the composer carries the ruled send chord (`ctrl+g`, non-priority, composer-
+only); the region's `a`/`r`/`esc` priority bindings are EXACTLY as chunk E/F shipped them.
+The chat answer's scroll door (`ctrl+l`) lives on `AiChatPanel`, not here — and the answer
+area's printable shield is deliberately scoped to it: the same filter applied to the diff
+would strip `a`/`r` from this table while the diff holds the keyboard (owner ruling,
+docs/ai-integration.md §0k).
 """
 
 from __future__ import annotations
@@ -38,10 +49,11 @@ from rich.text import Text
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Static
 
 from nhsd.util.i18n import _
 from nhsd.util.text import fit, strip_control
+from nhsd.widgets.ai_composer import AiComposer
 
 #: The region's fixed dock width, in columns. Derived from the controls it must always
 #: display whole, not from taste: two `Button`s (min-width 16 each) plus the row margin is
@@ -50,10 +62,17 @@ from nhsd.util.text import fit, strip_control
 #: The opening FLOOR lives on the view (width budget + height budget, `apps/editor/view.py`).
 REGION_COLS = 40
 
-#: Rows the inline body needs at minimum (title 1 + instruction 3 + status 1 + diff ≥3 +
-#: the button row's FULL 3 + margins 1 = 12) — the number the view checks before opening
+#: Rows the inline body needs at minimum (title 1 + instruction 4 + status 1 + diff ≥3 +
+#: the button row's FULL 3 + margins 1 = 13) — the number the view checks before opening
 #: inline mode, so the three-row button box never lands in a row that clips its label.
-REGION_INLINE_MIN_ROWS = 12
+#: AI-2 retarget (named, strength kept): 12 → 13 as the single-line `Input` (3 rows) became
+#: the 2-content-row `AiComposer` (4 rows TOTAL — Textual is border-box, the `border: tall`
+#: rows live inside the declared height, verified by row-dump on 8.2.8; owner ruling
+#: 2026-12-19). The resulting view floor (`AI_REGION_MIN_ROWS` = 13 + 2 + `MENUBAR_ROWS`
+#: = 16) EQUALS the editor's default 76×19 window's content rows exactly — zero slack, and
+#: `tests/test_ai_region.py::RegionFloorsTest` PINS that equality (owner ruling: the next
+#: added row fails a test, not first-use docking on a default window).
+REGION_INLINE_MIN_ROWS = 13
 
 #: The three inline decisions the region answers to. `esc`/toggle-close is the VIEW's door
 #: (same keys that opened the region); the region only ever asks.
@@ -81,7 +100,9 @@ class AiRegion(Vertical):
     """The right dock: chat body (the existing `AiChatPanel`), inline body, one at a time."""
 
     class InlineSent(Message):
-        """Enter in the instruction field with a non-blank ask. The view captures + requests."""
+        """The send chord in the instruction composer with a non-blank ask (AI-2: the
+        whole multi-line buffer, stripped as B2 ruled, Enter now being a newline).
+        The view captures + requests."""
 
         def __init__(self, instruction: str) -> None:
             super().__init__()
@@ -108,7 +129,7 @@ class AiRegion(Vertical):
         height: 1fr;
     }
     /* the chat body fills the column, not the old seven rows below the text;
-       the panel's own rule says 7 — this scoped override is what restates it for the dock. */
+       the panel's own rule says 13 (AI-2) — this override is what restates it for the dock. */
     AiRegion > #region-chat > AiChatPanel {
         height: 1fr;
     }
@@ -154,7 +175,8 @@ class AiRegion(Vertical):
         yield Vertical(self._panel, id="region-chat")
         yield Vertical(
             Static(self._head_text(), id="region-inline-head"),
-            Input(placeholder=_("Describe the change…"), id="region-ask"),
+            AiComposer(id="region-ask", label=_("Describe the change…"),
+                       key_hint=_("ctrl+g sends")),
             Static("", id="region-status"),
             VerticalScroll(Static("", id="region-diff-lines"), id="region-diff"),
             Horizontal(
@@ -203,11 +225,11 @@ class AiRegion(Vertical):
 
     def _focus_active(self) -> None:
         if self._mode == MODE_CHAT:
-            prompt = self._panel.query_one_optional("#ai-prompt", Input)
+            prompt = self._panel.query_one_optional("#ai-prompt", AiComposer)
             if prompt is not None:
                 prompt.focus()
         elif self._mode == MODE_INLINE:
-            ask = self.query_one_optional("#region-ask", Input)
+            ask = self.query_one_optional("#region-ask", AiComposer)
             if ask is not None:
                 ask.focus()
 
@@ -217,8 +239,9 @@ class AiRegion(Vertical):
     # -- the inline surface ------------------------------------------------------------------
 
     def set_busy(self, busy: bool) -> None:
-        """The thinking line. While busy a second Enter asks nothing (the region is mute and
-        the view latches the request — one in-flight edit per window, unchanged from B2)."""
+        """The thinking line. While busy a second send asks nothing (the region is mute and
+        the view latches the request — one in-flight edit per window, unchanged from B2;
+        AI-2: the chord is `ctrl+g`, `Enter` is a newline)."""
         self._busy_inline = busy
         if busy:
             self.set_status(_("thinking…"))
@@ -254,8 +277,12 @@ class AiRegion(Vertical):
             button = self.query_one_optional(button_id, Button)
             if button is not None:
                 button.disabled = False
-        # the keyboard moves to the diff so a/r are live (a focused Input would eat them —
-        # typing a NEW instruction means clicking/tabbing back to the field, deliberately).
+        # the keyboard moves to the diff so a/r are live (a focused composer would eat them —
+        # typing a NEW instruction means clicking back to the field, deliberately; AI-2
+        # wording fix on the same measured fact BM2 chased down: `tab` is the desktop's
+        # window cycle, never an in-panel door — the chat door for that is `ctrl+l`).
+        # AI-2: this focus move is EXACTLY as E shipped it; the answer-area printable shield
+        # is deliberately NOT applied here, because it would strip a/r from this screen chain.
         scroll = self.query_one_optional("#region-diff", VerticalScroll)
         if scroll is not None:
             scroll.focus()
@@ -274,9 +301,9 @@ class AiRegion(Vertical):
                 button.disabled = True
 
     def take_instruction(self) -> str:
-        ask = self.query_one("#region-ask", Input)
-        value = ask.value
-        ask.value = ""
+        ask = self.query_one("#region-ask", AiComposer)
+        value = ask.text
+        ask.clear_text()
         return value
 
     def _diff_body(self, old_text: str, new_text: str) -> Text:
@@ -315,9 +342,12 @@ class AiRegion(Vertical):
     # -- keys and buttons --------------------------------------------------------------------
 
     # priority, the dialog family's answer: while the region (or any child) holds the
-    # keyboard, a/r/esc are the REGION's. A focused Input consumes its own printables first
-    # (8.2.8 removes consumed keys from every map in the chain — the P2 rule), so typing an
-    # instruction containing 'a' writes a letter, exactly like every other field here.
+    # keyboard, a/r/esc are the REGION's. A focused composer (`TextArea` since AI-2) consumes
+    # its own printables first (8.2.8 removes consumed keys from every map in the chain — the
+    # P2 rule), so typing an instruction containing 'a' writes a letter, exactly like every
+    # other field here. `escape` carries no printable and is in `TextArea`'s table not at all
+    # (measured 8.2.8), so the close door still lands from inside the composer — pinned in
+    # tests/test_ai_region.py next to the f5/f9/f12 bubble pins.
     BINDINGS = [
         Binding("a", "region_decide('apply')", _("Apply"), priority=True, show=False),
         Binding("r", "region_decide('reject')", _("Reject"), priority=True, show=False),
@@ -341,18 +371,31 @@ class AiRegion(Vertical):
         elif event.button.id == "region-reject" and self._proposal:
             self.post_message(self.RejectRequested())
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id != "region-ask" or self._busy_inline:
-            return  # blank asks and second sends while thinking are ignored (the panel rule)
-        if not event.value.strip():
+    def on_ai_composer_send_requested(self, event: AiComposer.SendRequested) -> None:
+        # The ruled chord (`ctrl+g`), landed on the inline composer. The chat panel stops
+        # its composer's events before they reach here; the identity guard is the belt (E's
+        # posture: this door answers `region-ask` and nothing else).
+        if event.composer is not self.query_one_optional("#region-ask", AiComposer):
             return
-        instruction = event.value.strip()
-        event.input.value = ""  # the ask is in flight; the field is ready for the next one
-        # The latch is set HERE, synchronously, not by the view's handler: two rapid Enters
+        value = event.composer.text
+        if self._busy_inline:
+            return  # blank asks and second sends while thinking are ignored (the panel rule)
+        if not value.strip():
+            return
+        instruction = value.strip()
+        event.composer.clear_text()  # the ask is in flight; the field is ready for the next one
+        # The latch is set HERE, synchronously, not by the view's handler: two rapid sends
         # are dispatched on this pump in order, and the second must be blocked before the
         # view has even seen the first (the view clears it on every outcome, or on decline).
         self._busy_inline = True
         self.post_message(self.InlineSent(instruction))
+
+    def on_ai_composer_pasted(self, event: AiComposer.Pasted) -> None:
+        if event.composer is not self.query_one_optional("#region-ask", AiComposer):
+            return
+        if self._busy_inline:
+            return  # the thinking line is the ask's state; the paste fact stays in the buffer
+        self.set_status(_("pasted {lines} lines · ctrl+g sends all").format(lines=event.lines))
 
     @property
     def proposal_pending(self) -> bool:

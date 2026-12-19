@@ -1,6 +1,6 @@
 # nhsd
 
-A terminal-native desktop environment for a small ARM SBC, driven over SSH. **Delivered through Phase 23 (P23)** — the reorganised P8+ roadmap is complete, and post-P23 enhancements have since shipped: the categorised **start menu** (`◆ start` at the taskbar's bottom-left) and the clock at the strip's **bottom-right**, the **two-strip layout refactor** (the hint line moved to the top bar's right section, notifications joined the clock below), the **NHS IDE** window, the editor's **word wrap** (`f2`), its **AI side region** (inline `f5` / chat `f9`, right-docked), and its **menu bar** (`f12` — File/Edit/View/AI, every item an existing action) — see the *post-P23* sections; the phase history:
+A terminal-native desktop environment for a small ARM SBC, driven over SSH. **Delivered through Phase 23 (P23)** — the reorganised P8+ roadmap is complete, and post-P23 enhancements have since shipped: the categorised **start menu** (`◆ start` at the taskbar's bottom-left) and the clock at the strip's **bottom-right**, the **two-strip layout refactor** (the hint line moved to the top bar's right section, notifications joined the clock below), the **NHS IDE** window, the editor's **word wrap** (`f2`), its **AI side region** (inline `f5` / chat `f9`, right-docked, its multi-line composers sent on `ctrl+g`), and its **menu bar** (`f12` — File/Edit/View/AI, every item an existing action) — see the *post-P23* sections; the phase history:
 the P1 window manager, the P2 services/apps and the P3 launcher (an app registry behind Textual's command
 palette on `ctrl+p`, `DesktopContext` as the one object applications receive, singleton window reuse
 handled by the window manager), the P4 file manager — bounded, paged, keyboard-driven, confined to
@@ -107,8 +107,8 @@ separate; the workspace screen is the broker between them.
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
 | Editor: go to line · find · find next/prev · replace | — | `ctrl+home` · `ctrl+f` or `ctrl+/` (C2 R5: Find reclaimed) · `ctrl+]` next · `ctrl+^` prev · `ctrl+end` (classic control bytes; literal search, no regex) |
 | Editor: spellcheck | — | live underlines when system hunspell is installed (Control Panel → Editor; dictionaries from the machine); `f8` on an underlined word asks suggestions |
-| Editor: AI region | — | `f9` toggles the chat mode of the **right-docked** region (`Insert` places the answer at the cursor — one undo; `Clear` empties it); one endpoint, either dialect (Ollama or OpenAI-compatible, Control Panel → AI → `protocol`), off until Control Panel → AI enables it; windows below the dock floor decline with a note and the layout never moves; every close lands the keyboard back on the text — no click needed to type |
-| Editor: AI inline edit | select text (or park the cursor), press `f5` | the same right-docked region switches to **inline** mode: the instruction field sends on `enter` (`esc` closes; typing while it thinks asks nothing); the answer returns in-region as a unified diff — real `Apply`/`Reject` buttons (Apply wears the same primary variant as chat's `Insert`) plus `a`/`r` keys — while the editor keeps every row. One `ctrl+z` reverses an apply; a document change since sending refuses the apply outright; markdown fences are stripped from small-model answers; after `Apply` the caret sits at the END of the applied edit with the keyboard in the text, and `Reject`/a plain close return it exactly where the send captured it. Both keys are editor-local (the IDE binds neither f5 nor this f9 shape) |
+| Editor: AI region | — | `f9` toggles the chat mode of the **right-docked** region (the multi-line composer sends on `ctrl+g` — `enter` inserts a newline; `ctrl+l` moves the keyboard to the answer so the arrows and page keys scroll it; `Insert` places the answer at the cursor — one undo; `Clear` empties it; the door names itself `AI CHAT` on its frame); one endpoint, either dialect (Ollama or OpenAI-compatible, Control Panel → AI → `protocol`), off until Control Panel → AI enables it; windows below the dock floor decline with a note and the layout never moves; every close lands the keyboard back on the text — no click needed to type |
+| Editor: AI inline edit | select text (or park the cursor), press `f5` | the same right-docked region switches to **inline** mode: the multi-line instruction composer sends on `ctrl+g` (`enter` inserts a newline, a pasted multiline ask keeps every line, `esc` closes; typing while it thinks asks nothing); the answer returns in-region as a unified diff — real `Apply`/`Reject` buttons (Apply wears the same primary variant as chat's `Insert`) plus `a`/`r` keys — while the editor keeps every row. One `ctrl+z` reverses an apply; a document change since sending refuses the apply outright; markdown fences are stripped from small-model answers; after `Apply` the caret sits at the END of the applied edit with the keyboard in the text, and `Reject`/a plain close return it exactly where the send captured it. Both keys are editor-local (the IDE binds neither f5 nor this f9 shape) |
 | Editor: menu bar | click `File` / `Edit` / `View` / `AI` in the strip below the title (outside the open sheet, or the open title again, closes it) | `f12` opens/closes — `↑`/`↓` walk entries, `←`/`→` walk menus, `enter` runs, `esc` closes (post-release, 2026-12-06; every entry runs the same action its listed chord runs — the sheet's chords are read from the app's own binding tables, never retyped; narrow windows collapse the strip to a single `Menu` chip, never a cut label; after any close the keyboard is back in the text, no click needed) |
 | Switch workspace | click a `[n]` chip in the taskbar's bottom-right cluster | `ctrl+pageup` / `ctrl+pagedown` (the classic-wire pair; C2 R2 retired the kitty-only `alt+1..9` family — the chips are the jump door now) |
 | Quit the desktop | — | `q` wherever the keyboard is the desktop's; in a terminal/editor/prompt it is a letter being typed |
@@ -376,7 +376,10 @@ Python sense — hunspell is the machine's own.
 
 And §11 Phase B1 added the **local AI chat panel**: `f9` toggles a shared panel region inside the
 editor window (`widgets/ai_chat.py` — one widget, outside both app packages by design, so the
-later IDE pane re-uses it): one prompt line, one answer area, and exactly `Insert` and `Clear`.
+later IDE pane re-uses it): one multi-line prompt composer (since 2026-12-19 it sends on
+`ctrl+g` — `enter` is a newline, and a paste keeps every line instead of being cut at the first
+one), one SCROLLABLE answer area (`ctrl+l` moves the keyboard there; arrows and page keys do the
+rest), and exactly `Insert` and `Clear`.
 The transport is `services/ai.py` — stdlib `urllib.request` to **one** endpoint, one POST, one
 complete answer (no streaming yet), run on a worker thread so the desktop never waits on a socket;
 since chunk AI-1 that endpoint can be asked in either of two dialects — `ollama` (the default:
@@ -401,7 +404,9 @@ And §11 Phase B2 opened the **inline edit** door and Phase E gave it its right 
 docks one AI region to the RIGHT of the text (`widgets/ai_region.py`, one column of
 `REGION_COLS`, outside the app package like the chat panel so the later IDE port re-uses the
 same class) with two modes — `f5` inline, `f9` chat, same key closes, `esc` closes. The
-instruction field sends on enter; the request runs on its own worker through the unchanged
+instruction composer sends on `ctrl+g` (chunk AI-2, 2026-12-19: `enter` inserts a newline and a
+pasted multiline instruction keeps every line — the old single-line field cut it at the first
+one, silently); the request runs on its own worker through the unchanged
 `services/ai.py` door (system instruction + the range framed as data, 60 s bound) while the
 editor keeps working; the answer is never inserted automatically — it lands as an in-region
 unified diff (`difflib`) with whole-labelled `Apply`/`Reject` buttons plus `a`/`r` keys while
@@ -420,7 +425,10 @@ edit (continuous flow), Reject and a plain close restore it exactly to the send-
 point. Apply is a `primary` button like `Insert` (owner: one variant per decision class), and
 `tests/test_ai_region.py::RegionKeyboardSurvivalTest` pins that after EVERY open/close/switch
 path — headless and over a real pty — the next f5/f9 still reaches the editor and printables
-still land in the buffer.
+still land in the buffer. AI-2 re-earned those pins through the new composer (f5/f9/f12/escape
+bubble from a focused `TextArea`, the raw send byte 0x07 fires the door on the wire, a terminal
+child still receives it) and added the answer-area tour: `ctrl+l` into the scroll pane, `q`
+there cannot quit the desktop, and the doors still close from inside it.
 
 Post-release (2026-12-06) the editor also grew a **menu bar**: one row under the title with
 `File` `Edit` `View` `AI`, clickable by mouse and opened by `f12` (arrows walk, enter runs,

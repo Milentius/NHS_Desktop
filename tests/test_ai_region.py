@@ -9,7 +9,8 @@ The acceptance list, by class:
   `test_opening_the_region_does_not_change_the_editor_rows` is the no-vertical-squeeze rule.
 * `RegionModesTest` — f5/f9 open, switch, and toggle-close; a switch cancels the OTHER mode's
   in-flight worker by exact group; esc closes; closing drops the parked answer.
-* `RegionInlineFlowTest` — Enter in the instruction field sends (body framed, data-blocked,
+* `RegionInlineFlowTest` — the send chord (`ctrl+g` since AI-2) in the instruction composer
+  sends (body framed, data-blocked,
   60 s bound, `options.num_predict`); capture happens AT SEND TIME (type after opening: the
   proposal still matches); keys and buttons drive the same apply/reject handlers; one undo
   reverses an apply; the revision pin refuses after any change and names the fix; reject is a
@@ -26,10 +27,21 @@ The acceptance list, by class:
   `RegionThemeVariantsTest` — Apply wears Insert's `primary`, and no region CSS hardcodes a
   colour. `RegionPtyTest.test_the_f9_f9_f9_repro_survives_the_real_wire` carries the repro
   itself over the wire.
+* Chunk AI-2 (composers, the send byte, the f9 scroll parity): `RegionComposerTest` — Enter is
+  a newline and never sends, `ctrl+g` sends the WHOLE buffer verbatim (newlines reach the
+  request body), a tall paste is named on the status line, the composer frame names the chord;
+  `RegionAnswerScrollTest` — the answer pane scrolls with the keyboard while `ctrl+l` holds it
+  there, arrival notes the door without stealing focus, the doors still close from inside it,
+  and the inline diff stays unshielded so `a`/`r` survive. `RegionPtyTest` gains the wire legs:
+  bracketed paste keeps its newlines, raw CR does NOT send, raw 0x07 DOES (both doors), f12
+  still reaches the view from the focused composer, the scroll door moves the answer viewport
+  against a LOOPBACK fake endpoint the test itself owns, `q` in the answer area cannot quit the
+  desktop, and a terminal CHILD still receives both raw bytes (the BM2 reverse pattern).
 
 B2's pure math (capture/cap/extraction/pin) and transport shapes stay theirs in
 `tests/test_ai_inline.py`; this file is the SURFACE. The endpoint is the injected-opener fake
-(real `AiService`, fake wire) — no test here sends a real request or opens a port.
+(real `AiService`, fake wire) — no test here asks a REAL service anything; the one AI-2 pty
+leg opens a loopback `http.server` the test owns and shuts it down with it.
 """
 
 from __future__ import annotations
@@ -47,14 +59,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from textual.widgets import Button, Input, Static
+from textual import events
+from textual.containers import VerticalScroll
+from textual.geometry import Region
+from textual.widgets import Button, Static
 
 from nhsd.app import NhsdApp
 from nhsd.apps.editor import view as editor_view_module
 from nhsd.apps.editor.view import AI_REGION_MIN_COLS, AI_REGION_MIN_ROWS, EditorView
 from nhsd.services import ai
 from nhsd.services.ai import AiService
-from nhsd.widgets.ai_chat import AiChatPanel
+from nhsd.widgets.ai_chat import AiAnswerScroll, AiChatPanel
+from nhsd.widgets.ai_composer import AiComposer
 from nhsd.widgets.ai_region import (
     AiRegion,
     MODE_CHAT,
@@ -139,7 +155,7 @@ class RegionCaseBase(unittest.IsolatedAsyncioTestCase):
         config.ai.base_url = base_url
 
     def _router(self, *, reply="```python\nBRAVO\n```", chat_delay=0.0, in_flight=None,
-                calls=None):
+                calls=None, gate=None):
         def opener(request, timeout=None):
             url = request.full_url
             if calls is not None:
@@ -149,6 +165,11 @@ class RegionCaseBase(unittest.IsolatedAsyncioTestCase):
             if in_flight is not None:
                 in_flight.append(threading.current_thread().name)
             try:
+                if gate is not None:
+                    # §0e's method, third application: a real Event holds the answer on the
+                    # wire until the TEST says so — no transient-state race (AI-2 note: the
+                    # old fixed sleeps could land before a slow pilot.pause noticed them).
+                    gate.wait(30.0)
                 if chat_delay:
                     time.sleep(chat_delay)
                 return io.BytesIO(json.dumps(
@@ -168,11 +189,14 @@ class RegionCaseBase(unittest.IsolatedAsyncioTestCase):
         return mock.patch.object(editor_view_module, "AiService", Injected)
 
     async def _send(self, region: AiRegion, instruction: str) -> None:
-        ask = region.query_one("#region-ask", Input)
+        # AI-2 retarget (named, mechanical): the instruction field is an `AiComposer` and the
+        # ruled door is `ctrl+g` — pressing the real chord replaces the posted `Input.Submitted`
+        # (a stronger path, same contract). Gate promises in every caller are unchanged.
+        ask = region.query_one("#region-ask", AiComposer)
         ask.focus()
         await self.pilot.pause()
-        ask.value = instruction
-        ask.post_message(Input.Submitted(ask, instruction))
+        ask.load_text(instruction)
+        await self.pilot.press("ctrl+g")
         await self.pilot.pause()
 
     async def _proposed(self, view: EditorView) -> AiRegion:
@@ -191,18 +215,60 @@ class RegionFloorsTest(RegionCaseBase):
         """AI_REGION_MIN_COLS is REGION_COLS + the WM's window minimum, not folklore: pinned
         against BOTH sources (the shell.layout/geometry discipline, third application).
         MENU BAR CHUNK retarget, by name: the ROW floor was 14 (inline body 12 + status +
-        hint); the menu strip adds ONE body row, so the pinned number is now
-        `REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS` = 15. The width floor is unchanged (the
-        strip spans the width, it steals no columns), and the WM constants it all rests on
-        are re-pinned here: `CHROME_ROWS` was NOT touched, `MINIMUM_SIZE` still (32, 8)."""
+        hint); the menu strip adds ONE body row, so the pinned number is
+        `REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS`. AI-2 RETARGET (named, strength kept):
+        the inline body grew 12 → 13 when the single-line `Input` (3 rows) became the
+        2-content-row `AiComposer` — 4 rows TOTAL, because Textual is border-box (the
+        `border: tall` rows live INSIDE the declared height; geometry.py:7's convention,
+        verified by row-dump on 8.2.8) — so the floor is 13 + 2 + 1 = 16. It EQUALS the
+        editor's default 76×19 window's content rows with ZERO slack; that equality is the
+        subject of `test_the_default_editor_window_meets_the_floor_exactly`, pinned not
+        documented (owner ruling 2026-12-19). The width floor is unchanged (the strip spans
+        the width, the composer takes no columns), and the WM constants it all rests on are
+        re-pinned here: `CHROME_ROWS` was NOT touched, `MINIMUM_SIZE` still (32, 8)."""
         from nhsd.wm.geometry import CHROME_ROWS, MINIMUM_SIZE
         from nhsd.widgets.menubar import MENUBAR_ROWS
         self.assertEqual(MINIMUM_SIZE, (32, 8), "the §14 floor moved — revisit the dock")
         self.assertEqual(CHROME_ROWS, 3, "the WM chrome row budget is global — untouched")
         self.assertEqual(MENUBAR_ROWS, 1, "the menu strip costs one body row, not more")
         self.assertEqual(REGION_COLS, 40)
+        self.assertEqual(REGION_INLINE_MIN_ROWS, 13, "AI-2's composer cost: +1 row, named")
         self.assertEqual(AI_REGION_MIN_COLS, REGION_COLS + MINIMUM_SIZE[0])  # 72
-        self.assertEqual(AI_REGION_MIN_ROWS, REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS)  # 15
+        self.assertEqual(AI_REGION_MIN_ROWS, REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS)  # 16
+
+    async def test_the_default_editor_window_meets_the_floor_exactly(self) -> None:
+        """ZERO-SLACK PIN (owner ruling 2026-12-19, "pinned, not documented"): the default
+        editor window's content-row budget EQUALS `AI_REGION_MIN_ROWS` — 76×19 outer minus
+        the WM's 3 chrome rows = 16 = 13 (body) + 2 (status+hint) + 1 (strip). The row table
+        the floor is made of (border-box, every number measured, §0k): inline body = head 1 +
+        composer 4 (2 border + 2 content) + status 1 + diff ≥3 + button box 3 + margins 1 =
+        13; the chat panel = identity border 2 + note 1 + composer 4 + answer 3 (own borders
+        inside, viewport ≥1) + button box 3 = 13. Whoever adds a row to either body fails
+        THIS test instead of silently making first-use docking decline on a default window —
+        and the behavioural half below proves the dock really opens there, unresized."""
+        from nhsd.wm.geometry import CHROME_COLS, CHROME_ROWS
+        from nhsd.apps import registry
+        spec = {a.id: a for a in registry.APPS}["editor"]
+        self.assertEqual((spec.default_size[0] - CHROME_COLS, spec.default_size[1] - CHROME_ROWS),
+                         (74, AI_REGION_MIN_ROWS),
+                         "the default window's content budget must EQUAL the dock floor "
+                         "(zero slack is the ruled shape; a drift either way is the finding)")
+        self.assertGreaterEqual(spec.default_size[0] - CHROME_COLS, AI_REGION_MIN_COLS,
+                                "and the width floor still fits it")
+        # behavioural half: open the editor WITHOUT resizing and the doors land.
+        window = await self.workspace.context.open_app("editor")
+        self.assertIsNotNone(window)
+        await self.pilot.pause()
+        await self.pilot.press("f5")
+        await self.pilot.pause()
+        record = self.workspace.window_manager.record_for_app("editor")
+        view = record.content
+        self.assertEqual(view._region.mode, MODE_INLINE,
+                         "the dock declined on the DEFAULT window — the zero-slack moved")
+        await self.pilot.press("f9")
+        self.assertEqual(view._region.mode, MODE_CHAT)
+        await self.pilot.press("f9")
+        self.assertTrue(await wait_until(lambda: view._region.mode is None, self.pilot, timeout=5))
 
     async def test_opening_always_lands_clean(self) -> None:
         """The E pump-order fix, regression-pinned: `Changed` is processed by THIS pump, the
@@ -308,9 +374,9 @@ class RegionModesTest(RegionCaseBase):
             view = await self._open_editor()
             await self.pilot.press("f9")
             panel = view._ai_panel
-            prompt = panel.query_one("#ai-prompt", Input)
-            prompt.value = "hang"
-            prompt.post_message(Input.Submitted(prompt, "hang"))
+            prompt = panel.query_one("#ai-prompt", AiComposer)  # AI-2 retarget (named, mechanical)
+            prompt.load_text("hang")
+            prompt.post_message(AiComposer.SendRequested(prompt))
             self.assertTrue(await wait_until(lambda: bool(in_flight), self.pilot, timeout=8))
             self.assertTrue(panel.busy)
             await self.pilot.press("f5")
@@ -337,7 +403,7 @@ class RegionModesTest(RegionCaseBase):
             await self.pilot.press("f5")
             await self._send(view._region, "esc me")
             self.assertTrue(await wait_until(lambda: bool(in_flight), self.pilot, timeout=8))
-            await self.pilot.press("escape")  # focus is the ask Input; the region's esc wins
+            await self.pilot.press("escape")  # focus is the ask composer; the region's esc wins
             self.assertTrue(await wait_until(lambda: view._region.mode is None,
                                              self.pilot, timeout=5))
             await self._wait_idle(view)
@@ -349,9 +415,9 @@ class RegionModesTest(RegionCaseBase):
             view = await self._open_editor()
             await self.pilot.press("f9")
             panel = view._ai_panel
-            prompt = panel.query_one("#ai-prompt", Input)
-            prompt.value = "ask"
-            prompt.post_message(Input.Submitted(prompt, "ask"))
+            prompt = panel.query_one("#ai-prompt", AiComposer)  # AI-2 retarget (named, mechanical)
+            prompt.load_text("ask")
+            prompt.post_message(AiComposer.SendRequested(prompt))
             self.assertTrue(await wait_until(lambda: panel.response_text == "```python\nBRAVO\n```",
                                              self.pilot, timeout=8))
             await self.pilot.press("f9")  # close
@@ -377,7 +443,10 @@ class RegionModesTest(RegionCaseBase):
 
 class RegionInlineFlowTest(RegionCaseBase):
 
-    async def test_enter_in_the_instruction_input_sends_the_framed_request(self) -> None:
+    async def test_send_key_in_the_instruction_composer_sends_the_framed_request(self) -> None:
+        # AI-2 retarget (named, renamed with the door it pins — the record counts it): the
+        # chord is `ctrl+g` now, Enter being the newline. Every framing/timeout/body
+        # assertion below is E's, unchanged.
         calls: list = []
         self._enable_ai()
         with self._serve(self._router(calls=calls)):
@@ -406,7 +475,8 @@ class RegionInlineFlowTest(RegionCaseBase):
                              .count("+BRAVO"), 1)
 
     async def test_capture_happens_at_send_time_not_at_open(self) -> None:
-        """E moved B2's prompt-step into the region, so the pin is taken when Enter is pressed:
+        """E moved B2's prompt-step into the region, so the pin is taken when the send chord
+        is pressed (AI-2 wording: the chord is `ctrl+g`, Enter being a newline now):
         typing AFTER opening must be inside the captured text, and the apply must NOT refuse."""
         self._enable_ai()
         with self._serve(self._router()):
@@ -419,11 +489,11 @@ class RegionInlineFlowTest(RegionCaseBase):
             drifted = view.area.text
             self.assertIn("!", drifted)
             region = view._region
-            ask = region.query_one("#region-ask", Input)
+            ask = region.query_one("#region-ask", AiComposer)  # AI-2 retarget (named, mechanical)
             ask.focus()
             await self.pilot.pause()
-            ask.value = "upper it"
-            ask.post_message(Input.Submitted(ask, "upper it"))
+            ask.load_text("upper it")
+            ask.post_message(AiComposer.SendRequested(ask))
             await self._proposed(view)
             notes = len(view.notes)
             await self.pilot.press("a")          # same key -> the shared handler
@@ -505,14 +575,26 @@ class RegionInlineFlowTest(RegionCaseBase):
                             "one ctrl+z reverses one apply")
 
     async def test_apply_refuses_after_any_change_and_names_the_fix(self) -> None:
+        # AI-2 retarget (named, strength kept, §0e's Event-gate method): the E-era wait polled
+        # the TRANSIENT busy window, and a whole round trip can land before the first poll (the
+        # two misses this chunk measured on this box: 343 s and 502 s module runs). The gate
+        # holds the answer ON THE WIRE until the drift is provably in the buffer — the refusal
+        # assertions below are E's, unchanged, and "after ANY change" is now proven against a
+        # request that is certainly still in flight.
+        in_flight: list = []
+        gate = threading.Event()
+        self.addCleanup(gate.set)  # never strand the opener thread on a failed assert
         self._enable_ai()
-        with self._serve(self._router(chat_delay=1.0)):
+        with self._serve(self._router(in_flight=in_flight, gate=gate)):
             view = await self._open_editor()
             view.area.move_cursor((1, 1))
             await self.pilot.press("f5")
             await self._send(view._region, "uppercase bravo")
-            self.assertTrue(await wait_until(lambda: view._inline_busy, self.pilot, timeout=15))
-            view.area.insert("!", (0, 0))       # drift while the request runs
+            self.assertTrue(await wait_until(lambda: bool(in_flight), self.pilot, timeout=15),
+                            "the request never reached the wire")
+            self.assertTrue(view._inline_busy, "the latch is up while the gate holds the answer")
+            view.area.insert("!", (0, 0))       # drift while the request runs (gated: certain)
+            gate.set()
             drifted = view.area.text
             region = await self._proposed(view)
             notes = len(view.notes)
@@ -525,7 +607,7 @@ class RegionInlineFlowTest(RegionCaseBase):
             self.assertFalse(region.proposal_pending, "the refusal consumed the proposal")
 
     async def test_a_typed_in_the_instruction_field_is_a_letter_not_an_apply(self) -> None:
-        # The P2 absorption rule inside the region: the focused Input eats printables, so the
+        # The P2 absorption rule inside the region: the focused composer eats printables, so the
         # priority a/r can fire only when the region holds the keyboard WITHOUT the field
         # focused — typing an instruction containing 'a' must not touch the buffer.
         self._enable_ai()
@@ -536,7 +618,7 @@ class RegionInlineFlowTest(RegionCaseBase):
             await self._send(view._region, "ask")
             await self._proposed(view)
             region = view._region
-            ask = region.query_one("#region-ask", Input)
+            ask = region.query_one("#region-ask", AiComposer)  # AI-2 retarget (named)
             ask.focus()
             await self.pilot.pause()
             held = view.area.text
@@ -579,21 +661,29 @@ class RegionInlineFlowTest(RegionCaseBase):
         self.assertFalse(view._region.proposal_pending)
 
     async def test_the_editor_keeps_working_while_the_request_runs(self) -> None:
+        # AI-2 retarget (named, strength kept): same Event-gate hardening as the refusal test —
+        # "while the request runs" is now a gated fact, not a sleep the pilot may step over.
         calls: list = []
+        in_flight: list = []
+        gate = threading.Event()
+        self.addCleanup(gate.set)
         self._enable_ai()
-        with self._serve(self._router(chat_delay=1.5, calls=calls)):
+        with self._serve(self._router(in_flight=in_flight, gate=gate, calls=calls)):
             view = await self._open_editor()
             view.area.move_cursor((0, 1))
             await self.pilot.press("f5")
             await self._send(view._region, "first")
-            self.assertTrue(await wait_until(lambda: view._inline_busy, self.pilot, timeout=10))
+            self.assertTrue(await wait_until(lambda: bool(in_flight), self.pilot, timeout=10),
+                            "the first ask never reached the wire")
+            self.assertTrue(view._inline_busy, "the latch is up while the request runs")
             await self._send(view._region, "second while busy")   # the field is mute while busy
             await self.pilot.pause()
             chats = [c for c in calls if c[0].full_url.endswith("/api/chat")]
-            self.assertEqual(len(chats), 1, "a second Enter while one runs asks nothing")
+            self.assertEqual(len(chats), 1, "a second send while one runs asks nothing")
             view.area.insert("Z", (2, 7))
             await self.pilot.pause()
             self.assertIn("charlieZ", view.area.text, "the buffer takes edits mid-request")
+            gate.set()
             await self._proposed(view)
             await self.pilot.press("r")
             await self.pilot.pause()
@@ -607,9 +697,9 @@ class RegionInlineFlowTest(RegionCaseBase):
             view = await self._open_editor()
             await self.pilot.press("f9")
             panel = view._ai_panel
-            prompt = panel.query_one("#ai-prompt", Input)
-            prompt.value = "ask"
-            prompt.post_message(Input.Submitted(prompt, "ask"))
+            prompt = panel.query_one("#ai-prompt", AiComposer)  # AI-2 retarget (named, mechanical)
+            prompt.load_text("ask")
+            prompt.post_message(AiComposer.SendRequested(prompt))
             self.assertTrue(await wait_until(lambda: panel.response_text == "A\nB",
                                              self.pilot, timeout=8))
             view.area.focus()
@@ -626,11 +716,212 @@ class RegionInlineFlowTest(RegionCaseBase):
                                              self.pilot, timeout=5), "one undo, unchanged")
 
 
+# -- the multiline composer (chunk AI-2, items 1 + 2) -----------------------------------------------
+
+
+class RegionComposerTest(RegionCaseBase):
+    """AI-2, pinned on the inline door: Enter is a newline, the ruled `ctrl+g` chord sends
+    the WHOLE buffer, a tall paste is named instead of silently cut, and the composer's own
+    frame says so (owner rulings, docs/ai-integration.md §0k)."""
+
+    async def test_enter_in_the_composer_inserts_a_newline_and_never_sends(self) -> None:
+        calls: list = []
+        self._enable_ai()
+        with self._serve(self._router(calls=calls)):
+            view = await self._open_editor()
+            await self.pilot.press("f5")
+            ask = view._region.query_one("#region-ask", AiComposer)
+            ask.focus()
+            await self.pilot.pause()
+            await self.pilot.press("f", "i", "x", "enter", "i", "t")
+            await self.pilot.pause()
+            self.assertEqual(ask.text, "fix\nit", "enter lands a newline in the buffer")
+            self.assertIsNone(view._inline, "and asks nothing (the old door is CLOSED)")
+            self.assertEqual([c for c in calls if c[0].full_url.endswith("/api/chat")], [])
+
+    async def test_ctrl_g_sends_the_multiline_instruction_verbatim(self) -> None:
+        """The full buffer crosses the seam intact — newlines kept, strip as B2 ruled — and
+        reaches the request body inside the data block, not just the message."""
+        calls: list = []
+        self._enable_ai()
+        with self._serve(self._router(calls=calls)):
+            view = await self._open_editor()
+            await self.pilot.press("f5")
+            await self._send(view._region, "make it\nbetter, please")
+            self.assertTrue(await wait_until(lambda: bool(calls), self.pilot, timeout=8))
+            request = [c for c in calls if c[0].full_url.endswith("/api/chat")][-1][0]
+            body = json.loads(request.data.decode())
+            user = [m for m in body["messages"] if m["role"] == "user"][-1]["content"]
+            self.assertIn("make it\nbetter, please", user,
+                          "the pasted/typed newline reaches the wire verbatim")
+            ask = view._region.query_one("#region-ask", AiComposer)
+            self.assertEqual(ask.text, "", "the field is ready for the next one (B2 rule)")
+
+    async def test_a_tall_paste_is_named_on_the_status_line(self) -> None:
+        """Item 1's honesty clause: the composer shows 3 rows; a taller paste says so on the
+        region's one-line machinery instead of hiding what landed (the silent `Input` cut is
+        what started this hunt)."""
+        self._enable_ai()
+        with self._serve(self._router()):
+            view = await self._open_editor()
+            await self.pilot.press("f5")
+            ask = view._region.query_one("#region-ask", AiComposer)
+            ask.focus()
+            await self.pilot.pause()
+            await ask._on_paste(events.Paste(text="a\nb\nc\nd"))
+            await self.pilot.pause()
+            self.assertEqual(ask.text, "a\nb\nc\nd")
+            status = view._region.query_one("#region-status", Static)
+            plain = status.content if isinstance(status.content, str) else status.content.plain
+            self.assertIn("pasted 4 lines", plain, f"status line: {plain!r}")
+
+    async def test_the_inline_composer_frame_names_the_send_key(self) -> None:
+        view = await self._open_editor()
+        await self.pilot.press("f5")
+        ask = view._region.query_one("#region-ask", AiComposer)
+        self.assertIn("ctrl+g", ask.border_subtitle, "discoverability on the composer itself")
+        self.assertIn("Describe the change", ask.border_title, "the blank field still reads")
+        # AI-2 review (owner task 2b): PAINT-level, not just set — the chord must actually
+        # render on the composer's own frame (its bottom border row), or discoverability is
+        # only today's accident. `render_lines` takes a crop in the WIDGET's own space (the
+        # sweep helper builds it the same way; passing the screen-offset region yields empty).
+        painted = "".join(s.text for s in ask.render_lines(
+            Region(0, 0, ask.region.width, ask.region.height)))
+        self.assertIn("ctrl+g", painted,
+                      "the send chord is painted on the composer frame, not merely set")
+
+    async def test_composer_edits_never_dirty_the_document(self) -> None:
+        """AI-2 review, owner task 3 — the NAMED pin for deviation 7. The guard at
+        `view.py on_text_area_changed` (`event.control is self.area`) is what keeps the
+        composers' bubbling `TextArea.Changed` from dirtying the DOCUMENT; the bug was found
+        live (close_window began returning False behind a dirty-veto the composer had created)
+        and a future refactor must fail THIS test, not a user's close. Both doors type and
+        paste; dirty stays False and close succeeds WITHOUT the veto — then a real document
+        edit still dirties (the guard SCOPES, it never disables)."""
+        self._enable_ai()
+        with self._serve(self._router()):
+            view = await self._open_editor()
+            # inline door: typing and a tall paste
+            await self.pilot.press("f5")
+            ask = view._region.query_one("#region-ask", AiComposer)
+            ask.focus()
+            await self.pilot.pause()
+            await self.pilot.press("t", "y", "p", "e")
+            await ask._on_paste(events.Paste(text="a\nb\nc\nd"))
+            await self.pilot.pause()
+            self.assertFalse(view.dirty, "composer typing must not dirty the document")
+            # chat door: typing
+            await self.pilot.press("f9")
+            prompt = view._ai_panel.query_one("#ai-prompt", AiComposer)
+            prompt.focus()
+            await self.pilot.pause()
+            await self.pilot.press("c", "h", "a", "t")
+            await self.pilot.pause()
+            self.assertFalse(view.dirty, "the chat composer must not dirty it either")
+            self.assertFalse(view._ai_panel.busy, "and none of it asked the model anything")
+            # the live regression, pinned: close succeeds, no dirty-veto dialog
+            record = self.workspace.window_manager.record_for_app("editor")
+            self.assertTrue(self.workspace.close_window(record),
+                            "no dirty-veto may rise from composer edits (deviation 7)")
+            # control half: a REAL document edit still dirties through the same handler
+            view2 = await self._open_editor(name="dirty-ctl.txt")
+            view2.area.focus()
+            await self.pilot.pause()
+            await self.pilot.press("x")
+            await self.pilot.pause()
+            self.assertTrue(view2.dirty, "the guard scopes the document's own Changed, "
+                                         "it does not silence it")
+
+
+# -- the f9 answer viewport (chunk AI-2, item 3) -----------------------------------------------------
+
+
+class RegionAnswerScrollTest(RegionCaseBase):
+    """The parity fix, on the real desktop: the answer pane scrolls with the keyboard while
+    it holds it (`ctrl+l` door, owner ruling), printables there cannot reach the desktop's
+    priority `q`, and every close door still lands from inside it. The inline diff keeps its
+    own posture — the shield is NOT shared, or `a`/`r` would be stripped from the region's
+    table while the diff holds the keyboard."""
+
+    async def test_the_arrival_note_names_the_scroll_door_when_it_is_needed(self) -> None:
+        """Owner condition E: feedback without focus theft — the keyboard STAYS in the
+        composer, and the note line says the answer landed and how to reach it."""
+        self._enable_ai()
+        with self._serve(self._router(reply="\n".join(f"row {n}" for n in range(40)))):
+            view = await self._open_editor()
+            await self.pilot.press("f9")
+            panel = view._ai_panel
+            await self.pilot.pause()  # show_mode's deferred focus lands on the composer (P4)
+            prompt = panel.query_one("#ai-prompt", AiComposer)
+            prompt.load_text("ask")
+            await self.pilot.press("ctrl+g")
+            self.assertTrue(
+                await wait_until(lambda: panel.response_text.startswith("row 0"),
+                                 self.pilot, timeout=8), "the answer never landed")
+            self.assertIsInstance(self.app.focused, AiComposer, "no auto-focus on arrival")
+            self.assertEqual(panel.note_kind, "ready")
+            note = panel.query_one("#ai-note", Static)
+            plain = note.content if isinstance(note.content, str) else note.content.plain
+            self.assertIn("ctrl+l", plain, f"arrival note: {plain!r}")
+
+    async def test_scroll_keys_move_the_answer_viewport_and_the_doors_still_close(self) -> None:
+        self._enable_ai()
+        with self._serve(self._router(reply="\n".join(f"row {n}" for n in range(80)))):
+            view = await self._open_editor()
+            await self.pilot.press("f9")
+            panel = view._ai_panel
+            await self.pilot.pause()  # show_mode's deferred focus lands on the composer (P4)
+            prompt = panel.query_one("#ai-prompt", AiComposer)
+            prompt.load_text("ask")
+            await self.pilot.press("ctrl+g")
+            self.assertTrue(
+                await wait_until(lambda: panel.response_text.startswith("row 0"),
+                                 self.pilot, timeout=8), "the answer never landed")
+            await self.pilot.press("ctrl+l")
+            await self.pilot.pause()
+            answer = panel.query_one("#ai-answer", AiAnswerScroll)
+            self.assertIs(self.app.focused, answer)
+            await self.pilot.press("pagedown")
+            await self.pilot.pause()
+            self.assertGreater(answer.scroll_y, 0, "the answer viewport moves")
+            await self.pilot.press("f5")  # the toggle still reaches the view from inside the pane
+            await self.pilot.pause()
+            self.assertEqual(view._region.mode, MODE_INLINE)
+            await self.pilot.press("f9")
+            await self.pilot.pause()
+            self.assertEqual(view._region.mode, MODE_CHAT)
+            await self.pilot.press("escape")  # and the close door, from wherever the keyboard sits
+            await self.pilot.pause()
+            self.assertTrue(await wait_until(lambda: view._region.mode is None,
+                                             self.pilot, timeout=5))
+
+    async def test_the_diff_is_not_the_shielded_pane(self) -> None:
+        """Owner condition B, structural: the printable shield is scoped to the CHAT answer.
+        The inline diff stays a plain `VerticalScroll`, so the region's priority `a`/`r` keep
+        resolving while it holds the keyboard (Apply/Reject by key is pinned behaviourally in
+        RegionInlineFlowTest)."""
+        view = await self._open_editor()
+        await self.pilot.press("f5")
+        diff = view._region.query_one("#region-diff")
+        self.assertIs(type(diff), VerticalScroll,
+                      "the diff is the framework container, unshielded — a/r must survive")
+        self.assertNotIsInstance(diff, AiAnswerScroll)
+
+
 # -- the blank-control regression (the owner's screenshot) ------------------------------------------
 
 
 def _visible_text(widget) -> tuple[int, str]:
-    """The widget's painted strip TEXT clipped by every ancestor region — what shows."""
+    """The widget's painted strip TEXT clipped by every ancestor region — what shows.
+
+    AI-2 retarget (named, strength kept): the per-row read moved from `render_line` to
+    `render_lines` because `TextArea.render_line` is the DOCUMENT seam (it returns content
+    lines only — the same stylizing door `EditorTextArea` extends — and 8.2.8 paints the
+    frame in the styles cache above it). The composer's border/title therefore only appear
+    through `render_lines`, which is also what the compositor itself consumes. `Button` and
+    `Static` strips are identical either way; every assertion the sweep makes is unchanged.
+    """
+    from textual.geometry import Region
     rect = widget.region
     x0, y0, x1, y1 = rect.x, rect.y, rect.right, rect.bottom
     node = widget
@@ -644,12 +935,12 @@ def _visible_text(widget) -> tuple[int, str]:
     w, h = max(x1 - x0, 0), max(y1 - y0, 0)
     out: list[str] = []
     if w and h:
-        for row in range(h):
-            try:
-                strip = widget.render_line(y0 - rect.y + row)
-            except Exception:  # noqa: BLE001 - unmounted/transient widgets have nothing to paint
-                break
-            out.append(strip.text[x0 - rect.x:(x0 - rect.x) + w])
+        try:
+            strips = widget.render_lines(Region(0, 0, rect.width, rect.height))
+        except Exception:  # noqa: BLE001 - unmounted/transient widgets have nothing to paint
+            return w, ""
+        for row in range(y0 - rect.y, min(y0 - rect.y + h, len(strips))):
+            out.append(strips[row].text[x0 - rect.x:(x0 - rect.x) + w])
     return w, "".join(out)
 
 
@@ -658,7 +949,11 @@ class RegionLabelsTest(RegionCaseBase):
     structural cause of the owner's screenshot (Button boxes in height-1 rows) stays dead."""
 
     #: The window shapes the floors admit: bare minimum, comfortable, generous.
-    SWEEP = ((AI_REGION_MIN_COLS + 4, 18), (AI_REGION_MIN_COLS + 4, 22), (96, 22), (130, 26))
+    #: AI-2 retarget (named, strength kept): the first rung follows the floor — the inline
+    #: body grew 12 → 13 rows with the multi-line composer, so the bare-minimum window is
+    #: (AI_REGION_MIN_ROWS 16 + CHROME_ROWS 3) = 19 outer rows, the same relationship the
+    #: 15 + 3 = 18 rung carried before. The sweep still starts AT the floor.
+    SWEEP = ((AI_REGION_MIN_COLS + 4, 19), (AI_REGION_MIN_COLS + 4, 22), (96, 22), (130, 26))
 
     async def _sweep(self, mode: str) -> None:
         for i, (cols, rows) in enumerate(self.SWEEP, start=1):
@@ -682,10 +977,11 @@ class RegionLabelsTest(RegionCaseBase):
                 self.assertIn(text, painted.replace(" ", ""),
                               f"{wid} painted {painted!r} without its label at {cols}x{rows}")
             ask_id = "#region-ask" if mode == MODE_INLINE else "#ai-prompt"
-            field = region.query_one(ask_id, Input)
+            field = region.query_one(ask_id, AiComposer)
             width, painted = _visible_text(field)
             self.assertGreater(width, 0)
-            # the field's own label is its placeholder (B1 rule: an empty field still reads);
+            # the field's own label rides its frame now (AI-2: `TextArea` has no placeholder —
+            # `border_title` carries the same words; B1 rule kept: an empty field still reads);
             # the mode head is its OWN Static, checked separately, never conflated.
             self.assertIn("Askthelocalmodel" if mode == MODE_CHAT else "Describethechange",
                           painted.replace(" ", ""),
@@ -707,7 +1003,7 @@ class RegionLabelsTest(RegionCaseBase):
     async def test_the_inline_button_row_owns_a_whole_button_box(self) -> None:
         view = await self._open_editor()
         record = self.workspace.window_manager.record_for_app("editor")
-        self._size_window(record, AI_REGION_MIN_COLS + 4, 18)
+        self._size_window(record, AI_REGION_MIN_COLS + 4, 19)  # AI-2: floor rung (16 + 3)
         await self.pilot.pause()
         await self.pilot.press("f5")
         row = view._region.query_one("#region-buttons")
@@ -778,6 +1074,21 @@ class RegionKeyboardSurvivalTest(RegionCaseBase):
             await self.pilot.press("escape")  # the region holds the keyboard; its esc wins
             await self._assert_closed_and_alive(view, key, mode)
 
+    async def test_the_toggle_closes_from_the_answer_area_too(self) -> None:
+        """AI-2 (owner condition D): the new focus destination must not strand the keyboard.
+        f9 → `ctrl+l` into the answer → f9 closes → the shared restore lands the keyboard in
+        the text, the key reopens, and printables type (the full survival tour from the new
+        widget)."""
+        view = await self._open_editor()
+        await self.pilot.press("f9")
+        panel = view._ai_panel
+        await self.pilot.pause()  # the open rule lands the keyboard on the composer (P4)
+        await self.pilot.press("ctrl+l")
+        await self.pilot.pause()
+        self.assertIs(self.app.focused, panel.query_one("#ai-answer", AiAnswerScroll))
+        await self.pilot.press("f9")
+        await self._assert_closed_and_alive(view, "f9", MODE_CHAT)
+
     async def test_the_floor_shrink_close_runs_the_same_restore(self) -> None:
         """A resize below the floor closes the dock through the shared door — the keyboard
         must be in the text afterwards, not lost with the hidden prompt."""
@@ -802,7 +1113,7 @@ class RegionKeyboardSurvivalTest(RegionCaseBase):
         await self.pilot.press("f5")
         await self.pilot.press("f9")  # switch inline -> chat
         self.assertEqual(view._region.mode, MODE_CHAT)
-        prompt = view._ai_panel.query_one("#ai-prompt", Input)
+        prompt = view._ai_panel.query_one("#ai-prompt", AiComposer)  # AI-2 retarget (named)
         self.assertTrue(await wait_until(lambda: self.app.focused is prompt,
                                          self.pilot, timeout=5),
                         "after a switch the field must take keys with no click (open rule)")
@@ -810,7 +1121,7 @@ class RegionKeyboardSurvivalTest(RegionCaseBase):
         await self._assert_closed_and_alive(view, "f9", MODE_CHAT)
         await self.pilot.press("f9")
         await self.pilot.press("f5")  # switch the other way
-        ask = view._region.query_one("#region-ask", Input)
+        ask = view._region.query_one("#region-ask", AiComposer)  # AI-2 retarget (named)
         self.assertTrue(await wait_until(lambda: self.app.focused is ask,
                                          self.pilot, timeout=5),
                         "chat -> inline switch lands on the ask field")
@@ -1214,6 +1525,214 @@ class RegionPtyTest(unittest.TestCase):
             self.assertTrue(session.wait_for_text(b"QZalpha", 15.0),
                             "typing after the f9-close did not reach the document")
             self.assertNotIn(b"Traceback", bytes(session.out), "no crash crossed the wire")
+            session.write(b"\x11")                        # ctrl+q
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline and session.child.poll() is None:
+                session.pump(0.2)
+            self.assertEqual(session.child.poll(), 0, "the session exited clean")
+        finally:
+            session.close()
+
+    # -- AI-2 legs: the composer, the send byte, the scroll door, the child reverse pin ------
+
+    def test_the_multiline_composer_and_the_send_byte_survive_the_real_wire(self) -> None:
+        """Items 1 + 2 ON THE WIRE (TERM=xterm, real LinuxDriver): a bracketed paste keeps
+        every newline into the composer (the `Input` truncation this chunk exists to kill),
+        a tall paste is NAMED, a raw CR (plain Enter) does NOT send (the BM2 reverse pin, now
+        for the composer), and the raw send byte 0x07 (ctrl+g) DOES — both doors, observed
+        through the disabled-assistant sentence that only a real send paints. The f9 frame
+        title `AI CHAT` (item 4) must also reach the wire."""
+        root = Path(tempfile.mkdtemp(prefix="nhsd-pty-composer-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        sample = root / "wire.txt"
+        sample.write_text(SAMPLE, encoding="utf-8")
+        session = _PtyNhsd(root)
+        try:
+            self.assertTrue(session.wait_for(b"\x1b[?1049h", 30.0), "desktop never painted")
+            session.pump(1.5)
+            session.write(b"\x10")                        # ctrl+p palette
+            self.assertTrue(session.wait_for(b"Search", 15.0), "palette never painted")
+            session.write(b"editor\r")
+            session.pump(2.0)
+            session.write(b"\x0f")                        # ctrl+o open
+            self.assertTrue(session.wait_for(b"Open file", 15.0), "open prompt never painted")
+            session.write(str(sample).encode() + b"\r")
+            self.assertTrue(session.wait_for(b"alpha", 20.0), "the file never painted")
+            session.write(b"\x1b[1;6H")                   # tile (the E floor)
+            session.pump(1.0)
+            # inline door
+            session.write(b"\x1b[15~")
+            self.assertTrue(session.wait_for(b"AI inline edit", 15.0), "f5 did not open inline")
+            session.write(b"keep ")
+            session.write(b"\x1b[200~one\ntwo\nthree\nfour\x1b[201~")  # bracketed paste
+            self.assertTrue(session.wait_for_text(b"pasted 4 lines", 15.0),
+                            "the tall paste was not announced on the status line")
+            self.assertTrue(session.wait_for_text(b"three", 10.0),
+                            "the pasted lines did not reach the composer (the old truncation)")
+            # the reverse pin: a raw CR (Enter) must NOT send — the only send-observable here
+            # is the disabled-assistant sentence, which nothing else paints
+            session.out.clear()
+            session.write(b"\r")
+            session.pump(1.5)
+            self.assertNotIn(b"AI is off", bytes(session.out),
+                             "plain Enter fired the send door (it must insert a newline)")
+            # the send byte: raw 0x07 (ctrl+g) — BM2's proven classic arrival, this door now
+            session.write(b"\x07")
+            self.assertTrue(session.wait_for_text(b"AI is off", 15.0),
+                            "raw 0x07 did not fire the inline send door")
+            # f12 (raw ESC[24~) still reaches the VIEW from inside the focused composer (rule D)
+            session.out.clear()
+            session.write(b"\x1b[24~")
+            self.assertTrue(session.wait_for_text(b"File", 15.0),
+                            "raw ESC[24~ from the composer did not open the menu sheet")
+            session.write(b"\x1b")                        # close the sheet
+            session.pump(0.6)
+            session.write(b"\x1b")                        # close the region (esc from composer)
+            session.pump(0.6)
+            # chat door: f9, and the frame identity on the wire
+            session.out.clear()
+            session.write(b"\x1b[20~")
+            self.assertTrue(session.wait_for_text(b"AI CHAT", 15.0),
+                            "raw ESC[20~ opened chat without the frame identity (item 4)")
+            session.write(b"why\r")
+            session.pump(1.0)
+            session.out.clear()
+            session.write(b"\x07")
+            self.assertTrue(session.wait_for_text(b"AI is off", 15.0),
+                            "raw 0x07 did not fire the CHAT send door")
+            # healthy afterwards: esc closes, typing reaches the document, clean exit
+            session.write(b"\x1b")
+            session.pump(0.6)
+            session.out.clear()
+            session.write(b"QZ")
+            self.assertTrue(session.wait_for_text(b"QZalpha", 15.0),
+                            "typing after the close did not reach the document")
+            self.assertNotIn(b"Traceback", bytes(session.out), "no crash crossed the wire")
+            session.write(b"\x11")                        # ctrl+q
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline and session.child.poll() is None:
+                session.pump(0.2)
+            self.assertEqual(session.child.poll(), 0, "the session exited clean")
+        finally:
+            session.close()
+
+    def test_the_answer_scroll_door_survives_the_real_wire(self) -> None:
+        """Item 3 ON THE WIRE, end to end against a LOOPBACK fake endpoint (the test owns the
+        server; no real Ollama is touched — `OllamaLiveTest` stays untouched): the answer
+        lands, `ctrl+l` (raw 0x0C) moves the keyboard to the answer area, raw pagedown
+        (`ESC[6~`) moves the viewport so the answer's tail paints, and `q` typed there does
+        NOT quit the desktop (the printable shield, live)."""
+        import http.server
+        import threading as _threading
+
+        answer = "\n".join([f"row {n}" for n in range(40)] + ["TAILLINE-OF-THE-ANSWER"])
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - http.server's name
+                body = b'{"models": [{"name": "q:1"}]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):  # noqa: N802
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                payload = json.dumps(
+                    {"message": {"role": "assistant", "content": answer}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):  # silent
+                pass
+
+        root = Path(tempfile.mkdtemp(prefix="nhsd-pty-scroll-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        sample = root / "wire.txt"
+        sample.write_text(SAMPLE, encoding="utf-8")
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = _threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        config_dir = root / "config" / "nhsd"
+        config_dir.mkdir(parents=True)
+        (config_dir / "config.json").write_text(json.dumps({"ai": {
+            "enabled": True, "base_url": f"http://127.0.0.1:{port}", "model": "q:1",
+        }}), encoding="utf-8")
+        session = _PtyNhsd(root)
+        try:
+            self.assertTrue(session.wait_for(b"\x1b[?1049h", 30.0), "desktop never painted")
+            session.pump(1.5)
+            session.write(b"\x10")
+            self.assertTrue(session.wait_for(b"Search", 15.0), "palette never painted")
+            session.write(b"editor\r")
+            session.pump(2.0)
+            session.write(b"\x0f")
+            self.assertTrue(session.wait_for(b"Open file", 15.0), "open prompt never painted")
+            session.write(str(sample).encode() + b"\r")
+            self.assertTrue(session.wait_for(b"alpha", 20.0), "the file never painted")
+            session.write(b"\x1b[1;6H")
+            session.pump(1.0)
+            session.write(b"\x1b[20~")                     # f9
+            self.assertTrue(session.wait_for_text(b"AI CHAT", 15.0), "chat never opened")
+            session.write(b"ask me")
+            session.write(b"\x07")                         # ctrl+g — the send byte
+            self.assertTrue(session.wait_for_text(b"row 0", 30.0), "the answer head never painted")
+            session.out.clear()
+            session.write(b"\x0c")                         # ctrl+l — the scroll door
+            session.pump(0.6)
+            for _ in range(6):
+                session.write(b"\x1b[6~")                  # pagedown
+                session.pump(0.3)
+            self.assertTrue(session.wait_for_text(b"TAILLINE-OF-THE-ANSWER", 15.0),
+                            "the answer viewport never moved on the wire (the parity gap)")
+            session.write(b"q")                            # the quit door, typed there
+            session.pump(1.0)
+            self.assertIsNone(session.child.poll(), "q in the answer area quit the desktop")
+            session.write(b"\x1b[20~")                     # f9 closes (still reaches the view)
+            session.pump(0.8)
+            session.out.clear()
+            session.write(b"QZ")
+            self.assertTrue(session.wait_for_text(b"QZalpha", 15.0),
+                            "typing after the close did not reach the document")
+            session.write(b"\x11")                         # ctrl+q still quits
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline and session.child.poll() is None:
+                session.pump(0.2)
+            self.assertEqual(session.child.poll(), 0, "the session exited clean")
+        finally:
+            session.close()
+
+    def test_the_ai_chords_reach_a_terminal_child(self) -> None:
+        """The BM2 reverse pattern for AI-2's keys: both chords are composer-local, so a
+        PTY child keeps its bytes. Open a terminal window, `cat` into a file, write raw
+        0x07 and 0x0C, and the FILE must receive them — the desktop consumed nothing."""
+        root = Path(tempfile.mkdtemp(prefix="nhsd-pty-child-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        marker = root / "bytes.bin"
+        session = _PtyNhsd(root)
+        try:
+            self.assertTrue(session.wait_for(b"\x1b[?1049h", 30.0), "desktop never painted")
+            session.pump(1.5)
+            session.write(b"\x14")                        # ctrl+t — the terminal rail
+            self.assertTrue(session.wait_for(b"$", 20.0) or session.wait_for(b"#", 5.0),
+                            "the terminal child never answered a prompt")
+            session.write(f"cat > {marker}\r".encode())
+            session.pump(1.0)
+            session.write(b"\x07\x0c")                    # the two AI chords, raw
+            session.pump(0.5)
+            session.write(b"\x04")                        # ctrl+d — EOF
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                session.pump(0.3)
+                if marker.exists() and marker.stat().st_size >= 2:
+                    break
+            self.assertEqual(marker.read_bytes(), b"\x07\x0c",
+                             "the desktop stole bytes the PTY child needs")
             session.write(b"\x11")                        # ctrl+q
             deadline = time.monotonic() + 15.0
             while time.monotonic() < deadline and session.child.poll() is None:

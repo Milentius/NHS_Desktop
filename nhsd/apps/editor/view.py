@@ -263,11 +263,14 @@ CLEAN_MARK = "[green]○ " + _("saved") + "[/green]"
 #     layer's own content minimum (32, `wm/geometry.MINIMUM_SIZE` — §14's 32×8, imported HERE
 #     as an arithmetic constant by the same no-cycle rule `shell.layout` follows) for the
 #     editor that remains. Below the sum, opening refuses and the layout never moves.
-#   * height: `REGION_INLINE_MIN_ROWS` (12 — the inline body, including the button row's FULL
-#     three rows: clipping a Button into a one-row band is the blank-control defect, measured
-#     in the E investigation) plus the status+hint pair the column shares the view with.
-# 72×14 is reachable inside §14's 80×24 desktop floor: a near-maximised window at the minimum
-# screen still docks, and every window the WM lets you build can too.
+#   * height: `REGION_INLINE_MIN_ROWS` (13 since AI-2 — the inline body, including the button
+#     row's FULL three rows: clipping a Button into a one-row band is the blank-control defect,
+#     measured in the E investigation; AI-2's multi-line composer cost +1, named in
+#     widgets/ai_region.py) plus the status+hint pair the column shares the view with.
+# 72×16 is reachable inside §14's 80×24 desktop floor — and EQUALS the editor's default
+# 76×19 window's content rows exactly (19 − CHROME_ROWS 3): zero slack, owner-ruled and
+# PINNED by `tests/test_ai_region.py::RegionFloorsTest`, so the next body row fails a test
+# instead of silently breaking first-use docking on a default window.
 
 #: The WM's window-content minimum (§14's 32×8, literally `wm/geometry.MINIMUM_SIZE[0]`),
 #: restated as a bare number because apps must not import the WM at scale — the two spellings
@@ -552,8 +555,10 @@ class EditorView(Vertical):
         # bubbles from the focused text area to this view like the wrap toggle and the search chords.
         Binding("f8", "spell_suggest", _("Spelling")),
         # §11 Phase B1: the AI chat panel, app-local exactly like f2/f8. `TextArea` binds f6/f7
-        # and the focused `Input` in the panel consumes only printables (function keys bubble —
-        # the same measured 8.2.8 behaviour f2/f8 ride), no desktop chord owns f9 (workspace
+        # and the focused composer in the panel (an `AiComposer` since AI-2) consumes only its
+        # own table — f5/f9/f12/escape are not in it, so the doors bubble like f2/f8 always did
+        # (re-measured 8.2.8 for the new widget, pinned headless and on a real pty). No desktop
+        # chord owns f9 (workspace
         # bindings are ctrl/alt/tab families), and the IDE's f9 *Check* lives inside the IDE view:
         # two apps, two windows, one key each, no competition. No menu bar, no new window class:
         # the panel is a region of this window (§2: the editor stays at three files, the widget
@@ -828,6 +833,11 @@ class EditorView(Vertical):
     # -- the dirty flag (§11 P6: visible, and never silently discarded) -----------------
 
     def on_text_area_changed(self, event) -> None:
+        # AI-2: the AI composers are `TextArea`s too and their `Changed` bubbles INTO this
+        # handler — the dirty flag is a fact about the DOCUMENT (8.2.8 carries the sender as
+        # `control`; the IDE routes the same way, apps/ide/view.py:1042-1045).
+        if event.control is not self.area:
+            return
         # §11 Phase A: the buffer moved — any in-flight verdict describes text that no longer
         # exists, ours or a load's. The revision bump (before the loading guard: a chunked feed
         # mutates too) is the gate the spell worker re-checks before painting spans; typing then
@@ -1821,8 +1831,9 @@ class EditorView(Vertical):
     # -- §11 Phase B1: local AI chat panel (docs/ai-integration.md §0c) ----------------------
     #
     # `f9` toggles the shared `AiChatPanel` region; the network drive lives on this view's
-    # workers and the widget stays presentation (`widgets/ai_chat.py`): enter → `Submitted` →
-    # exclusive `editor-ai` worker → `asyncio.to_thread(service.chat, …)`, so no socket is ever
+    # workers and the widget stays presentation (`widgets/ai_chat.py`): the ruled `ctrl+g`
+    # chord (AI-2) → `Submitted` → exclusive `editor-ai` worker →
+    # `asyncio.to_thread(service.chat, …)`, so no socket is ever
     # touched from the loop; the answer returns through `set_response` and every failure is one
     # `set_note` line. `Insert` is the view's job: one `TextArea.insert` through the same edit
     # door typing uses (one undo step, dirty flag, revision bump), so the undo machine stays
@@ -1847,7 +1858,8 @@ class EditorView(Vertical):
     # -- §11 Phase B1/E: the AI region, chat mode -----------------------------------------------
     #
     # f9 docks the region RIGHT of the text and switches it to chat mode; the body is the
-    # unchanged `AiChatPanel` instance (enter → `Submitted` → exclusive `editor-ai` worker →
+    # unchanged `AiChatPanel` instance (the ruled `ctrl+g` chord, AI-2 → `Submitted` →
+    # exclusive `editor-ai` worker →
     # `asyncio.to_thread(service.chat, …)`; the answer → `set_response`; failures → one note
     # line; `Insert` → the host-side cursor placement, one undo). What E changed is WHERE the
     # panel lives (a docked column that steals columns, not rows) and the mode latch that
@@ -1990,7 +2002,8 @@ class EditorView(Vertical):
     def action_inline_ai(self) -> None:
         """f5 — inline mode: open, switch to, or (same key) close the region. The CAPTURE
         happens at SEND time (`on_ai_region_inline_sent`): opening the dock is not a claim
-        about the buffer, pressing Enter is (E moved B2's prompt-step into the region)."""
+        about the buffer, pressing the send chord is (E moved B2's prompt-step into the
+        region; AI-2 moved the chord from Enter to `ctrl+g`, Enter being a newline now)."""
         if self._loading or self._replacing or self._torn_down:
             return  # mid chunked-load or mid replace: coordinates are not stable (§P6)
         if isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
@@ -2220,9 +2233,10 @@ class EditorView(Vertical):
 
     # -- §11 Phase B2/E: inline AI edits, in the right-docked region ----------------------------
     #
-    # f5 opens the dock in inline mode (toggle: same key closes); Enter in the region's
-    # instruction field CAPTURES + PINS at that moment (E moved B2's prompt-step into the
-    # region — the modal PromptScreen and the fullscreen AiReviewScreen are retired), the
+    # f5 opens the dock in inline mode (toggle: same key closes); the ruled send chord
+    # (`ctrl+g` since AI-2) in the region's multi-line composer CAPTURES + PINS at that
+    # moment (E moved B2's prompt-step into the region — the modal PromptScreen and the
+    # fullscreen AiReviewScreen are retired), the
     # request runs on its own exclusive worker through the unchanged transport door, and the
     # unified diff paints IN-REGION with real Apply/Reject buttons plus a/r keys while the
     # region holds the keyboard. Both key and button post the SAME message into the SAME
@@ -2270,7 +2284,7 @@ class EditorView(Vertical):
             region.set_busy(False)
 
     def on_ai_region_inline_sent(self, event: AiRegion.InlineSent) -> None:
-        """Enter in the region's field: capture, pin, request — all AT SEND TIME.
+        """The send chord in the region's composer: capture, pin, request — AT SEND TIME.
 
         The capture rule is B2's, untouched (selection exact; collapsed cursor line ±
         `ai.inline_context_lines`; 4000-char cut with the end coordinate cut alongside).

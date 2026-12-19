@@ -7,6 +7,103 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## Post-release feature — AI-2: multiline AI composers, the `ctrl+g` send door, the f9 scroll parity, panel identity (2026-12-19)
+
+* **What landed.** The owner's four hand-verify findings from AI-1, in order, plus the
+  paste-honesty clause. (1) **Both AI composers are multi-line now.** `widgets/ai_composer.py`
+  (new, shared): `AiComposer(TextArea)`, 2 content rows in a 4-row box — Textual is border-box,
+  the `border: tall` rows live INSIDE the declared height (geometry.py:7, re-verified by
+  row-dump). The root cause was measured at the venv source: 8.2.8's `Input._on_paste` keeps
+  only `event.text.splitlines()[0]` — a pasted multiline ask lost everything after the first
+  newline, silently. `TextArea` inserts the whole text; `enter` inserts a newline; a paste taller
+  than the box is NAMED on the panel's note line / the region's status line
+  (`pasted {lines} lines · ctrl+g sends all`) instead of hiding. (2) **The send chord is
+  `ctrl+g` (0x07 BEL), owner-ruled after the full key inventory** — modified Enter does not exist
+  on the classic wire (C2 deferred; BM2's raw-CR negative stands), alt doors are banned,
+  `ctrl+s` is the editor's own save here, `ctrl+backslash` was REJECTED on the owner's
+  measurement (0x1C is the pty default VQUIT and `apps/terminal/surface.py` encodes it
+  deliberately — a termios special no BINDINGS-table enumeration can see; the recorded rule for
+  the next inventory), `ctrl+b` is tmux's prefix (the product's own `run-tmux` wrapper would
+  swallow it). `ctrl+g` is decoder-named with no alias fold, claimed by no table in this window's
+  chain (bashrc's app-local comment door is the only nhsd claim — the BM2 coexistence model), and
+  BM2 already pty-proved the byte arrives. Bound on the composer, NON-priority: it answers only
+  while the composer holds the keyboard. (3) **The f9 answer scrolls.** `AiAnswerScroll
+  (VerticalScroll)` wraps `#ai-response` (the f5 diff's class — the old answer was a plain
+  `Static` and never COULD scroll: a capability gap, not a bindings gap), `ctrl+l` (owner ruling:
+  dedicated toggle door, NOT tab — the desktop cycles windows with it — and NOT auto-focus) moves
+  the keyboard composer↔answer both ways; the pane's `check_consume_key` consumes printables so
+  the desktop's priority `q` cannot fire while it holds the keyboard (the terminal surface's
+  contract, the vim-`:wq` precedent), scoped to the CHAT answer ONLY — the same filter on the
+  inline diff would strip the region's `a`/`r`; the diff stays a plain `VerticalScroll` (pinned
+  structurally). Focus is visible via the input affordance (`border: tall $border-blurred` →
+  `:focus` `border: tall $border` — theme tokens, zero rows); arrival feedback rides the note
+  line (`answered · ctrl+l scrolls`) without focus theft. (4) **The doors name themselves:** the
+  f9 panel wears `AI CHAT` as `border_title` on a `border: round $primary` frame (the repo's own
+  pattern — paints on existing rules, never as a text row, no colour literals); the f5 door's
+  identity rides its EXISTING head Static (`AI inline edit · f5 closes`, kept verbatim) — one
+  mechanism per door, no duplicate.
+* **Row budget, every constant named, border-box honest:** `AI_PANEL_MIN_ROWS`/`PANEL_ROWS`
+  8 → 13 (frame 2 + note 1 + composer 4 + answer 3 + buttons 3), `REGION_INLINE_MIN_ROWS`
+  12 → 13 (composer +1), `AI_REGION_MIN_ROWS` derived 15 → **16** — which EQUALS the editor's
+  default 76×19 window's content rows: ZERO slack, and the equality is PINNED not documented
+  (`RegionFloorsTest.test_the_default_editor_window_meets_the_floor_exactly`, arithmetic +
+  behavioural on an unresized window — owner ruling: the next added row fails a test, not
+  first-use docking). `REGION_COLS`, `AI_PANEL_MIN_COLS`, `CHROME_ROWS`, `MINIMUM_SIZE`, the
+  registry default: untouched; no rows were clawed from the diff/answer viewports or the
+  three-row button boxes (owner clause).
+* **Integration facts measured here (each pinned):** 8.2.8 messages carry no public `.sender`
+  (the IDE's `.control` precedent) — the composer's messages carry their widget; `TextArea.Changed`
+  BUBBLES, so the view's dirty handler is now scoped to the document area (`event.control is
+  self.area`) or composer typing would dirty the buffer; `TextArea.render_line` is the document
+  seam (the label sweep reads `render_lines` for frames now); `max_scroll_y` is stale inside the
+  handler that grew the content (the arrival note compares lines to `content_region.height`);
+  animated `scroll_home` leaves an asymptotic float residual (arrival uses `animate=False`).
+* **Ground rule D, proven both ways:** the focused composer consumes its own table — including
+  `f6`/`f7` (the BM2 collision class; the editor binds neither) — and `f5`/`f9`/`f12`/`escape`
+  still bubble, headless AND over a real pty; the negative legs (document focused, modal up,
+  terminal child) are pinned too. Key-help derivation (C4 R3): composer-local bindings are
+  outside `table(NhsdApp, WorkspaceScreen)`; `test_wm`/`test_survival` run green, no retarget.
+* **Retargets (all NAMED, none deleted, none weakened):** the brief's "UNCHANGED" pins could not
+  stay literally unchanged where they query `#ai-prompt` as an `Input` — impossible by
+  construction once item 1 lands; the owner's own ~1197 precedent (mechanical type/query/
+  submit-path only, every assertion intact) was applied at every such site, each commented. The
+  submit test RENAMED `test_enter_submits_…` → `test_send_key_submits_…` (the only name change);
+  `RegionFloorsTest` grew the literal `REGION_INLINE_MIN_ROWS == 13` pin, `RegionLabelsTest.SWEEP`
+  first rung 18 → 19 with the floor, `test_menubar.py` and `test_registry.py` floor docstrings
+  re-derived (the registry's "dock opens on a default window" promise STANDS as written). The two
+  original `RegionPtyTest` methods are byte-identical. Untouched as ruled: `nhsd/app.py`,
+  `tools/wizard.py`, `tests/test_wizard.py`, `nhsd/settings.py` (no schema field — the mirror
+  guard never fired), `OllamaLiveTest`, `services/ai.py`, the hint line + `test_menubar.py` hint
+  pins (left together, said why: the line already clips at the desktop-minimum width — the AI
+  doors sit in the clipped tail — so discoverability rides the composer frame, the note line, and
+  the README).
+* **Tests.** `tests/test_ai.py` 76 → 88 (+12, 1 renamed), `tests/test_ai_region.py` 41 → 53
+  (+12: the zero-slack pin, `RegionComposerTest` 4, `RegionAnswerScrollTest` 3, survival +1,
+  pty +3 — the multiline composer + send byte + f12-from-composer + `AI CHAT` on the wire, the
+  scroll door + q-shield against a test-owned LOOPBACK endpoint, and the BM2 reverse pin: raw
+  0x07/0x0C land in a terminal CHILD's file, the desktop steals nothing). Targeted totals on the
+  final tree (session env): `test_ai` 88 OK / `test_ai_region` 53 OK / `test_ai_inline` 25 OK /
+  `test_i18n` 41 OK / `test_menubar` 33 OK / `test_architecture` 66 OK / `test_wm` 105 OK /
+  `test_keymap` 38 OK / `test_editor` 62 OK / `test_bashrcview` 63 OK / `test_settings_app` OK /
+  `test_registry` 31 OK and `test_survival` 37 OK under `env -u NO_COLOR -u FORCE_COLOR -u
+  COLORTERM` (both classes fail in-session ONLY on the recorded NO_COLOR terminal-render defect).
+  Two E-era in-region tests were hardened to §0e's threading.Event gate (named, strength kept)
+  after the transient-busy-window race was measured on this box. Full suite: awaits the owner's
+  idle+alone go-ahead (predicted 2739 + 24 = 2763).
+* **A product finding outside this chunk (recorded, unfixed, not this chunk's file set), with
+  the suite-of-record wording stated exactly:** the SUITE OF RECORD remains **2739 OK
+  (skipped=1)** under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM` — unchanged by this chunk's
+  measurement. A fresh session-env run of `266fd34` (the builder shell carries `NO_COLOR=1`)
+  came back `Ran 2739 tests — FAILED (failures=8, errors=37, skipped=1)` — that is a
+  REPRODUCTION of the defect below, not a baseline and not a suite of record: the count matched
+  the record and every failing class passes standalone under `env -u NO_COLOR -u FORCE_COLOR -u
+  COLORTERM`. The crash is real and product-side: the desktop
+  booted with `NO_COLOR=1` raises `AttributeError: 'NoneType' object has no attribute 'color'`
+  inside Textual 8.2.8's `filter.py:monochrome_style` when a TERMINAL window renders (the
+  surface's render path hands the nocolor filter a `None` style). This advances
+  `~/team/cards/NO_COLOR-render-crash.md` from needs-repro to REPRODUCED (blast-radius mapping
+  stays with the card). Left to its own lane: AI-2 touches no terminal file.
+
 ## Post-release feature — AI-1: the second provider dialect (`ai.protocol`), and `api_key` earns its row (2026-12-18)
 
 * **What landed.** Chunk AI-1, owner-briefed — one field, one branch, no new stack. `AiSettings`

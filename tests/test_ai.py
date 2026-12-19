@@ -53,7 +53,9 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from textual.widgets import Button, Input, Static
+from textual import events
+from textual.geometry import Region
+from textual.widgets import Button, Static
 
 from nhsd.app import NhsdApp
 from nhsd.apps.editor import view as editor_view_module
@@ -68,7 +70,8 @@ from nhsd.services.ai import (
     AiErrorKind,
 )
 from nhsd.settings import AiSettings, overrides_of, validate
-from nhsd.widgets.ai_chat import AiChatPanel
+from nhsd.widgets.ai_chat import AiAnswerScroll, AiChatPanel
+from nhsd.widgets.ai_composer import AiComposer
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
 from tests.helpers import close_nhsd_handlers, wait_until
 from tests.test_editor import desktop_env  # the editor suite's own throwaway-XDG recipe
@@ -1004,7 +1007,10 @@ class AiPanelWidgetTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_surface_is_prompt_response_and_exactly_two_buttons(self):
         _, _, panel, _ = await self._mount()
-        self.assertIsNotNone(panel.query_one("#ai-prompt", Input))
+        # AI-2 retarget (named, strength kept): the prompt became a multi-line `AiComposer`
+        # by construction (the brief's item 1), so the surface query follows the widget;
+        # every assertion itself is unchanged.
+        self.assertIsNotNone(panel.query_one("#ai-prompt", AiComposer))
         self.assertIsNotNone(panel.query_one("#ai-response", Static))
         buttons = list(panel.query(Button))
         self.assertEqual(len(buttons), 2, "exactly Insert and Clear — no third control")
@@ -1012,21 +1018,67 @@ class AiPanelWidgetTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({str(button.label) for button in buttons}, {"Insert", "Clear"})
 
     async def test_blank_prompt_posts_nothing_and_busy_ignores_submits(self):
+        # AI-2 retarget (named, strength kept): the submit door moved from `enter` (now a
+        # newline — pinned by test_enter_inserts_a_newline_and_never_submits) to the ruled
+        # `ctrl+g` chord. Both gates — blank never posts, busy never queues — are the same
+        # assertions on the new door.
         _, pilot, panel, seen = await self._mount()
         await pilot.press("space", "space")  # a whitespace-only question
-        await pilot.press("enter")
+        await pilot.press("ctrl+g")
         await pilot.pause()
         self.assertEqual(seen, [], "an all-blank prompt asks nothing of the model")
         panel.set_busy(True)
         await pilot.press("q")
-        await pilot.press("enter")
+        await pilot.press("ctrl+g")
         await pilot.pause()
         self.assertEqual(seen, [], "a submit while busy is ignored, never queued")
 
-    async def test_enter_submits_insert_posts_and_clear_empties(self):
+    async def test_enter_inserts_a_newline_and_never_submits(self):
+        """AI-2 item 1, the closed door: Enter is a newline now — the old `Input` contract
+        (enter submits) must NOT survive, and nothing may post while typing multi-line."""
+        _, pilot, panel, seen = await self._mount()
+        await pilot.press("a", "enter", "b")
+        await pilot.pause()
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        self.assertEqual(prompt.text, "a\nb", "enter lands a newline in the buffer")
+        self.assertEqual(seen, [], "and asks nothing of the model")
+
+    async def test_multiline_paste_lands_intact_and_says_so(self):
+        """The owner's finding, pinned at the widget: 8.2.8's `Input._on_paste` kept only
+        `splitlines()[0]` — a pasted multiline ask lost everything after the first newline,
+        silently. The composer keeps every line, and a paste taller than the 3 visible rows
+        is NAMED on the note line (AI-2's honesty clause)."""
+        _, pilot, panel, seen = await self._mount()
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        prompt.focus()
+        await pilot.pause()
+        await prompt._on_paste(events.Paste(text="one\ntwo\nthree\nfour"))
+        await pilot.pause()
+        self.assertEqual(prompt.text, "one\ntwo\nthree\nfour", "no newline is lost")
+        self.assertEqual(panel.note_kind, "pasted", "the overflow says so, never silently")
+        await pilot.press("ctrl+g")
+        await pilot.pause()
+        self.assertEqual(seen, [("submitted", "one\ntwo\nthree\nfour")],
+                         "the send posts the WHOLE buffer verbatim")
+
+    async def test_a_paste_that_fits_the_box_is_not_announced(self):
+        """Honesty is about what the composer cannot SHOW (3 rows), not about every paste."""
+        _, pilot, panel, _ = await self._mount()
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        prompt.focus()
+        await pilot.pause()
+        await prompt._on_paste(events.Paste(text="one\ntwo"))
+        await pilot.pause()
+        self.assertEqual(prompt.text, "one\ntwo")
+        self.assertEqual(panel.note_kind, "", "fits the box: nothing to announce")
+
+    async def test_send_key_submits_insert_posts_and_clear_empties(self):
+        # AI-2 retarget (named, renamed with the door it pins, strength kept): the submit
+        # chord is `ctrl+g` now (owner ruling; `enter` belongs to the newline), and the
+        # submit carries the whole buffer. Insert/Clear promises are untouched.
         _, pilot, panel, seen = await self._mount()
         await pilot.press("h", "i")
-        await pilot.press("enter")
+        await pilot.press("ctrl+g")
         await pilot.pause()
         self.assertEqual(seen, [("submitted", "hi")])
         panel.set_response("answer")
@@ -1064,6 +1116,93 @@ class AiPanelWidgetTest(unittest.IsolatedAsyncioTestCase):
         note = panel.query_one("#ai-note", Static)
         plain = note.content if isinstance(note.content, str) else note.content.plain
         self.assertNotIn("\n", plain, "the why-line is one line by construction (§9/§14)")
+
+    async def test_the_answer_pane_scrolls_with_the_keys_it_always_lacked(self):
+        """AI-2 item 3 (ground rule B): the answer used to be a bare `Static` — it could
+        never scroll, by CONSTRUCTION, not by missing bindings. It now lives inside an
+        `AiAnswerScroll` (the f5 diff's class), and while that holds the keyboard
+        up/down/pageup/pagedown/home/end move the viewport — no mouse assumed."""
+        _, pilot, panel, _ = await self._mount()
+        panel.set_response("\n".join(f"line {n}" for n in range(1, 61)))
+        await pilot.pause()
+        answer = panel.query_one("#ai-answer", AiAnswerScroll)
+        answer.focus()
+        await pilot.pause()
+        await pilot.press("pagedown")
+        await pilot.pause()
+        self.assertGreater(answer.scroll_y, 0, "pagedown moves the answer viewport")
+        moved = answer.scroll_y
+        await pilot.press("down")
+        await pilot.pause()
+        self.assertGreater(answer.scroll_y, moved, "single-row stepping too")
+        await pilot.press("home")
+        await pilot.pause()
+        self.assertEqual(answer.scroll_y, 0, "home returns to the top")
+
+    async def test_a_new_answer_starts_at_its_top(self):
+        """The scroll viewport's honest arrival: a fresh answer never opens mid-old-answer."""
+        _, pilot, panel, _ = await self._mount()
+        panel.set_response("\n".join(f"a{n}" for n in range(40)))
+        await pilot.pause()
+        answer = panel.query_one("#ai-answer", AiAnswerScroll)
+        answer.focus()
+        await pilot.press("end")
+        await pilot.pause()
+        self.assertGreater(answer.scroll_y, 0)
+        panel.set_response("fresh\nanswer")
+        await pilot.pause()
+        self.assertEqual(answer.scroll_y, 0, "the next answer lands at its top")
+
+    async def test_ctrl_l_toggles_the_keyboard_between_composer_and_answer(self):
+        """The ruled scroll door (owner ruling 2026-12-19): a dedicated key, NOT tab (the
+        desktop cycles windows with it), NOT auto-focus (the composer stays home). Both
+        directions, inside the panel subtree only."""
+        app, pilot, panel, _ = await self._mount()
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        answer = panel.query_one("#ai-answer", AiAnswerScroll)
+        self.assertIs(app.focused, prompt, "the composer is home")
+        await pilot.press("ctrl+l")
+        await pilot.pause()
+        self.assertIs(app.focused, answer, "ctrl+l moves the keyboard to the answer")
+        await pilot.press("ctrl+l")
+        await pilot.pause()
+        self.assertIs(app.focused, prompt, "and back again")
+
+    async def test_the_answer_area_consumes_printables_and_no_chords(self):
+        """The shield's contract (terminal-surface precedent, `check_consume_key`): printables
+        are consumed (so the desktop's priority `q` cannot fire — pinned live in
+        `tests/test_ai.py::AiPanelDesktopTest.test_typing_in_the_answer_area_cannot_quit_the_desktop`),
+        and every chord the doors ride is NOT consumed: escape closes, f5/f9/f12 reach the
+        view, ctrl+l itself toggles back."""
+        _, _, panel, _ = await self._mount()
+        answer = panel.query_one("#ai-answer", AiAnswerScroll)
+        self.assertTrue(answer.can_focus, "the door needs a focusable pane (Static can_focus is False)")
+        self.assertTrue(answer.check_consume_key("q", "q"))
+        self.assertTrue(answer.check_consume_key("a", "a"))
+        self.assertFalse(answer.check_consume_key("escape", None))
+        self.assertFalse(answer.check_consume_key("f9", None))
+        self.assertFalse(answer.check_consume_key("f12", None))
+        self.assertFalse(answer.check_consume_key("ctrl+l", None))
+        self.assertFalse(answer.check_consume_key("ctrl+g", None))
+
+    async def test_the_doors_frame_names_the_surface_and_the_keys(self):
+        """Item 4 + the discoverability ruling: the f9 panel wears `AI CHAT` on its frame
+        (`border_title` — paints on existing rules, no text row, theme tokens only), and the
+        composer's own frame names the send chord and the scroll door (subtitle row)."""
+        _, _, panel, _ = await self._mount()
+        self.assertEqual(panel.border_title, "AI CHAT")
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        self.assertIn("ctrl+g", prompt.border_subtitle)
+        self.assertIn("ctrl+l", prompt.border_subtitle)
+        self.assertIn("Ask the local", prompt.border_title,
+                      "the blank field still reads (the label rule, now on the frame)")
+        # AI-2 review (owner task 2b): paint-level — the chords must actually render on the
+        # composer's frame, so discoverability is enforced, not merely shipped. `render_lines`
+        # wants a crop in the widget's own space (origin 0,0), not the screen-offset region.
+        painted = "".join(s.text for s in prompt.render_lines(
+            Region(0, 0, prompt.region.width, prompt.region.height)))
+        self.assertIn("ctrl+g", painted, "the send chord is PAINTED on the composer frame")
+        self.assertIn("ctrl+l", painted, "and so is the scroll door")
 
 
 # -- the editor through the real desktop ------------------------------------------------------------
@@ -1180,19 +1319,138 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(view._region.display)
         await self.pilot.press("f9")
         panel = await self._panel()
-        self.assertIsNotNone(panel.query_one("#ai-prompt", Input))
+        # AI-2 retarget (named, mechanical only): the prompt is an `AiComposer` by
+        # construction (item 1); the toggle assertions themselves are UNCHANGED.
+        self.assertIsNotNone(panel.query_one("#ai-prompt", AiComposer))
         await self.pilot.press("f9")
         self.assertTrue(await wait_until(lambda: view._region.mode is None, self.pilot, timeout=5))
         self.assertFalse(view._region.display, "the same key that opened the region closes it")
 
     async def test_f9_from_inside_the_prompt_field_still_toggles(self) -> None:
-        """The focused `Input` consumes printables only; f9 bubbles like f2/f8 do (the claim)."""
+        """The focused composer (`TextArea` table: arrows, ctrl chords, f6/f7 — NOT f9)
+        consumes its own keys only; f9 bubbles like f2/f8 do (the claim, AI-2 re-pinned
+        against the new widget: the chord set that bubbles is unchanged for the doors)."""
         view = await self._open_editor()
         await self.pilot.press("f9")
         panel = await self._panel()
-        self.assertIs(self.app.focused, panel.query_one("#ai-prompt", Input))
+        self.assertIs(self.app.focused, panel.query_one("#ai-prompt", AiComposer))
         await self.pilot.press("f9")
         self.assertTrue(await wait_until(lambda: view._region.mode is None, self.pilot, timeout=5))
+
+    async def test_the_send_key_is_composer_only_and_modal_safe(self) -> None:
+        """The ruling's negative legs, headless (owner condition 1): with the editor TextArea
+        focused the chord answers NOTHING in this window's chain (the view binds no ctrl+g;
+        bashrc's comment door lives in another window's tree — the chain cannot reach it from
+        here), and with a modal up the chord must not post the composer's buffer behind it."""
+        calls: list = []
+        self._enable_ai(model="q:1", base_url="http://ollama.test")
+        with self._serve(self._router(calls=calls)):
+            view = await self._open_editor()
+            await self.pilot.press("f9")
+            panel = await self._panel()
+            prompt = panel.query_one("#ai-prompt", AiComposer)
+            prompt.load_text("ask from the document")
+            view.area.focus()
+            await self.pilot.pause()
+            await self.pilot.press("ctrl+g")
+            await self.pilot.pause()
+            self.assertFalse(panel.busy, "the chord is composer-only (owner ruling)")
+            self.assertEqual([u for u in calls if u.endswith("/api/chat")], [],
+                             "no chat request left the window (document focused)")
+            # modal leg: the find prompt goes up (a different screen — the view leaves the
+            # chain), the chord inside it must not send behind the modal
+            await self.pilot.press("ctrl+f")
+            await self.pilot.pause()
+            self.assertIsInstance(self.app.screen, PromptScreen, "the find modal is up")
+            await self.pilot.press("ctrl+g")
+            await self.pilot.pause()
+            self.assertFalse(panel.busy, "a modal up: nothing sends behind it")
+            await self.pilot.press("escape")
+            await self.pilot.pause()
+            self.assertNotIsInstance(self.app.screen, (PromptScreen, ChoiceScreen),
+                                     "back on the desktop screen")
+
+    async def test_the_doors_still_reach_the_view_from_inside_the_composer(self) -> None:
+        """Ground rule D, headless: a focused `TextArea` consumes its own table (f6/f7
+        included — the BM2 collision class, and the editor binds neither), but f5/f9/f12/
+        escape are not in it. Every door lands, from the composer AND from the answer area
+        after `ctrl+l` — and the keyboard survives the whole tour."""
+        view = await self._open_editor()
+        await self.pilot.press("f9")
+        panel = await self._panel()
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        self.assertIsInstance(self.app.focused, AiComposer)
+        await self.pilot.press("f12")  # menu door, from inside the composer
+        await self.pilot.pause()
+        self.assertTrue(view._menubar.is_open, "f12 reached the view from the focused composer")
+        await self.pilot.press("f12")  # close it again
+        await self.pilot.pause()
+        self.assertFalse(view._menubar.is_open)
+        # F's menu-close hand-back lands the keyboard on the TEXT (ruling, not accident) —
+        # `ctrl+l` is composer-local, so the tour re-enters the composer first (the same
+        # composer-only posture pinned by test_the_send_key_is_composer_only_and_modal_safe).
+        prompt.focus()
+        await self.pilot.pause()
+        await self.pilot.press("ctrl+l")  # keyboard to the answer area
+        await self.pilot.pause()
+        answer = panel.query_one("#ai-answer", AiAnswerScroll)
+        self.assertIs(self.app.focused, answer)
+        await self.pilot.press("f5")  # switch modes from the answer area
+        await self.pilot.pause()
+        self.assertEqual(view._region.mode, "inline")
+        await self.pilot.press("f9")  # and back
+        await self.pilot.pause()
+        self.assertEqual(view._region.mode, "chat")
+        await self.pilot.press("escape")  # the region's close door, from wherever the keyboard is
+        await self.pilot.pause()
+        self.assertTrue(await wait_until(lambda: view._region.mode is None, self.pilot, timeout=5))
+        self.assertIs(self.app.focused, view.area, "the shared restore still lands the keyboard")
+
+    async def test_typing_in_the_answer_area_cannot_quit_the_desktop(self) -> None:
+        """The shield, live on the real desktop: `NhsdApp` binds `q` PRIORITY, and a focused
+        plain scroll container hands it the keyboard (Helios measured this on 8.2.8 — the
+        vim-`:wq` hazard `apps/terminal/surface.py` documents). `AiAnswerScroll` consumes
+        printables, so `q` there must be inert: the desktop lives, the region stays open,
+        the letter reaches no document."""
+        self._enable_ai(model="q:1", base_url="http://ollama.test")
+        with self._serve(self._router(reply="A\nB")):
+            view = await self._open_editor()
+            await self.pilot.press("f9")
+            panel = await self._panel()
+            prompt = panel.query_one("#ai-prompt", AiComposer)
+            prompt.load_text("ask")
+            await self.pilot.press("ctrl+g")
+            self.assertTrue(
+                await wait_until(lambda: panel.response_text == "A\nB", self.pilot, timeout=8),
+                "the answer never landed")
+            await self.pilot.press("ctrl+l")
+            await self.pilot.pause()
+            text_before = view.area.text
+            await self.pilot.press("q")
+            await self.pilot.press("a")
+            await self.pilot.pause()
+            self.assertFalse(self.app._exit, "q in the answer area must not quit the desktop")
+            self.assertEqual(view._region.mode, "chat", "and the region stays open")
+            self.assertEqual(view.area.text, text_before, "the letters reach no document")
+            await self.pilot.press("ctrl+l")  # back to the composer
+            await self.pilot.pause()
+            self.assertIs(self.app.focused, prompt)
+
+    async def test_both_doors_name_themselves(self) -> None:
+        """Item 4 on the desktop: the f9 panel wears `AI CHAT` on its frame; the f5 body's
+        identity rides its head Static ('AI inline edit · f5 closes'), which already named
+        itself — one mechanism per door, no duplicate, no chrome rows (the split and its
+        reasons are recorded in docs/ai-integration.md §0k)."""
+        view = await self._open_editor()
+        await self.pilot.press("f9")
+        panel = await self._panel()
+        self.assertEqual(panel.border_title, "AI CHAT")
+        await self.pilot.press("f5")
+        await self.pilot.pause()
+        head = view._region.query_one("#region-inline-head", Static)
+        plain = head.content if isinstance(head.content, str) else head.content.plain
+        self.assertIn("AI inline edit", plain)
+        self.assertIn("f5 closes", plain, "the close hint stays on the head line")
 
     async def test_the_prompt_regains_focus_when_clicked_back_after_clicking_the_text(self) -> None:
         """The owner's report, pinned: f9 → click away to the text → click the prompt back → type;
@@ -1210,7 +1468,11 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
         view = await self._open_editor()
         await self.pilot.press("f9")
         panel = await self._panel()
-        prompt = panel.query_one("#ai-prompt", Input)
+        # AI-2 retarget (NAMED, per the owner's ruling — same class as the B1→E and menu-bar
+        # retargets): the prompt is an `AiComposer` by construction, so the query and the
+        # buffer read follow the widget. Every promise here — click-away, click-back, typed
+        # characters landing in the prompt, nothing leaking into the document — is unchanged.
+        prompt = panel.query_one("#ai-prompt", AiComposer)
         self.assertIs(self.app.focused, prompt, "f9 puts the keyboard in the prompt")
         # click away into the document: focus legitimately leaves the prompt for the text area.
         self.assertTrue(await self.pilot.click(view.area, offset=(10, 1)))
@@ -1227,7 +1489,7 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
         # the behaviour the owner actually wants: what he types now goes into the prompt.
         await self.pilot.press("s", "o", "s")
         await self.pilot.pause()
-        self.assertEqual(prompt.value, "sos", "the typed characters land in the prompt")
+        self.assertEqual(prompt.text, "sos", "the typed characters land in the prompt")
         self.assertNotIn(
             "sos", view.area.text, "and none of them leak into the document behind the panel"
         )
@@ -1319,9 +1581,11 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
             view = await self._open_editor(original)
             await self.pilot.press("f9")
             panel = await self._panel()
-            prompt = panel.query_one("#ai-prompt", Input)
-            prompt.value = "split here"
-            prompt.post_message(Input.Submitted(prompt, "split here"))
+            # AI-2 retarget (named, mechanical): composer type + the ruled send door; every
+            # promise below (answer lands, insert at character offsets, one undo) unchanged.
+            prompt = panel.query_one("#ai-prompt", AiComposer)
+            prompt.load_text("split here")
+            prompt.post_message(AiComposer.SendRequested(prompt))
             self.assertTrue(
                 await wait_until(lambda: panel.response_text == "A\nB", self.pilot, timeout=8),
                 "the answer never reached the panel",
@@ -1338,7 +1602,8 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(view.dirty, "an insert dirties exactly like typing")
             # The keyboard goes back to the document before the undo — ctrl+z is the TextArea's
-            # own chord, and while the panel's Input holds focus it edits the prompt, not the buffer.
+            # own chord, and while the panel's composer holds focus it edits the prompt, not
+            # the buffer (AI-2: `Input` → `AiComposer`, same claim, same chord table).
             view.area.focus()
             await self.pilot.pause()
             await self.pilot.press("ctrl+z")
@@ -1354,13 +1619,13 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
             view = await self._open_editor()
             await self.pilot.press("f9")
             panel = await self._panel()
-            prompt = panel.query_one("#ai-prompt", Input)
-            prompt.value = "ask once"
-            prompt.post_message(Input.Submitted(prompt, "ask once"))
+            prompt = panel.query_one("#ai-prompt", AiComposer)
+            prompt.load_text("ask once")
+            prompt.post_message(AiComposer.SendRequested(prompt))  # AI-2 retarget (named)
             self.assertTrue(
                 await wait_until(lambda: panel.busy, self.pilot, timeout=5), "busy never showed"
             )
-            prompt.post_message(Input.Submitted(prompt, "ask twice"))  # while the first runs
+            prompt.post_message(AiComposer.SendRequested(prompt))  # while the first runs
             await self.pilot.pause()
             chats = [url for url in calls if url.endswith("/api/chat")]
             self.assertEqual(len(chats), 1, "a second submit while busy asks nothing new")
@@ -1375,9 +1640,9 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
             view = await self._open_editor()
             await self.pilot.press("f9")
             panel = await self._panel()
-            prompt = panel.query_one("#ai-prompt", Input)
-            prompt.value = "ask"
-            prompt.post_message(Input.Submitted(prompt, "ask"))
+            prompt = panel.query_one("#ai-prompt", AiComposer)  # AI-2 retarget (named)
+            prompt.load_text("ask")
+            prompt.post_message(AiComposer.SendRequested(prompt))
             await self.pilot.pause()
             await self.pilot.press("f9")  # toggle closed mid-request
             self.assertTrue(await wait_until(lambda: view._region.mode is None,
@@ -1402,9 +1667,9 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
             view = await self._open_editor("clean buffer\n")
             await self.pilot.press("f9")
             panel = await self._panel()
-            prompt = panel.query_one("#ai-prompt", Input)
-            prompt.value = "hang please"
-            prompt.post_message(Input.Submitted(prompt, "hang please"))
+            prompt = panel.query_one("#ai-prompt", AiComposer)  # AI-2 retarget (named)
+            prompt.load_text("hang please")
+            prompt.post_message(AiComposer.SendRequested(prompt))
             self.assertTrue(
                 await wait_until(lambda: bool(in_flight), self.pilot, timeout=5),
                 "the request thread never started",
@@ -1440,9 +1705,9 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
             view = await self._open_editor("notes\n")
             await self.pilot.press("f9")
             panel = await self._panel()
-            prompt = panel.query_one("#ai-prompt", Input)
-            prompt.value = canary_prompt
-            prompt.post_message(Input.Submitted(prompt, canary_prompt))
+            prompt = panel.query_one("#ai-prompt", AiComposer)  # AI-2 retarget (named)
+            prompt.load_text(canary_prompt)
+            prompt.post_message(AiComposer.SendRequested(prompt))
             self.assertTrue(
                 await wait_until(lambda: panel.response_text == canary_answer, self.pilot, timeout=8)
             )

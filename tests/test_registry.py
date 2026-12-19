@@ -164,10 +164,14 @@ class RegistryShapeTest(unittest.TestCase):
         `(72, 20)` — wide enough for `ls -l`/`git status` output not to wrap and tall enough to
         keep a prompt above the scrollback — and §11 Phase B1 sized `editor` for its AI panel,
         which §11 Phase E re-audited for the right-dock: the floor is
-        `AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS` = 72×15 (`REGION_COLS` 40 + §14's 32-wide
-        window minimum, and the inline body's whole-button-box 12 + status/hint + the MENU BAR
-        CHUNK's one strip row), and the default adds a margin over it — 76×18 pre-strip,
-        **76×19** now (the strip is one more body row; `tests/test_menubar.py` measures that
+        `AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS` = 72×16 (`REGION_COLS` 40 + §14's 32-wide
+        window minimum, and the inline body's whole-button-box 13 — AI-2's multiline composer
+        +1 — + status/hint + the MENU BAR
+        CHUNK's one strip row), and the default meets it EXACTLY — 76×18 pre-strip,
+        **76×19** now (the strip is one more body row; AI-2's composer grew the floor to 16,
+        so the default's 16 content rows now meet it with ZERO slack — the equality is PINNED
+        by `tests/test_ai_region.py::RegionFloorsTest.test_the_default_editor_window_meets_the_floor_exactly`;
+        `tests/test_menubar.py` measures that
         the text area still gets its 13 rows and the dock opens on a default window), so the
         docked region — inline `f5` and chat `f9` in one column — opens on
         a default window instead of declining on first use (measured in `tests/test_ai_region.py`).
@@ -426,7 +430,8 @@ class SpecGeometryTest(DesktopAppTest):
         """§11 Phase B1's per-app defaults through the real registry door (100×30 desktop —
         roomy, so this proves the numbers themselves, not a clamp): terminal (72, 20) and
         §11 Phase E's re-audited editor, +1 row for the MENU BAR CHUNK strip = (76, 19) —
-        the right-dock floor (72×15) plus margin, so f5/f9 open the region on a DEFAULT
+        the right-dock floor (72×16, AI-2's arithmetic) with the rows EQUAL — zero slack, the
+        equality pinned by `tests/test_ai_region.py::RegionFloorsTest` — so f5/f9 open the region on a DEFAULT
         window instead of declining — and the cascade keeps both windows whole inside the
         layer. Content for the editor is (74, 16): the strip row is accounted inside the view,
         not against the WM's chrome."""

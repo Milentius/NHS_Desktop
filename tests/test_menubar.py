@@ -172,10 +172,11 @@ class MenuCaseBase(unittest.IsolatedAsyncioTestCase):
 class MenuBarGeometryTest(MenuCaseBase):
 
     def test_the_floor_arithmetic_lands_where_the_derivation_says(self) -> None:
-        """Re-derived from the live post-E/F tree, not remembered: 12 (inline body with the
-        whole button box) + 2 (status + hint) + 1 (the strip) = 15 view rows; the width floor
-        is the UNCHANGED 40 + 32; and the WM constants the floor rests on are re-pinned here
-        precisely because this chunk was NOT allowed to move them."""
+        """Re-derived from the live post-E/F tree, not remembered: 13 (inline body with the
+        whole button box, AI-2's multiline composer included — 12 before it) + 2 (status +
+        hint) + 1 (the strip) = 16 view rows; the width floor is the UNCHANGED 40 + 32; and
+        the WM constants the floor rests on are re-pinned here precisely because this chunk
+        was NOT allowed to move them."""
         from nhsd.wm.geometry import CHROME_COLS, CHROME_ROWS, DEFAULT_SIZE, MINIMUM_SIZE
         from nhsd.widgets.ai_region import REGION_COLS, REGION_INLINE_MIN_ROWS
         self.assertEqual((MINIMUM_SIZE, CHROME_ROWS, CHROME_COLS), ((32, 8), 3, 2),
@@ -183,14 +184,20 @@ class MenuBarGeometryTest(MenuCaseBase):
         self.assertEqual(DEFAULT_SIZE, (48, 12), "the WM default belongs to geometry.py")
         self.assertEqual(MENUBAR_ROWS, 1)
         self.assertEqual(AI_REGION_MIN_COLS, REGION_COLS + 32)   # 72, unchanged
-        self.assertEqual(AI_REGION_MIN_ROWS, REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS)  # 15
+        self.assertEqual(AI_REGION_MIN_ROWS, REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS)  # 16
 
     async def test_the_strip_paints_exactly_one_row_at_the_default(self) -> None:
         view = await self._open_editor(cols=76, rows=19)
         bar = view._menubar
         self.assertEqual(bar.region.height, 1, "the menu strip costs one row, never two")
         self.assertEqual(view.content_size, (74, 16),
-                         "the (76, 19) default answers 74×16 view content: floor 15 + margin 1")
+                         "the (76, 19) default answers 74×16 view content")
+        # AI-2 note (named, prose only — the assertions are unchanged): the dock floor grew
+        # 15 → 16 with the multiline composer, so this default window's 16 content rows now
+        # MEET it exactly (zero slack, owner ruling — the equality is pinned by
+        # RegionFloorsTest.test_the_default_editor_window_meets_the_floor_exactly and the dock
+        # still opens here on first use). The strip itself, which is what this test owns, never
+        # needed the dock's rows.
 
     async def test_the_text_area_keeps_its_thirteen_rows(self) -> None:
         """THE justify-for-the-default-question, measured: pre-strip the (76,18) default gave

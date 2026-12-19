@@ -1,62 +1,90 @@
-"""`AiChatPanel` — the shared local-AI chat region (§11 Phase B1).
+"""`AiChatPanel` — the shared local-AI chat region (§11 Phase B1; AI-2's composer + scroll).
 
-Why the widget lives **here** and not in `apps/editor/`: §2 caps an app subpackage at three files
-(the editor is at the cap already), and decision 5 of the B1 brief fixes the panel as ONE shared
-widget outside both app packages — the editor wires it this phase, the IDE is a later consumer of
-the same class. `widgets/` is exactly the layer for that: presentation with real consumers, no
-second copy, no app-to-app import (§1 rule 4).
+Why the widget lives **here** and not in `apps/editor/`: §2 caps an app subpackage at three
+files (the editor is at the cap already), and decision 5 of the B1 brief fixes the panel as
+ONE shared widget outside both app packages — the editor wires it this phase, the IDE is a
+later consumer of the same class. `widgets/` is exactly the layer for that: presentation with
+real consumers, no second copy, no app-to-app import (§1 rule 4).
 
 The panel **presents and asks; it never acquires** (§1's subsystem row, the `widgets/metric.py`
-rule applied to this family): no `nhsd.services` import, no thread, no timer, no network, no I/O.
-It posts three messages — `Submitted`, `InsertRequested`, `Cleared` — and the owning view runs the
-request on its own worker and feeds answers back through `set_response` / `set_note` / `set_busy`.
-That split is what makes the same widget droppable into a future IDE pane with nothing to change.
+rule applied to this family): no `nhsd.services` import, no thread, no timer, no network, no
+I/O. It posts three messages — `Submitted`, `InsertRequested`, `Cleared` — and the owning view
+runs the request on its own worker and feeds answers back through `set_response` / `set_note` /
+`set_busy`. That split is what makes the same widget droppable into a future IDE pane with
+nothing to change.
 
-No key bindings, deliberately: the window's `f9` toggle is the *view's* binding, and a focused
-`Input` consumes only printables — function keys bubble to the view exactly like they do from the
-focused `TextArea` (the same mechanism f2/f8 ride). So closing works from inside the prompt box.
+Keys (AI-2 restated — this paragraph said "no key bindings, deliberately" while the prompt was
+an `Input`): the prompt is now an `AiComposer` (`widgets/ai_composer.py`) carrying the ruled
+send chord `ctrl+g` on itself, and the panel carries the answer scroll door `ctrl+l` — both
+NON-priority. What the old promise still buys: the window's `f9` toggle is the *view's*
+binding, and a focused `TextArea` consumes only its own table — `f5`/`f9`/`f12`/`escape` are
+not in it, so they bubble to the view exactly like they did from the `Input` (the same
+mechanism f2/f8 ride; pinned headless AND over a real pty). The one real claim of a focused
+`TextArea` is `f6`/`f7` (`select_line`/`select_all`) — the BM2 collision class — and the
+editor binds neither. The answer area (`#ai-answer`) shields the desktop's priority `q` while
+it holds the keyboard (see `AiAnswerScroll`), and `ctrl+l` toggles the keyboard between
+composer and answer — `tab` is NOT that door (the desktop cycles windows with it).
 
-Contents are exactly the B1 brief's: one prompt `Input`, one response area, and **two** buttons —
-`Insert` and `Clear`. No send button: `enter` in the prompt submits (the keyboard contract of every
-`Input` on this desktop), and a submit while busy is ignored — "in flight" is whatever the view
-last said via `set_busy(True)`, never a second source of truth.
+Contents since AI-2: one multi-line composer, one SCROLLABLE answer pane (the f9 parity fix —
+the answer used to be a bare `Static` that could never scroll, while the f5 diff scrolls
+because its `VerticalScroll` class carries the movement keys), and **two** buttons — `Insert`
+and `Clear`. No send button: `ctrl+g` in the composer submits, and a submit while busy is
+ignored — "in flight" is whatever the view last said via `set_busy(True)`, never a second
+source of truth.
 
-Display honesty (§9/§14): everything that arrives from a model, a server error, or the user's own
-text is **data** — inserted after translation, `escape()`d before rendering, control-stripped
-first. The note line is one line by construction (folded, clipped), so an error can never grow
-the panel, wrap the layout, or raise a dialog.
+Display honesty (§9/§14): everything that arrives from a model, a server error, or the user's
+own text is **data** — inserted after translation, `escape()`d before rendering, control-
+stripped first. The note line is one line by construction (folded, clipped), so an error can
+never grow the panel, wrap the layout, or raise a dialog. The note line is also where AI-2
+keeps paste honesty: a paste taller than the composer shows is named, never hidden.
 """
 
 from __future__ import annotations
 
+from typing import Optional
+
 from rich.markup import escape
 from rich.text import Text
-from textual.containers import Horizontal, Vertical
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Static
 
 from nhsd.util.i18n import _
 from nhsd.util.text import fit, strip_control
+from nhsd.widgets.ai_composer import SCROLL_KEY, AiComposer
 
-#: The panel's own usability floor — **its** minimum, separate from the app's (§2: the panel must
-#: decline to appear rather than squeeze or overlay anything already in the window). 48 columns is
-#: the width at which the prompt box still shows a readable stretch of question *and* the two
-#: labelled buttons plus a one-line note clear their labels; **8 rows** is every part once with a
-#: whole button box (note 1 + prompt 3 + response ≥1 + the three-row button row — E's blank-control
-#: fix raised this from 7, because 7 only ever fitted by clipping the buttons' last row). The
-#: consumer since E is the region's floor check in `apps/editor/view.py` (`AI_REGION_MIN_ROWS`
-#: 14 ≥ 8 with room for the inline body): below it the dock refuses to open and says *widen or
-#: raise the window*.
+#: The panel's own usability floor — **its** minimum, separate from the app's (§2: the panel
+#: must decline to appear rather than squeeze or overlay anything already in the window).
+#: 48 columns is the width at which the composer still shows a readable stretch of question
+#: *and* the two labelled buttons plus a one-line note clear their labels; **13 rows** is
+#: every part once, border-box included (identity border 2 + note 1 + composer 4 + answer 3
+#: — its own `border: tall` rows INSIDE the box, viewport ≥1 — + the three-row button row).
+#: AI-2 grew this from 8 (E's blank-control fix, itself 7 → 8): the multi-line composer's +1
+#: and the identity/answer frames' +4, each step documented in docs/ai-integration.md §0k.
+#: The consumer since E is the region's floor check in `apps/editor/view.py`
+#: (`AI_REGION_MIN_ROWS` 16 ≥ 13, the inline body's 13 governing): below it the dock refuses
+#: to open and says *widen or raise the window*.
 AI_PANEL_MIN_COLS = 48
-AI_PANEL_MIN_ROWS = 8
+AI_PANEL_MIN_ROWS = 13
 
 #: Rows the mounted panel occupies inside the editor's vertical flow — since E this is the
 #: dock's column height (1fr of the region); the number stays aligned with DEFAULT_CSS's body
-#: minimum (E raised both 7 → 8: one row of response plus the full button box, no clipping).
-PANEL_ROWS = 8
+#: minimum (AI-2 raised both 8 → 13; border-box, §0k).
+PANEL_ROWS = 13
 
-#: The placeholder is an example, not an instruction: one short question line.
+#: The label is an example, not an instruction: one short question line (it rides the
+#: composer's frame now — `TextArea` has no placeholder — same words, same rule).
 _PLACEHOLDER = _("Ask the local model…")
+
+#: The composer's own key line: the send chord and the scroll door, named where the user
+#: reads them (owner ruling: discoverability, no chrome rows — it paints on the frame).
+_COMPOSER_HINT = _("ctrl+g sends · ctrl+l scrolls")
+
+
+def _answer_lines(text: str) -> int:
+    """Lines an answer paints (display-split, the same shape `_safe_display` keeps)."""
+    return text.count("\n") + 1
 
 
 def _safe_display(text: str) -> str:
@@ -66,11 +94,41 @@ def _safe_display(text: str) -> str:
     return "\n".join(strip_control(line) for line in text.split("\n"))
 
 
+class AiAnswerScroll(VerticalScroll):
+    """The scrollable answer viewport (AI-2, the f9 parity fix's container).
+
+    Two jobs, one class:
+
+    * **Scroll parity** — the f5 diff scrolls because `#region-diff` is a `VerticalScroll`
+      whose CLASS carries up/down/left/right/home/end/pageup/pagedown; the f9 answer used to
+      be a bare `Static` that could never scroll at all (the owner's measured capability
+      gap — bindings were never the missing part). Same class, same keys, mouse not assumed.
+    * **The quit-door shield** — a focused plain scroll container hands the desktop's
+      priority `q` to the keyboard (measured on 8.2.8: focus a `VerticalScroll`, press `q`,
+      the app exits). `check_consume_key` is the framework's own answer, the one the terminal
+      surface carries (`apps/terminal/surface.py`, `tests/test_terminal.py::…` vim-`:wq`
+      precedent): a focused widget that CONSUMES a printable removes it from every
+      priority-binding map in the chain. Printables go nowhere here; chords without a
+      printable character — `escape`, `f5`/`f9`/`f12`, `ctrl+l` itself — stay the desktop's,
+      so every close door still reaches the view from inside the answer area.
+
+    Scope is the CHAT answer ONLY (owner ruling): the inline diff deliberately keeps its
+    exact posture, because the same filtering in `screen._binding_chain` would strip the
+    region's priority `a`/`r` while the diff holds the keyboard and silently kill
+    Apply/Reject.
+    """
+
+    def check_consume_key(self, key: str, character: Optional[str]) -> bool:
+        return character is not None and character.isprintable()
+
+
 class AiChatPanel(Vertical):
-    """Prompt field, response pane, `Insert` / `Clear` — the whole B1 surface."""
+    """Composer field, scrollable answer pane, `Insert` / `Clear` — the whole B1 surface."""
 
     class Submitted(Message):
-        """Enter in the prompt box with a non-blank question. The view runs the request."""
+        """The send chord in the composer with a non-blank question (AI-2: the chord is
+        `ctrl+g`, the box is multi-line, the prompt is the WHOLE buffer). The view runs the
+        request."""
 
         def __init__(self, prompt: str) -> None:
             super().__init__()
@@ -92,10 +150,17 @@ class AiChatPanel(Vertical):
 
     DEFAULT_CSS = """
     AiChatPanel {
-        height: 8;  /* E: the body's honest minimum — note 1 + prompt 3 + response 1 +
-                       the whole three-row button box (inside the region this is 1fr) */
+        height: 13;  /* AI-2's honest minimum, border-box: identity border 2 + note 1 +
+                        composer 4 + answer 3 (own borders inside, viewport ≥1) + the whole
+                        three-row button box (inside the region this is 1fr) — every step
+                        documented in docs/ai-integration.md §0k */
         width: 1fr;
         padding: 0 1;
+        /* Item 4 (panel identity): the f9 door wears its name on the FRAME — `border_title`
+           painted on these rules, never as a text row, theme tokens only (apps/ide,
+           apps/system, widgets/menubar precedent). This is what the two doors lacked: an
+           open chat and an open inline body were visually identical. */
+        border: round $primary;
         background: $surface;
     }
     AiChatPanel > #ai-note {
@@ -105,10 +170,21 @@ class AiChatPanel(Vertical):
     AiChatPanel > #ai-prompt {
         width: 1fr;
     }
-    AiChatPanel > #ai-response {
+    /* The answer pane: a focusable scroll viewport. `border: tall` costs COLUMNS, never
+       rows, and is the composer/input affordance pattern itself — blurred when unfocused,
+       lit when focused, so "where is my keyboard" (item 3's focus state) is VISIBLE with
+       no colour literals and no layout shift. */
+    AiChatPanel > #ai-answer {
         width: 1fr;
         height: 1fr;
         margin: 0 1;
+        border: tall $border-blurred;
+    }
+    AiChatPanel > #ai-answer:focus {
+        border: tall $border;
+    }
+    AiChatPanel > #ai-answer > #ai-response {
+        width: 1fr;
     }
     /* §11 Phase E, the blank-control fix at its source: B1's `height: 1` band clipped the
        three-row Button box (tall border + centred label) to a partial row — at the widths/
@@ -124,22 +200,33 @@ class AiChatPanel(Vertical):
     }
     """
 
+    #: The panel's own key line (item 3's door, non-priority, panel subtree only): the
+    #: keyboard toggles between composer and answer area — `tab` is the desktop's window
+    #: cycle, so an in-panel door had to be ruled (docs/ai-integration.md §0k).
+    BINDINGS = [
+        Binding(SCROLL_KEY, "toggle_answer_focus", _("Scroll the answer"), show=False),
+    ]
+
     def __init__(self) -> None:
         super().__init__()
         self._busy = False
         self._response = ""
         self._truncated = False
         self._note = ""
-        #: What the note line currently *is*, as a machine id: "" (idle), "busy", "ready", or an
-        #: `AiErrorKind.value`. Tests and the view read it; rendering never depends on it.
+        #: What the note line currently *is*, as a machine id: "" (idle), "busy", "ready",
+        #: "pasted" (AI-2: a paste taller than the composer), or an `AiErrorKind.value`.
+        #: Tests and the view read it; rendering never depends on it.
         self.note_kind = ""
+        # Item 4: the f9 door names itself on its frame (the inline door's identity rides
+        # its head Static instead — one mechanism per door, no duplicate, §0k).
+        self.border_title = _("AI CHAT")
 
     # -- structure --------------------------------------------------------------------
 
     def compose(self):
         yield Static(self._note_text(), id="ai-note")
-        yield Input(placeholder=_PLACEHOLDER, id="ai-prompt")
-        yield Static("", id="ai-response")
+        yield AiComposer(id="ai-prompt", label=_PLACEHOLDER, key_hint=_COMPOSER_HINT)
+        yield AiAnswerScroll(Static("", id="ai-response"), id="ai-answer")
         yield Horizontal(
             Button(_("Insert"), id="ai-insert", variant="primary", disabled=True),
             Button(_("Clear"), id="ai-clear", variant="default"),
@@ -155,7 +242,7 @@ class AiChatPanel(Vertical):
         # intent — an OPENED panel holds the keyboard in its prompt — now by the region's
         # `show_mode`/`_focus_active` alone; the mount focus survives only for a host that
         # mounts the panel visibly (the same door, honest where it applies).
-        prompt = self.query_one_optional("#ai-prompt", Input)
+        prompt = self.query_one_optional("#ai-prompt", AiComposer)
         if prompt is None or not self._on_screen():
             return
         prompt.focus()
@@ -167,8 +254,9 @@ class AiChatPanel(Vertical):
     # -- the answers the view feeds back --------------------------------------------------
 
     def set_busy(self, busy: bool, note: str = "") -> None:
-        """In-flight state. While busy the prompt still types, but enter asks nothing new:
-        'ignores further submits' is a property of this widget, not of the caller's memory."""
+        """In-flight state. While busy the composer still types, but the send chord asks
+        nothing new: 'ignores further submits' is a property of this widget, not of the
+        caller's memory."""
         self._busy = busy
         if busy:
             self._set_note_line("busy", note or _("asking the local model…"))
@@ -191,8 +279,26 @@ class AiChatPanel(Vertical):
         response = self.query_one_optional("#ai-response", Static)
         if response is not None:
             response.update(answer)
+        # A fresh answer starts at its top (AI-2 assumption, §0k): the pane is a scroll
+        # viewport now, and landing mid-previous-answer would be the old surface lying.
+        scroll = self.query_one_optional("#ai-answer", AiAnswerScroll)
+        if scroll is not None:
+            # animate=False: a fresh answer starts at its top NOW, it does not slide (the
+            # animated home leaves an asymptotic float residual — measured 8e-09 — and the
+            # honest surface of a new answer is its first line, not a travel animation).
+            scroll.scroll_home(animate=False)
         if not self._busy:
-            self._set_note_line("ready" if text else "", _("answered") if text else "")
+            # Arrival feedback WITHOUT focus theft (owner ruling E): the keyboard stays
+            # where the user left it; the note says the answer landed, and — only when the
+            # answer is taller than the viewport (the container's own content rows;
+            # `max_scroll_y` is stale inside the same handler that grew the content,
+            # measured) — that `ctrl+l` moves the keyboard to scroll.
+            if not text:
+                self._set_note_line("", "")
+            elif scroll is not None and _answer_lines(text) > scroll.content_region.height:
+                self._set_note_line("ready", _("answered · ctrl+l scrolls"))
+            else:
+                self._set_note_line("ready", _("answered"))
         self._sync_insert()
 
     def set_note(self, kind: str, message: str) -> None:
@@ -210,10 +316,13 @@ class AiChatPanel(Vertical):
         response = self.query_one_optional("#ai-response", Static)
         if response is not None:
             response.update("")
+        scroll = self.query_one_optional("#ai-answer", AiAnswerScroll)
+        if scroll is not None:
+            scroll.scroll_home(animate=False)
         self._set_note_line("", "")
-        prompt = self.query_one_optional("#ai-prompt", Input)
+        prompt = self.query_one_optional("#ai-prompt", AiComposer)
         if prompt is not None:
-            prompt.value = ""
+            prompt.clear_text()
         self._sync_insert()
 
     @property
@@ -227,14 +336,51 @@ class AiChatPanel(Vertical):
 
     # -- messages ------------------------------------------------------------------------
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id != "ai-prompt" or self._busy:
-            return  # a second enter while a request runs is ignored, never queued: latest-wins
-        # is the view's worker group's job; the panel simply does not ask twice
-        prompt = event.value  # raw: spaces are data, only a blank box means nothing to ask (P18)
-        if not prompt.strip():
+    def on_ai_composer_send_requested(self, event: AiComposer.SendRequested) -> None:
+        # The ruled chord, landed on the panel's own composer. The event stops HERE: the
+        # panel is the region's chat child, and the region's inline gate must never see a
+        # chat send (its own guard is the composer identity; stopping is the belt).
+        event.stop()
+        if event.composer is not self.query_one_optional("#ai-prompt", AiComposer):
             return
+        self._submit_prompt(event.composer.text)
+
+    def on_ai_composer_pasted(self, event: AiComposer.Pasted) -> None:
+        event.stop()
+        if event.composer is not self.query_one_optional("#ai-prompt", AiComposer):
+            return
+        if self._busy:
+            return  # the busy line is the ask's state; the paste fact stays in the buffer
+        self._set_note_line(
+            "pasted",
+            _("pasted {lines} lines · ctrl+g sends all").format(lines=event.lines),
+        )
+        self.refresh()
+
+    def _submit_prompt(self, prompt: str) -> None:
+        """The one gate, whichever door it arrived from: busy ignores, blank means nothing.
+
+        AI-2 retired the `Input.Submitted` path with the `Input` itself: the prompt is an
+        `AiComposer`, its chord posts `SendRequested`, and this gate — busy first, then
+        blank, then post — is byte-for-byte B1's order (docs/ai-integration.md §0k).
+        """
+        if self._busy:
+            return  # a second send while a request runs is ignored, never queued: latest-wins
+        # is the view's worker group's job; the panel simply does not ask twice
+        if not prompt.strip():
+            return  # raw: spaces are data, only a blank box means nothing to ask (P18)
         self.post_message(self.Submitted(prompt))
+
+    def action_toggle_answer_focus(self) -> None:
+        answer = self.query_one_optional("#ai-answer", AiAnswerScroll)
+        if answer is None or not self._on_screen():
+            return  # hidden dock: the door answers nothing in an invisible subtree
+        if self.app.focused is answer:
+            prompt = self.query_one_optional("#ai-prompt", AiComposer)
+            if prompt is not None:
+                prompt.focus()
+        else:
+            answer.focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "ai-insert":
@@ -266,4 +412,5 @@ class AiChatPanel(Vertical):
             button.disabled = self._busy or not self._response
 
 
-__all__ = ["AI_PANEL_MIN_COLS", "AI_PANEL_MIN_ROWS", "AiChatPanel", "PANEL_ROWS"]
+__all__ = ["AI_PANEL_MIN_COLS", "AI_PANEL_MIN_ROWS", "AiAnswerScroll", "AiChatPanel",
+           "PANEL_ROWS"]
