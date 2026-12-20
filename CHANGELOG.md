@@ -77,19 +77,30 @@ dispositions), no new phase number and no rewrite of the historical entries.
   pins (left together, said why: the line already clips at the desktop-minimum width — the AI
   doors sit in the clipped tail — so discoverability rides the composer frame, the note line, and
   the README).
-* **Tests.** `tests/test_ai.py` 76 → 88 (+12, 1 renamed), `tests/test_ai_region.py` 41 → 53
-  (+12: the zero-slack pin, `RegionComposerTest` 4, `RegionAnswerScrollTest` 3, survival +1,
-  pty +3 — the multiline composer + send byte + f12-from-composer + `AI CHAT` on the wire, the
+* **Tests.** `tests/test_ai.py` 76 → 88 (+12, 1 renamed), `tests/test_ai_region.py` 41 → 54
+  (+13: the zero-slack pin, `RegionComposerTest` 4, `RegionAnswerScrollTest` 3, survival +1,
+  pty +3, and the AI-2-review negative pin `test_composer_edits_never_dirty_the_document` +1 —
+  the multiline composer + send byte + f12-from-composer + `AI CHAT` on the wire, the
   scroll door + q-shield against a test-owned LOOPBACK endpoint, and the BM2 reverse pin: raw
   0x07/0x0C land in a terminal CHILD's file, the desktop steals nothing). Targeted totals on the
-  final tree (session env): `test_ai` 88 OK / `test_ai_region` 53 OK / `test_ai_inline` 25 OK /
+  final tree (session env): `test_ai` 88 OK / `test_ai_region` 54 OK / `test_ai_inline` 25 OK /
   `test_i18n` 41 OK / `test_menubar` 33 OK / `test_architecture` 66 OK / `test_wm` 105 OK /
   `test_keymap` 38 OK / `test_editor` 62 OK / `test_bashrcview` 63 OK / `test_settings_app` OK /
   `test_registry` 31 OK and `test_survival` 37 OK under `env -u NO_COLOR -u FORCE_COLOR -u
   COLORTERM` (both classes fail in-session ONLY on the recorded NO_COLOR terminal-render defect).
   Two E-era in-region tests were hardened to §0e's threading.Event gate (named, strength kept)
-  after the transient-busy-window race was measured on this box. Full suite: awaits the owner's
-  idle+alone go-ahead (predicted 2739 + 24 = 2763).
+  after the transient-busy-window race was measured on this box. Full suite: **CERTIFIED** on the
+  landed tree `7794a2d` — idle+alone, inside tmux, venv interpreter, under `env -u NO_COLOR -u
+  FORCE_COLOR -u COLORTERM`: **`Ran 2764 tests in 5603.089s` / `OK (skipped=1)`**, exit 0, no
+  failure and no flake fired so no rerun was needed. **+25** over the re-collected 2739 baseline
+  (test_ai +12, test_ai_region +13). Wall-clock 14:30:40.218Z → 16:04:06.157Z = **5605.939s**.
+  **2764 OK (skipped=1)** is the suite of record for `7794a2d`; the 2739 sentence below stays the
+  record for AI-1/`266fd34`, and the `FAILED (failures=8, errors=37)` line below stays a
+  REPRODUCTION, never a baseline.
+* **Record note on the land step:** commit `7794a2d`'s message carries an unreplaced placeholder
+  from the land step (`<reconciled> OK, skipped=1` where the certified number belongs) and is
+  left as-is by design — amending four published refs across two remotes is not worth a cosmetic
+  fix — so these doc lines, not the commit message, carry the true number.
 * **A product finding outside this chunk (recorded, unfixed, not this chunk's file set), with
   the suite-of-record wording stated exactly:** the SUITE OF RECORD remains **2739 OK
   (skipped=1)** under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM` — unchanged by this chunk's

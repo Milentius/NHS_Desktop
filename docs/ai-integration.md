@@ -1190,14 +1190,15 @@ decision-cursor and theme-variant classes, the hint-line tests, `tools/wizard.py
 `tests/test_wizard.py` + `nhsd/settings.py` (untouched — no schema field; the mirror guard never
 fired), `OllamaLiveTest`, `nhsd/app.py`.
 
-**New pins (+24 tests).** `tests/test_ai.py` 76 → **88** (+12, 1 renamed): widget class —
+**New pins (+25 tests; amended at certification).** `tests/test_ai.py` 76 → **88** (+12, 1 renamed): widget class —
 enter-inserts-newline-never-submits, multiline paste lands intact + is announced, short paste not
 announced, answer scroll keys, new-answer-at-top, `ctrl+l` both ways, the consume contract, the
 frame labels; desktop class — the send is composer-only + modal-safe, the doors reach the view
 from inside the composer, `q` in the answer area cannot quit the desktop, both doors name
-themselves. `tests/test_ai_region.py` 41 → **53** (+12): the zero-slack default-window pin,
-`RegionComposerTest` (4), `RegionAnswerScrollTest` (3), the survival tour from the answer area
-(1), and three new pty legs (the multiline composer + send byte + f12-from-composer + `AI CHAT`
+themselves. `tests/test_ai_region.py` 41 → **54** (+13): the zero-slack default-window pin,
+`RegionComposerTest` (5 — four at delivery, plus `test_composer_edits_never_dirty_the_document`
+added in the AI-2-review round as deviation 7's pin), `RegionAnswerScrollTest` (3), the survival
+tour from the answer area (1), and three new pty legs (the multiline composer + send byte + f12-from-composer + `AI CHAT`
 on the wire; the scroll door + q-shield against a test-owned LOOPBACK endpoint; the terminal-child
 reverse pin for both raw bytes). `tests/test_menubar.py` 33 → 33 (docstring only).
 
@@ -1224,9 +1225,13 @@ session-env run (this builder shell carries `NO_COLOR=1`) of the same tree came 
 `Ran 2739 tests in 6418.893s — FAILED (failures=8, errors=37, skipped=1)`: that is NOT a baseline
 and not a suite of record — the COUNT matched the record and every miss is the NO_COLOR
 product-side reproduction below (all classes green standalone under `env -u`, plus one roster
-LargeFile miss with a standalone pass). AI-2 adds **+24 tests** (12 + 12), renames
-1, removes 0 → predicted full-suite total **2763**. Targeted runs of the final tree (session env
-unless noted): `test_ai` 88 OK, `test_ai_region` 53 OK, `test_ai_inline` 25 OK, `test_i18n` 41 OK,
+LargeFile miss with a standalone pass). AI-2 adds **+25 tests** (12 + 13), renames
+1, removes 0 → **certified full-suite total 2764**: `Ran 2764 tests in 5603.089s` /
+`OK (skipped=1)`, exit 0, idle+alone inside tmux on the venv interpreter under the `env -u`
+trio (wall-clock 14:30:40.218Z → 16:04:06.157Z = 5605.939s), no failure and no flake fired.
+**2764 OK (skipped=1) is the suite of record for `7794a2d`.** Targeted runs of the final tree
+(session env unless noted): `test_ai` 88 OK, `test_ai_region` 54 OK, `test_ai_inline` 25 OK,
+`test_i18n` 41 OK,
 `test_menubar` 33 OK, `test_architecture` 66 OK, `test_wm` 105 OK, `test_keymap` 38 OK,
 `test_editor` 62 OK, `test_bashrcview` 63 OK, `test_settings_app` OK, `test_registry` 31 OK and
 `test_survival` 37 OK under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM` (their in-session misses

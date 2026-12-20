@@ -4806,13 +4806,25 @@ three window sizes, which surfaces break, capture evidence — is NOT done here 
 the card). Belongs to the terminal lane, not AI-2; named here so the next
 NO_COLOR suite run is not read as a fleet regression.
 
-Next: the owner's idle+alone go-ahead for the full suite; hand-verify of the two new chords on
-the live wire (paste → `ctrl+g` → `ctrl+l` → scroll) stays the owner's, as always.
+Next: hand-verify of the two new chords on the live wire (paste → `ctrl+g` → `ctrl+l` → scroll)
+stays the owner's, as always — the idle+alone go-ahead for the full suite has since been given and
+the run is certified below.
 
-**Suite arithmetic.** +24 tests (test_ai 76 → 88, test_ai_region 41 → 53), 1 rename, 0 removed →
-predicted full-suite total **2763** (baseline re-collected: 2739). Targeted runs of the final
-tree: test_ai 88 OK, test_ai_region 53 OK, test_ai_inline 25 OK, test_i18n 41 OK, test_menubar
+**Suite arithmetic.** +25 tests (test_ai 76 → 88, test_ai_region 41 → 54), 1 rename, 0 removed →
+certified full-suite total **2764** (baseline re-collected: 2739). Targeted runs of the final
+tree: test_ai 88 OK, test_ai_region 54 OK, test_ai_inline 25 OK, test_i18n 41 OK, test_menubar
 33 OK, test_architecture 66 OK, test_wm 105 OK, test_keymap 38 OK, test_editor 62 OK,
 test_bashrcview 63 OK, test_settings_app OK; test_registry 31 OK and test_survival 37 OK under
 `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM` (their in-session misses are the NO_COLOR class
-above). Full suite: awaits the owner's idle+alone go-ahead.
+above). Full suite: **CERTIFIED** on the landed tree `7794a2d` — idle+alone, inside tmux, venv
+interpreter, under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM` — **`Ran 2764 tests in
+5603.089s` / `OK (skipped=1)`**, exit 0; no failure and no flake fired, so no rerun was needed.
+Wall-clock 14:30:40.218Z → 16:04:06.157Z = **5605.939s**. **2764 OK (skipped=1)** is the suite of
+record for `7794a2d`; it does not displace the AI-1 record — the SUITE OF RECORD for `266fd34`
+stays **2739 OK (skipped=1)** as worded in the AI-1 entry, and the session-env `FAILED (failures=8,
+errors=37)` line stays a REPRODUCTION of the NO_COLOR defect, never a baseline.
+
+**Record note on the land step:** commit `7794a2d`'s message carries an unreplaced placeholder from
+the land step (`<reconciled> OK, skipped=1` where the certified number belongs) and is left as-is
+by design — amending four published refs across two remotes is not worth a cosmetic fix — so these
+doc lines, not the commit message, carry the true number.
