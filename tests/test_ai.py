@@ -53,7 +53,6 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from textual import events
 from textual.geometry import Region
 from textual.widgets import Button, Static
 
@@ -73,7 +72,12 @@ from nhsd.settings import AiSettings, overrides_of, validate
 from nhsd.widgets.ai_chat import AiAnswerScroll, AiChatPanel
 from nhsd.widgets.ai_composer import AiComposer
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
-from tests.helpers import close_nhsd_handlers, wait_until
+from tests.helpers import (
+    CANARY_BLOCK,
+    close_nhsd_handlers,
+    paste_through_app,
+    wait_until,
+)
 from tests.test_editor import desktop_env  # the editor suite's own throwaway-XDG recipe
 
 #: B1's whole live layer is one optional local server. Probe it the way the feature does: if
@@ -1046,14 +1050,19 @@ class AiPanelWidgetTest(unittest.IsolatedAsyncioTestCase):
     async def test_multiline_paste_lands_intact_and_says_so(self):
         """The owner's finding, pinned at the widget: 8.2.8's `Input._on_paste` kept only
         `splitlines()[0]` — a pasted multiline ask lost everything after the first newline,
-        silently. The composer keeps every line, and a paste taller than the 3 visible rows
-        is NAMED on the note line (AI-2's honesty clause)."""
-        _, pilot, panel, seen = await self._mount()
+        silently. The composer keeps every line, and a paste taller than the box is NAMED on
+        the note line (AI-2's honesty clause).
+
+        AI-3 retarget (named, strength kept, not raised): this used to call
+        `await prompt._on_paste(...)` directly, which runs ONE MRO handler and so cannot see
+        the two-handler interaction that doubled every paste. It now posts the paste through
+        the app's own routing (`tests.helpers.paste_through_app`), the path a terminal's
+        bracketed bytes take. The assertions are the ones AI-2 wrote."""
+        app, pilot, panel, seen = await self._mount()
         prompt = panel.query_one("#ai-prompt", AiComposer)
         prompt.focus()
         await pilot.pause()
-        await prompt._on_paste(events.Paste(text="one\ntwo\nthree\nfour"))
-        await pilot.pause()
+        await paste_through_app(app, pilot, prompt, "one\ntwo\nthree\nfour")
         self.assertEqual(prompt.text, "one\ntwo\nthree\nfour", "no newline is lost")
         self.assertEqual(panel.note_kind, "pasted", "the overflow says so, never silently")
         await pilot.press("ctrl+g")
@@ -1062,15 +1071,79 @@ class AiPanelWidgetTest(unittest.IsolatedAsyncioTestCase):
                          "the send posts the WHOLE buffer verbatim")
 
     async def test_a_paste_that_fits_the_box_is_not_announced(self):
-        """Honesty is about what the composer cannot SHOW (3 rows), not about every paste."""
-        _, pilot, panel, _ = await self._mount()
+        """Honesty is about what the composer cannot SHOW (`COMPOSER_ROWS`), not about every
+        paste. AI-3 retargets the delivery (see the test above); the assertion is unchanged."""
+        app, pilot, panel, _ = await self._mount()
         prompt = panel.query_one("#ai-prompt", AiComposer)
         prompt.focus()
         await pilot.pause()
-        await prompt._on_paste(events.Paste(text="one\ntwo"))
-        await pilot.pause()
+        await paste_through_app(app, pilot, prompt, "one\ntwo")
         self.assertEqual(prompt.text, "one\ntwo")
         self.assertEqual(panel.note_kind, "", "fits the box: nothing to announce")
+
+    # -- AI-3: the two measured paste defects, pinned through real dispatch ----------------
+
+    async def test_a_pasted_block_lands_exactly_once(self):
+        """DEFECT 1, the owner's live canary on the chat door.
+
+        `AiComposer._on_paste` used to `await super()._on_paste(event)`; 8.2.8's
+        `MessagePump._get_dispatch_methods` already dispatches the inherited
+        `TextArea._on_paste` as its own MRO handler, so the base insert ran TWICE for one
+        `events.Paste` and the composer held the block twice back-to-back (measured on both
+        clients: `logs/capture-owner-putty2-*.jsonl`, `logs/capture-owner-wt-*.jsonl` —
+        buffer 6 lines then 11 from a single paste). One paste, one copy, note honest."""
+        app, pilot, panel, _ = await self._mount()
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        prompt.focus()
+        await pilot.pause()
+        await paste_through_app(app, pilot, prompt, CANARY_BLOCK)
+        self.assertEqual(prompt.text, CANARY_BLOCK, "the block landed ONCE")
+        self.assertEqual(prompt.text.count("CANARY-1"), 1, "no second copy back-to-back")
+        self.assertEqual(prompt.document.line_count, 6, "six lines, not eleven")
+        self.assertEqual(panel.note_kind, "pasted", "and the tall paste is still named")
+
+    async def test_a_cr_paste_lands_once_and_still_names_itself(self):
+        """DEFECT 2, the Windows Terminal shape (measured: PuTTY sends LF, WT sends CR).
+
+        `event.text.count("\\n") + 1` was CR-blind: a 6-line CR paste counted 1 and the
+        honesty note NEVER posted, even though the document had grown to six lines
+        (`TextArea` normalises every wire newline style — measured, buffer sha identical to
+        the LF shape). The count is newline-style agnostic now; the threshold and the
+        `Pasted(lines=, chars=)` contract are not."""
+        app, pilot, panel, _ = await self._mount()
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        prompt.focus()
+        await pilot.pause()
+        cr = CANARY_BLOCK.replace("\n", "\r")
+        self.assertEqual(cr.count("\n"), 0, "the WT shape really has no LF byte")
+        await paste_through_app(app, pilot, prompt, cr)
+        self.assertEqual(prompt.text, CANARY_BLOCK, "CR normalises to the same buffer, once")
+        self.assertEqual(prompt.text.count("CANARY-1"), 1)
+        self.assertEqual(panel.note_kind, "pasted", "a CR paste is announced too (defect 2)")
+
+    async def test_a_crlf_paste_lands_once_and_still_names_itself(self):
+        """The third wire shape, same expectations: two bytes per break must not read as two
+        lines per break, and must not double the insert either."""
+        app, pilot, panel, _ = await self._mount()
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        prompt.focus()
+        await pilot.pause()
+        await paste_through_app(app, pilot, prompt, CANARY_BLOCK.replace("\n", "\r\n"))
+        self.assertEqual(prompt.text, CANARY_BLOCK, "CRLF normalises to the same buffer, once")
+        self.assertEqual(prompt.text.count("CANARY-1"), 1)
+        self.assertEqual(panel.note_kind, "pasted")
+
+    async def test_a_single_line_paste_lands_once_and_stays_silent(self):
+        """The short-paste leg on the real dispatch path: one copy in the buffer, and nothing
+        announced — `lines > COMPOSER_ROWS` is the only door to the note."""
+        app, pilot, panel, _ = await self._mount()
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        prompt.focus()
+        await pilot.pause()
+        await paste_through_app(app, pilot, prompt, "one line only")
+        self.assertEqual(prompt.text, "one line only")
+        self.assertEqual(prompt.document.line_count, 1)
+        self.assertEqual(panel.note_kind, "", "a paste the box can show is not announced")
 
     async def test_send_key_submits_insert_posts_and_clear_empties(self):
         # AI-2 retarget (named, renamed with the door it pins, strength kept): the submit

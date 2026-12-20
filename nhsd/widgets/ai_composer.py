@@ -16,6 +16,14 @@ meaning, and BM2 already proved the raw byte reaches the shipped product over a 
 (development-notes 2026-12-14). `enter` now does what every multi-line text surface needs:
 inserts a newline (`TextArea`'s own behaviour — nothing here overrides it).
 
+**Paste follows the same rule** (AI-3, 2026-12-20, measured on the live wire): the insert is
+`TextArea`'s own behaviour and this class must not invoke it. 8.2.8's
+`MessagePump._get_dispatch_methods` dispatches `_on_paste` from **every** class in the widget's
+MRO that defines it in its own `__dict__`, so the `await super()._on_paste(event)` this method
+used to make ran the base insert a second time — one `events.Paste`, the block twice
+back-to-back. `AiComposer._on_paste` posts `Pasted` and nothing else, and its line count is
+newline-style agnostic because the wire is: PuTTY delivers LF, Windows Terminal delivers CR.
+
 The binding sits on the **composer, non-priority** — it answers only while the composer
 holds the keyboard. It consumes no printable, so `a`/`r`/`esc` (the region's decision and
 close doors) and the view's `f5`/`f9`/`f12` bubble exactly as before, and the doors'
@@ -126,10 +134,24 @@ class AiComposer(TextArea):
         self.post_message(self.SendRequested(self))
 
     async def _on_paste(self, event: events.Paste) -> None:
-        # `TextArea` inserts the FULL text (newlines included) — the truncation was the
-        # `Input` class this replaces. After the insert, be honest about the overflow.
-        await super()._on_paste(event)
-        lines = event.text.count("\n") + 1
+        # AI-3: the INSERT is not this method's job. 8.2.8's `MessagePump._get_dispatch_methods`
+        # walks the widget's MRO and invokes `_on_paste` from every class defining it in its own
+        # `__dict__`, so the inherited `TextArea._on_paste` — which inserts the whole text,
+        # newlines included (the truncation was an `Input` thing) — is already dispatched as its
+        # own handler right after this one. The `await super()._on_paste(event)` this method used
+        # to make ran that base handler a SECOND time: one `events.Paste`, the block twice
+        # back-to-back, both doors, both clients (measured, ~/team/reports/AI-PASTE-DIAG-report.md).
+        # What is left here is the honesty note, and nothing else.
+        #
+        # The line count is newline-style agnostic (AI-3 defect 2, measured in the owner's
+        # captures): PuTTY delivers LF, Windows Terminal delivers bare CR, and the document
+        # normalises either into its own newline (`Document.replace_range` splits with
+        # `splitlines()`), so a 6-line CR paste grew the buffer while `count("\n") + 1` read one
+        # line and the note never fired. Normalising first reproduces `document.line_count` for
+        # all three shapes and keeps the LF wording exactly as measured — `len(splitlines())`
+        # would under-read a trailing newline by one.
+        text = event.text.replace("\r\n", "\n").replace("\r", "\n")
+        lines = text.count("\n") + 1
         if lines > COMPOSER_ROWS:
             self.post_message(self.Pasted(self, lines=lines, chars=len(event.text)))
 

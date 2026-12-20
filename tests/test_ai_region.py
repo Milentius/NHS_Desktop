@@ -59,7 +59,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from textual import events
 from textual.containers import VerticalScroll
 from textual.geometry import Region
 from textual.widgets import Button, Static
@@ -78,7 +77,12 @@ from nhsd.widgets.ai_region import (
     REGION_COLS,
     REGION_INLINE_MIN_ROWS,
 )
-from tests.helpers import close_nhsd_handlers, wait_until
+from tests.helpers import (
+    CANARY_BLOCK,
+    close_nhsd_handlers,
+    paste_through_app,
+    wait_until,
+)
 from tests.test_editor import desktop_env
 
 SAMPLE = "alpha\nbravo\ncharlie\n"
@@ -758,9 +762,14 @@ class RegionComposerTest(RegionCaseBase):
             self.assertEqual(ask.text, "", "the field is ready for the next one (B2 rule)")
 
     async def test_a_tall_paste_is_named_on_the_status_line(self) -> None:
-        """Item 1's honesty clause: the composer shows 3 rows; a taller paste says so on the
-        region's one-line machinery instead of hiding what landed (the silent `Input` cut is
-        what started this hunt)."""
+        """Item 1's honesty clause: the composer shows `COMPOSER_ROWS` rows; a taller paste
+        says so on the region's one-line machinery instead of hiding what landed (the silent
+        `Input` cut is what started this hunt).
+
+        AI-3 retarget (named, strength kept): the paste used to be delivered by calling
+        `await ask._on_paste(...)` directly, which runs ONE MRO handler and so could not see
+        the double insert. It now travels the app's own routing
+        (`tests.helpers.paste_through_app`). Same text, same assertions."""
         self._enable_ai()
         with self._serve(self._router()):
             view = await self._open_editor()
@@ -768,12 +777,81 @@ class RegionComposerTest(RegionCaseBase):
             ask = view._region.query_one("#region-ask", AiComposer)
             ask.focus()
             await self.pilot.pause()
-            await ask._on_paste(events.Paste(text="a\nb\nc\nd"))
-            await self.pilot.pause()
+            await paste_through_app(self.app, self.pilot, ask, "a\nb\nc\nd")
             self.assertEqual(ask.text, "a\nb\nc\nd")
             status = view._region.query_one("#region-status", Static)
             plain = status.content if isinstance(status.content, str) else status.content.plain
             self.assertIn("pasted 4 lines", plain, f"status line: {plain!r}")
+
+    # -- AI-3: the two measured paste defects, pinned through real dispatch ----------------
+
+    async def test_a_pasted_block_lands_exactly_once(self) -> None:
+        """DEFECT 1 on the inline door. One `events.Paste` used to insert the block twice,
+        because `AiComposer._on_paste` called `await super()._on_paste(event)` while
+        `MessagePump._get_dispatch_methods` already dispatches the inherited
+        `TextArea._on_paste` as its own MRO handler. Measured on both clients
+        (`logs/capture-owner-putty2-*.jsonl`, `logs/capture-owner-wt-*.jsonl`): the inline
+        composer went 1 → 6 → 11 lines from a single paste."""
+        view = await self._open_editor()
+        await self.pilot.press("f5")
+        ask = view._region.query_one("#region-ask", AiComposer)
+        ask.focus()
+        await self.pilot.pause()
+        await paste_through_app(self.app, self.pilot, ask, CANARY_BLOCK)
+        self.assertEqual(ask.text, CANARY_BLOCK, "the block landed ONCE")
+        self.assertEqual(ask.text.count("CANARY-1"), 1, "no second copy back-to-back")
+        self.assertEqual(ask.document.line_count, 6, "six lines, not eleven")
+        status = view._region.query_one("#region-status", Static)
+        plain = status.content if isinstance(status.content, str) else status.content.plain
+        self.assertIn("pasted 6 lines", plain, f"status line: {plain!r}")
+
+    async def test_a_cr_paste_lands_once_and_still_names_itself(self) -> None:
+        """DEFECT 2 on the inline door, in the Windows Terminal shape (measured: PuTTY sends
+        LF, WT sends CR). The old `count("\\n") + 1` read a 6-line CR paste as one line, so
+        the status line stayed silent while the document grew to six lines."""
+        view = await self._open_editor()
+        await self.pilot.press("f5")
+        ask = view._region.query_one("#region-ask", AiComposer)
+        ask.focus()
+        await self.pilot.pause()
+        cr = CANARY_BLOCK.replace("\n", "\r")
+        self.assertEqual(cr.count("\n"), 0, "the WT shape really has no LF byte")
+        await paste_through_app(self.app, self.pilot, ask, cr)
+        self.assertEqual(ask.text, CANARY_BLOCK, "CR normalises to the same buffer, once")
+        self.assertEqual(ask.text.count("CANARY-1"), 1)
+        status = view._region.query_one("#region-status", Static)
+        plain = status.content if isinstance(status.content, str) else status.content.plain
+        self.assertIn("pasted 6 lines", plain, f"status line: {plain!r} (defect 2)")
+
+    async def test_a_crlf_paste_lands_once_and_still_names_itself(self) -> None:
+        """The third wire shape on the inline door: two bytes per break must not read as two
+        lines per break, and must not double the insert."""
+        view = await self._open_editor()
+        await self.pilot.press("f5")
+        ask = view._region.query_one("#region-ask", AiComposer)
+        ask.focus()
+        await self.pilot.pause()
+        await paste_through_app(self.app, self.pilot, ask, CANARY_BLOCK.replace("\n", "\r\n"))
+        self.assertEqual(ask.text, CANARY_BLOCK, "CRLF normalises to the same buffer, once")
+        self.assertEqual(ask.text.count("CANARY-1"), 1)
+        status = view._region.query_one("#region-status", Static)
+        plain = status.content if isinstance(status.content, str) else status.content.plain
+        self.assertIn("pasted 6 lines", plain, f"status line: {plain!r}")
+
+    async def test_a_single_line_paste_lands_once_and_stays_silent(self) -> None:
+        """The short-paste leg on the inline door: one copy, and no status write — the note
+        threshold is `lines > COMPOSER_ROWS`, unchanged by AI-3."""
+        view = await self._open_editor()
+        await self.pilot.press("f5")
+        ask = view._region.query_one("#region-ask", AiComposer)
+        ask.focus()
+        await self.pilot.pause()
+        await paste_through_app(self.app, self.pilot, ask, "one line only")
+        self.assertEqual(ask.text, "one line only")
+        self.assertEqual(ask.document.line_count, 1)
+        status = view._region.query_one("#region-status", Static)
+        plain = status.content if isinstance(status.content, str) else status.content.plain
+        self.assertNotIn("pasted", plain, f"status line: {plain!r}")
 
     async def test_the_inline_composer_frame_names_the_send_key(self) -> None:
         view = await self._open_editor()
@@ -797,7 +875,8 @@ class RegionComposerTest(RegionCaseBase):
         live (close_window began returning False behind a dirty-veto the composer had created)
         and a future refactor must fail THIS test, not a user's close. Both doors type and
         paste; dirty stays False and close succeeds WITHOUT the veto — then a real document
-        edit still dirties (the guard SCOPES, it never disables)."""
+        edit still dirties (the guard SCOPES, it never disables). AI-3 retargets the paste
+        step to real app dispatch (`paste_through_app`); no assertion moved."""
         self._enable_ai()
         with self._serve(self._router()):
             view = await self._open_editor()
@@ -807,7 +886,7 @@ class RegionComposerTest(RegionCaseBase):
             ask.focus()
             await self.pilot.pause()
             await self.pilot.press("t", "y", "p", "e")
-            await ask._on_paste(events.Paste(text="a\nb\nc\nd"))
+            await paste_through_app(self.app, self.pilot, ask, "a\nb\nc\nd")
             await self.pilot.pause()
             self.assertFalse(view.dirty, "composer typing must not dirty the document")
             # chat door: typing

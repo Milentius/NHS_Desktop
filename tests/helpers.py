@@ -216,6 +216,50 @@ async def wait_until(predicate, pilot, timeout: float = 5.0) -> bool:
     return bool(predicate())
 
 
+#: The owner's live-paste canary, verbatim from the AI-PASTE-DIAG captures
+#: (~/team/reports/AI-PASTE-DIAG-report.md §6, `logs/capture-owner-{putty2,wt}-*.jsonl`):
+#: five CANARY lines plus the reply instruction, 133 characters. Paste tests use it so the
+#: shape under test is the shape that was measured doubling on real terminals, not an
+#: invented one. The wire variants are made from it by replacing `\n` with `\r` (Windows
+#: Terminal) or `\r\n`; the document normalises all three to `\n` (measured, AI-3).
+CANARY_BLOCK = (
+    "CANARY-1 alpha\n"
+    "CANARY-2 bravo\n"
+    "CANARY-3 charlie\n"
+    "CANARY-4 delta\n"
+    "CANARY-5 echo\n"
+    "Reply with only the five CANARY numbers, comma-separated."
+)
+
+
+async def paste_through_app(app, pilot, widget, text: str) -> None:
+    """Deliver a bracketed paste the way the driver does — through MessagePump dispatch.
+
+    **AI-3's method rule for paste tests.** `AiComposer`'s paste behaviour lives in TWO
+    handlers: its own `_on_paste` (the honesty note) and the inherited `TextArea._on_paste`
+    (the insert), and 8.2.8's `MessagePump._get_dispatch_methods` walks the widget's MRO and
+    invokes `_on_paste` from *every* class that defines it in its own `__dict__`. A direct
+    `await widget._on_paste(event)` call runs exactly ONE of them, so it cannot see the
+    interaction between them — that blind spot is why the AI-2 double insert shipped with
+    four green paste tests and was only caught on a live wire.
+
+    The route here is the one a terminal's bytes actually take, in the same order:
+    the App's message queue → `App.on_event` → its `events.Paste` branch
+    (`app.py:4142-4146`) → `focused._forward_event` → the widget's queue →
+    `_dispatch_message` → `on_event` → `_on_message` → the MRO walk. Only public API is
+    called, and the focus the test set is asserted rather than assumed.
+    """
+    from textual import events
+
+    if app.focused is not widget:
+        raise AssertionError(
+            f"the paste would not reach the intended widget: focus is {app.focused!r}"
+        )
+    app.post_message(events.Paste(text=text))
+    await pilot.pause()  # App.on_event routes the paste to the focused widget
+    await pilot.pause()  # the widget's pump runs the MRO walk (every _on_paste in it)
+
+
 @contextlib.contextmanager
 def quiesced_gc():
     """§11 P15 bug-8's method discipline, shared by §11 P23 for the aggregate-load gates.

@@ -1059,6 +1059,16 @@ only `event.text.splitlines()[0]` — a pasted multiline ask was silently trunca
 newline, in BOTH doors. `TextArea._on_paste` inserts the whole text; a paste taller than the box
 posts `Pasted(lines, chars)` and each door says so on its own one-line machinery (the panel's
 note line, kind `pasted`; the region's status line): *"pasted {lines} lines · ctrl+g sends all"*.
+
+> **AI-3 correction (2026-12-20), both halves of that sentence.** The insert was in fact landing
+> **TWICE** per paste: `AiComposer._on_paste` called `await super()._on_paste(event)`, and 8.2.8's
+> `MessagePump._get_dispatch_methods` already dispatches `_on_paste` from every MRO class that
+> defines it, so the base handler ran once as the framework's own handler and once more through
+> the explicit `super()`. And the line count was `event.text.count("\n") + 1`, which reads a bare-CR
+> paste (Windows Terminal's measured shape) as ONE line — so the note never posted there at all.
+> Both are fixed and pinned in `widgets/ai_composer.py`; see **§0l**. The paste tests as written
+> could not see either defect, because they called the handler directly — §0l records the method
+> change.
 `Enter` inserts a newline — pinned as a NEGATIVE on both doors, headless and raw-CR over the pty
 (the BM2 pattern). `soft_wrap=True` is display-only; the buffer stays verbatim (pinned: the
 newlined instruction reaches the framed request body byte-intact).
@@ -1254,6 +1264,89 @@ advances `~/team/cards/NO_COLOR-render-crash.md` from **needs-repro** to **repro
 (2026-12-19): the real `NhsdApp` booted headless with `NO_COLOR=1` and a terminal window raises
 the crash on demand. The card's blast-radius step (three window sizes, which surfaces break,
 capture evidence) is NOT done here and stays with whoever picks the card up.
+
+---
+
+## 0l. Chunk AI-3 implementation record (2026-12-20): the composer pasted every block twice, and the tall-paste note was CR-blind
+
+**What this chunk is.** Two paste defects in the shared composer, both measured on the live SSH
+wire by the owner (`~/team/reports/AI-PASTE-DIAG-report.md`; raw bytes in
+`~/team/diag/ai-paste-diag/logs/capture-owner-{putty2,wt}-*.jsonl` — the file named `putty-084950`
+is a mislabelled second Windows-Terminal run, its payload is CR; `putty2` is the real PuTTY, LF).
+One code file changed: `nhsd/widgets/ai_composer.py`. No geometry, no key, no message contract, no
+schema field, no service change. §0k's paste paragraph above carries the correction pointer.
+
+**Defect 1 — one `events.Paste`, two inserts.** The wire was cleared first, at the driver's own fd:
+**88 bytes, `ESC[200~` once, the 76-byte payload once, `ESC[201~` once → exactly one
+`events.Paste`, zero `events.Key`** (and the synthetic control confirms the same for four different
+chunkings, including the closing marker arriving in a later read). The doubling is framework
+dispatch: 8.2.8's `MessagePump._get_dispatch_methods` walks the widget's MRO and yields `_on_paste`
+from **every** class that defines it in its own `__dict__` — its `methods_dispatched` dedup covers
+only the decorated-handler branch — and `_on_message` invokes each yielded handler.
+`AiComposer.__mro__` defines `_on_paste` twice (`AiComposer`, `TextArea`), and
+`AiComposer._on_paste` also called `await super()._on_paste(event)`, so `TextArea._on_paste` —
+which is not idempotent, it inserts at the cursor and moves it — ran **twice**. Measured on both
+doors: insert #1 at `[0,0]`, insert #2 at `[5,0]`, buffer 6 → 11 lines, sha
+`51012eb39cba19ce → 3cf299e1321a9c4f`.
+
+**The fix, and the rule it follows.** The `super()` call is **removed**; the framework dispatches
+the inherited handler. This is the same posture §0k already took for `enter` — "TextArea's own
+behaviour, nothing here overrides it" — applied to paste. `AiComposer._on_paste` now posts `Pasted`
+and nothing else. No flag, guard or workaround was invented: the framework was confirmed to reach
+the base handler on every path exercised (headless real dispatch, live pty, both doors), which was
+the condition the brief set for proceeding.
+
+**Defect 2 — the note counted only LF.** `lines = event.text.count("\n") + 1`. The two clients
+differ on the wire, measured: **PuTTY sends LF, Windows Terminal sends bare CR.** For the CR shape
+the count was 1, so a 6-line paste posted no `Pasted` at all while the document grew to six lines
+— the honesty note was silently absent on exactly the CR client. (That also explains why §0k's
+"the note appears" never reproduced the owner's "no note" observation: it was a client-shape
+difference, not the busy guards.) **The fix normalises `\r\n` and `\r` to `\n` before counting.**
+It was chosen over `len(text.splitlines())` because the document's own line arithmetic
+(`Document.replace_range`: `splitlines()` plus an appended empty line when the text ends in a
+newline) counts a trailing break as an extra line, and `splitlines()` alone under-reads it by one.
+Measured after the fix, `Pasted.lines` equals the resulting `document.line_count` for every shape:
+LF 6, CR 6, CRLF 6, trailing-LF 7, single 1, empty 1.
+
+**Unchanged, deliberately.** The threshold `lines > COMPOSER_ROWS` (`COMPOSER_ROWS = 2`), the
+`Pasted(lines=, chars=)` message shape, and both consumers (`ai_chat.py on_ai_composer_pasted`,
+`ai_region.py on_ai_composer_pasted`). Also measured and asserted rather than assumed: the document
+normalises CR and CRLF into its own newline, so all three shapes leave the **identical** buffer
+(owner captures: sha `874f392bb10b878c` for both the LF and the CR paste) — the new tests assert
+that measured buffer.
+
+**The integration fact this chunk measured (and the blind spot it closes).** A test that calls
+`await widget._on_paste(event)` **directly** runs exactly ONE handler from the MRO, so it cannot
+observe the interaction between two of them. Four §0k paste tests were green across the doubling
+for precisely this reason. Paste tests now deliver through `tests.helpers.paste_through_app`, which
+posts the event to the App's queue and takes the route a terminal's bytes take: `App.on_event` →
+the `events.Paste` branch (`app.py:4142-4146`) → `focused._forward_event` → the widget's pump →
+`_dispatch_message` → `on_event` → `_on_message` → the MRO walk. Public API only, and the focus it
+relies on is asserted. One related trap is recorded in the helper: a bare
+`widget.post_message(Paste)` leaves the event **un-forwarded**, so it bubbles to the App and is
+forwarded a second time (measured: 4 inserts) — a test written that way fails for the wrong reason.
+
+**Test retargets (every one NAMED, none deleted, none weakened).** `test_ai.py`:
+`test_multiline_paste_lands_intact_and_says_so`, `test_a_paste_that_fits_the_box_is_not_announced`.
+`test_ai_region.py`: `test_a_tall_paste_is_named_on_the_status_line`,
+`test_composer_edits_never_dirty_the_document` (paste step only). Every assertion stands; only the
+delivery moved. The now-unused `from textual import events` in both files was removed with them.
+
+**New pins (+8 tests; §0k's numbers amended here, not rewritten).** On both doors, through real
+dispatch, with the owner's verbatim canary: `test_a_pasted_block_lands_exactly_once`,
+`test_a_cr_paste_lands_once_and_still_names_itself`, `test_a_crlf_paste_lands_once_and_still_names_itself`,
+`test_a_single_line_paste_lands_once_and_stays_silent`. **Proof they bite:** against the unfixed
+tree 11 of the 12 paste tests fail on the doubled buffer; with defect 1 fixed alone, exactly one
+fails — `AssertionError: '' != 'pasted'` on the CR leg — isolating defect 2; with both, all 12 pass.
+
+**Suite arithmetic.** `test_ai` 88 → **92**, `test_ai_region` 54 → **58** (+8 total);
+`test_ai_inline` 25 and `test_architecture` 66 unchanged. Targeted run (`env -u NO_COLOR -u
+FORCE_COLOR -u COLORTERM`, inside tmux, venv interpreter, box idle): those four modules →
+**`Ran 241 tests in 732.709s` / `OK`**, exit 0. **Predicted full-suite total 2772** (2764 + 8) —
+**CONFIRMED**: the certifying full suite ran on the final tree, owner-run idle+alone in tmux
+under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`: **`Ran 2772 tests in 5382.452s` /
+`OK (skipped=1)`**, no flake fired. **2772 OK (skipped=1) is the suite of record for the AI-3
+paste fix**; 2764 stays the record for `7794a2d`.
 
 ---
 

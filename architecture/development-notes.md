@@ -4828,3 +4828,109 @@ errors=37)` line stays a REPRODUCTION of the NO_COLOR defect, never a baseline.
 the land step (`<reconciled> OK, skipped=1` where the certified number belongs) and is left as-is
 by design — amending four published refs across two remotes is not worth a cosmetic fix — so these
 doc lines, not the commit message, carry the true number.
+
+## 2026-12-20 — AI-3: the AI composer pasted every block twice, and the tall-paste note was CR-blind
+
+Baseline `e6f689f` (branch `testing`, porcelain empty, re-collected before any edit), seat claimed
+and released on the ledger. Diagnosis is the owner's, from a read-only wire capture:
+`~/team/reports/AI-PASTE-DIAG-report.md` plus the live client captures
+`~/team/diag/ai-paste-diag/logs/capture-owner-{putty2,wt}-*.jsonl` (and note:
+`capture-owner-putty-084950.jsonl` is a MISLABELLED second WT run — its payload is CR; the real
+PuTTY capture is `putty2`, LF. Verified from the raw bytes, not the filename). This chunk changes
+one code file, `nhsd/widgets/ai_composer.py`, and the tests that failed to see the defect.
+
+**Defect 1 — one paste, two inserts.** A 6-line right-click paste into either AI door landed the
+block twice, back-to-back; `Shift+Insert` and Windows Terminal `ctrl+v` behaved the same. The wire
+was innocent, measured at the driver's own fd: **88 bytes, `ESC[200~` once, the 76-byte payload
+once, `ESC[201~` once, exactly one `events.Paste`, zero `events.Key`.** The doubling is framework
+dispatch meeting an explicit `super()` call:
+
+* 8.2.8's `MessagePump._get_dispatch_methods` (`message_pump.py:743`) walks `self.__class__.__mro__`
+  (`:758`) and, in the naming-convention fallback (`:794-800`), yields `_on_paste` from **every**
+  class that defines it in its own `__dict__`. Its `methods_dispatched` dedup set guards only the
+  decorated-handler branch, not this one.
+* `MessagePump._on_message` (`:821-829`) then `await invoke`s **each** yielded handler.
+* `AiComposer.__mro__` defines `_on_paste` **twice** — `AiComposer` (MRO[0]) and `TextArea`
+  (MRO[1]) — and `AiComposer._on_paste` called `await super()._on_paste(event)`, so
+  `TextArea._on_paste` ran once as the framework's own MRO handler and once more through that
+  call. It is not idempotent: it inserts at the cursor and moves the cursor.
+
+Captured on the live wire, both doors, identical signature — insert #1 at `[0,0]` (chain through
+`ai_composer.py:131`), insert #2 at `[5,0]` (chain `_callback.py:96 invoke` → `TextArea._on_paste`
+directly), buffer `6 lines → 11 lines`, sha `51012eb39cba19ce → 3cf299e1321a9c4f`.
+
+**Fix.** The explicit `super()` call is **removed**; the framework dispatches the base handler.
+`AiComposer._on_paste` now posts `Pasted` and does nothing else. This is the rule the file already
+states for `enter` — "TextArea's own behaviour, nothing here overrides it" — extended to paste. No
+flag, no guard, no workaround was invented, and the framework was confirmed to dispatch the base
+handler on every path exercised (headless real dispatch, live pty, both doors).
+
+**Defect 2 — the note was blind to CR.** `lines = event.text.count("\n") + 1`. Measured wire
+shapes: **PuTTY delivers LF, Windows Terminal delivers bare CR** (owner captures: putty2 payload
+`…616c7068610a…`, wt payload `…616c7068610d…`). For the CR shape the count was 1, so a 6-line
+paste posted **no `Pasted` at all** while the document grew to six lines — the honesty note was
+silently missing on exactly the client that uses CR. (This is also why the owner's original
+observation "no tall paste note appeared" did not reproduce in the LF-only diag captures: it was
+the CR client, not the busy guards.)
+
+**Fix.** Normalise `\r\n` and `\r` to `\n` before counting. Chosen over the brief's
+`len(event.text.splitlines())` because the document's own arithmetic
+(`Document.replace_range`, `_document.py:271`: `splitlines()` **plus** an appended empty line when
+the text ends in a newline) counts a trailing break as an extra line; `splitlines()` alone
+under-reads it by one. Measured post-fix, `Pasted.lines` equals the resulting
+`document.line_count` for every shape tried: LF 6, CR 6, CRLF 6, trailing-LF 7, single 1, empty 1.
+The threshold (`lines > COMPOSER_ROWS`, `COMPOSER_ROWS = 2`), the `Pasted(lines=, chars=)` shape
+and both consumers (`ai_chat.py on_ai_composer_pasted`, `ai_region.py on_ai_composer_pasted`) are
+untouched — a counting fix, not a contract change. Also measured: the document normalises CR and
+CRLF into its own newline, so all three shapes leave the **same** buffer (sha `874f392bb10b878c`
+in the owner's captures) — the tests assert that measured buffer, not an assumed one.
+
+**The method lesson — the direct-call blind spot.** Four AI-2 paste tests were green across the
+doubling because each called `await widget._on_paste(events.Paste(...))` **directly**. A direct
+call runs exactly ONE handler; the defect lived in the interaction between TWO handlers that only
+the message pump dispatches. Every paste test now goes through
+`tests.helpers.paste_through_app`, which posts the event to the App's own queue and follows the
+route a terminal's bytes take — `App.on_event` → the `events.Paste` branch (`app.py:4142-4146`) →
+`focused._forward_event` → the widget's pump → `_dispatch_message` → `on_event` → `_on_message` →
+the MRO walk — using public API only, and asserting the focus it depends on. A second injection
+detail is recorded in the helper: a bare `widget.post_message(Paste)` leaves the event
+un-forwarded, so it bubbles to the App and is forwarded a SECOND time (measured: 4 inserts) — a
+test written that way would fail for the wrong reason.
+
+**Test retargets (every one NAMED, none deleted, none weakened).** `test_ai.py`
+`test_multiline_paste_lands_intact_and_says_so`, `test_a_paste_that_fits_the_box_is_not_announced`;
+`test_ai_region.py` `test_a_tall_paste_is_named_on_the_status_line`,
+`test_composer_edits_never_dirty_the_document` (paste step only). All four keep every assertion —
+only the delivery mechanism moved. The two `from textual import events` imports became unused with
+the retargets and were removed.
+
+**New pins (+8).** On BOTH doors (chat `#ai-prompt`, inline `#region-ask`), through real dispatch,
+using the owner's verbatim canary block: `test_a_pasted_block_lands_exactly_once`,
+`test_a_cr_paste_lands_once_and_still_names_itself`,
+`test_a_crlf_paste_lands_once_and_still_names_itself`,
+`test_a_single_line_paste_lands_once_and_stays_silent`.
+
+**Proof the tests bite (the point of the chunk).** Against the unfixed tree the 12 paste tests
+fail — 11 on the doubled buffer (`AssertionError: 'one line onlyone line only' != 'one line only'`,
+`'a\nb\nc\nda\nb\nc\nd' != 'a\nb\nc\nd'`, the canary block twice) and
+`test_composer_edits_never_dirty_the_document` passing for its own unrelated reason. With defect 1
+fixed ALONE, exactly one test fails — `test_a_cr_paste_lands_once_and_still_names_itself`,
+`AssertionError: '' != 'pasted'` — isolating defect 2. With both fixes, all 12 pass.
+
+**Targeted verification.** `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM TERM=xterm-256color`,
+inside tmux, venv interpreter: `tests.test_ai tests.test_ai_region tests.test_ai_inline
+tests.test_architecture` → **`Ran 241 tests in 732.709s` / `OK`**, exit 0. Reconciles: `test_ai`
+88 → **92** (+4), `test_ai_region` 54 → **58** (+4), `test_ai_inline` 25 unchanged,
+`test_architecture` 66 unchanged. The paste set alone: `Ran 12 tests in 70.720s / OK`.
+**Predicted full-suite total 2772** (2764 + 8) — **CONFIRMED**: the certifying full suite ran on
+the final tree, owner-run idle+alone in tmux, venv interpreter, under `env -u NO_COLOR -u
+FORCE_COLOR -u COLORTERM` — **`Ran 2772 tests in 5382.452s` / `OK (skipped=1)`**, no failure and
+no flake fired, so no rerun was needed. **2772 OK (skipped=1)** is the suite of record for the
+AI-3 fix; 2764 stays the record for `7794a2d`. Duration series:
+6987/6710/5192/5187/5743/5343/5604/5603/5382. Log: `~/team/ai3-certify.out` (verbose-line count
+independently reconciles to 2772).
+
+**Untouched, by ruling.** Every row constant, `RegionFloorsTest` and the default-window
+content-rows pins, the `ctrl+g`/`ctrl+l` chords, both send paths and their gates,
+`services/ai.py`, `nhsd/app.py` (210/210, zero headroom), `tools/wizard.py`, the schema, and the
+frozen records `00`–`23`. No commit, no push.
