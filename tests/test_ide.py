@@ -1007,9 +1007,15 @@ class IdeDesktopTest(unittest.IsolatedAsyncioTestCase):
         from textual.widgets import Button  # the dismissed class; this window no longer uses it
 
         self.assertEqual(list(view.query(Button)), [],
-                         "toolbar, toggle, entries and dock close are all `BarChip`s now")
-        self.assertEqual(len(list(view.query(BarChip))), len(BAR_CHIPS) + len(SHORTCUTS) + 2,
-                         "six toolbar chips, fourteen entries, the toggle and the close chip")
+                         "toolbar, toggle, entries, dock close and the AI panel are all `BarChip`s")
+        # IDE-AI-1 retarget (named, strength kept): the AI panel adds three chips of its own — the
+        # split-button toggle half and the build Accept/Reject decisions — composed always (hidden by
+        # `display`, still counted by `query`), so the total grows by exactly three. The claim is
+        # unchanged and still bites: NO Textual `Button` exists in this window, and the chip count is
+        # pinned to the real tables + the panel's three.
+        self.assertEqual(len(list(view.query(BarChip))), len(BAR_CHIPS) + len(SHORTCUTS) + 2 + 3,
+                         "six toolbar chips, fourteen entries, the toggle, the close chip, "
+                         "and the AI panel's toggle/accept/reject")
         view.action_hide_shortcuts()
         await self.pilot.pause(0.2)
 

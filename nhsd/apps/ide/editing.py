@@ -27,17 +27,37 @@ count stays at the §2 three. The pieces:
   `apps/editor/text_area.py` with the same contract: literal, case-sensitive, over the
   document's line store, never a regex (§9: a user pattern is unbounded backtracking),
   never the whole-document join, never the disk.
+* **The AI-panel composer and its pure diff renderer** (IDE-AI-1, docs/ai-integration.md §0m).
+  `IdeAiComposer` is the shared `widgets/ai_composer.py` `AiComposer` **copied into this app and
+  adapted**, not imported — the owner ruled copy-don't-import for the IDE's AI widgets, exactly as
+  the search helpers were copied rather than crossed (§2). It keeps the ruled send chord
+  (`ctrl+g`) and the paste-honesty rule, and — critically — the AI-3 fix: `_on_paste` posts
+  `Pasted` and NOTHING else, never calling `super()._on_paste` (the MRO double-insert that
+  doubled every block). `ide_diff_text` is the review surface's `difflib` renderer, copied from
+  `ai_region.py`'s `_diff_body`/`_safe_line` with the same rules (tabs survive — a code diff whose
+  indent silently vanishes describes bytes the apply will not write; controls drop; the tail past
+  `DIFF_VIEW_ROWS` is counted and named, never dropped). The panel widget itself lives in
+  `view.py` because it composes this window's `BarChip`s; the composer and the pure text helpers
+  live here, beside the other text-area faces.
 """
 
 from __future__ import annotations
 
+import difflib
 from pathlib import Path
 from typing import Optional
+from unicodedata import category
 
+from rich.text import Text
+from textual import events
+from textual.binding import Binding
 from textual.document._document import Document
 from textual.document._wrapped_document import WrappedDocument
 from textual.geometry import Size
+from textual.message import Message
 from textual.widgets import TextArea
+
+from nhsd.util.i18n import _
 
 #: How many buffers one IDE window holds at once. Tabs are what made it an IDE; an unbounded
 #: stack of them is the unbounded growth §8 forbids, and a number past a handful is a file
@@ -339,15 +359,203 @@ def parse_position(text: str) -> "Optional[tuple[int, Optional[int]]]":
 FIND_WINDOW_LINES = 2048
 
 
+# -- IDE-AI-1: the copied AI-panel composer + pure diff renderer (docs/ai-integration.md §0m) --
+#
+# Owner ruling: the IDE gets its OWN COPIES of the AI widgets, adapted, not imports (§2's
+# copy-don't-import, the same route the search helpers took). `widgets/ai_composer.py` is the
+# shared f5/f9 composer; `IdeAiComposer` is its IDE-local copy with the AI-3 paste fix carried
+# whole, and `ide_diff_text` is `ai_region.py`'s `_diff_body`/`_safe_line` copied here. The panel
+# widget that composes them lives in `view.py` (it needs this window's `BarChip`).
+
+#: The ruled send chord and the answer/scroll focus door — the SAME classic control bytes the
+#: editor doors carry (`widgets/ai_composer.py` SEND_KEY/SCROLL_KEY). Copied as literals here (the
+#: owner ruled copy-don't-import), and pinned equal to the shared widget's constants by
+#: `tests/test_ide_ai.py` so the two doors cannot drift apart on a later edit.
+SEND_KEY = "ctrl+g"
+SCROLL_KEY = "ctrl+l"
+
+#: Content rows the composer shows (the editor ruled 2; copied). With `TextArea`'s default
+#: `border: tall` the box is 4 rows TOTAL — Textual is border-box, the border rows live INSIDE the
+#: declared height (docs/ai-integration.md §0k). The panel floor counts this box.
+COMPOSER_ROWS = 2
+COMPOSER_BOX_ROWS = COMPOSER_ROWS + 2
+
+#: Diff rows ever painted in the review surface; beyond it the tail is counted and named, never
+#: silently dropped (chunk B2's rule, copied — the honest `truncated=True` pattern).
+DIFF_VIEW_ROWS = 200
+
+#: The two panel modes. Words are the current-state signal (a non-colour cue, §14); the split
+#: button shows the mode in letters, and the glyph half is the only clickable part.
+MODE_PLAN = "plan"
+MODE_BUILD = "build"
+
+#: The split button's two halves, spelled per mode. The label half is words (never a button); the
+#: glyph half is the toggle. `'[ Plan Mode ][~]'` / `'[ Build Mode ][+]'` — the owner's shape.
+MODE_LABELS = {MODE_PLAN: _("Plan Mode"), MODE_BUILD: _("Build Mode")}
+MODE_GLYPHS = {MODE_PLAN: "~", MODE_BUILD: "+"}
+
+
+class IdeAiComposer(TextArea):
+    """The IDE panel's 2-row multi-line composer — `AiComposer` copied and adapted (§0m).
+
+    Same contract as the shared widget: sends on the ruled `ctrl+g` (non-priority, composer-only),
+    `enter` inserts a newline (TextArea's own behaviour, nothing overridden), and a paste taller
+    than the box is NAMED, never hidden. The AI-3 fix is carried whole: `_on_paste` posts `Pasted`
+    and NOTHING else — it does not call `super()._on_paste`, because 8.2.8's
+    `MessagePump._get_dispatch_methods` already dispatches the inherited `TextArea._on_paste` (the
+    insert) as its own MRO handler, so an explicit `super()` call would insert the block twice. The
+    line count normalises `\\r\\n`/`\\r` before counting (PuTTY sends LF, Windows Terminal sends CR).
+    """
+
+    class SendRequested(Message):
+        """The send chord while this composer holds the keyboard. Carries the composer (8.2.8
+        messages expose no public sender), not a payload: the panel reads the whole buffer verbatim
+        and applies its own gates, so the non-blank rule and the one-in-flight latch keep one home."""
+
+        def __init__(self, composer: "IdeAiComposer") -> None:
+            super().__init__()
+            self.composer = composer
+
+    class Pasted(Message):
+        """A paste taller than the box can show — the honesty note, never a silent cut."""
+
+        def __init__(self, composer: "IdeAiComposer", lines: int, chars: int) -> None:
+            super().__init__()
+            self.composer = composer
+            self.lines = lines
+            self.chars = chars
+
+    DEFAULT_CSS = """
+    IdeAiComposer {
+        height: 4;  /* COMPOSER_BOX_ROWS: border-box — border: tall rows INSIDE, 2 content rows */
+        width: 1fr;
+    }
+    """
+
+    # Non-priority, on the composer: it answers ONLY while the composer holds the keyboard.
+    # `TextArea` binds no `ctrl+g`, so nothing above steals it from the buffer and nothing here
+    # steals a printable from it.
+    BINDINGS = [
+        Binding(SEND_KEY, "ai_composer_send", _("Send"), show=False, priority=False),
+    ]
+
+    def __init__(self, *, label: str = "", key_hint: str = "", **kwargs) -> None:
+        kwargs.setdefault("soft_wrap", True)  # display only: the buffer stays verbatim
+        super().__init__(**kwargs)
+        # The label rides the FRAME, not a placeholder (TextArea has none) — the same
+        # "paints on existing rules, never as a text row" pattern the shared composer uses.
+        self.border_title = label
+        self.border_subtitle = key_hint
+
+    def clear_text(self) -> None:
+        """Empty the buffer (the door's post-send rule decides who calls it)."""
+        self.load_text("")
+
+    def action_ai_composer_send(self) -> None:
+        self.post_message(self.SendRequested(self))
+
+    async def _on_paste(self, event: events.Paste) -> None:
+        # AI-3's fix, carried into this copy: the INSERT is not this method's job. The framework
+        # dispatches the inherited `TextArea._on_paste` (which inserts the whole text, newlines
+        # included) as its own MRO handler right after this one; calling `super()._on_paste` here
+        # would run it a SECOND time — one `events.Paste`, the block twice (the AI-3 defect). What
+        # is left here is the honesty note, and nothing else. The count is newline-style agnostic
+        # because the wire is: PuTTY delivers LF, Windows Terminal bare CR, and the document
+        # normalises either into its own newline, so `count("\n") + 1` alone read a CR paste as one
+        # line and the note never fired. Normalising first reproduces `document.line_count` for all
+        # three shapes; `len(splitlines())` would under-read a trailing newline by one.
+        text = event.text.replace("\r\n", "\n").replace("\r", "\n")
+        lines = text.count("\n") + 1
+        if lines > COMPOSER_ROWS:
+            self.post_message(self.Pasted(self, lines=lines, chars=len(event.text)))
+
+
+def _safe_line(text: str) -> str:
+    """One display-safe diff line: C0/C1 controls dropped, TAB kept, nothing else rewritten.
+
+    `strip_control` drops tab (it is Cc) — right for prose, wrong for a code diff where the
+    indentation on screen must match the indentation that will be applied (chunk B2's divergence,
+    carried into this copy).
+    """
+    return "".join(
+        char if (category(char)[0] != "C" or char == "\t") else "" for char in text
+    )
+
+
+def ide_diff_text(old_text: str, new_text: str) -> Text:
+    """`difflib.unified_diff` styled by line shape — `ai_region.py`'s renderer, copied (§0m).
+
+    No markup strings near model output: the answer enters as `Text`. Beyond `DIFF_VIEW_ROWS` the
+    tail is counted and named, never dropped; an all-identical proposal says so. The build door's
+    default target is INSERT AT CURSOR, so `old_text` is the empty range at the cursor and the
+    diff reads as pure additions — honest, because that is exactly what the apply will write.
+    """
+    body = Text()
+    diff = difflib.unified_diff(
+        old_text.split("\n"), new_text.split("\n"),
+        fromfile=_("current"), tofile=_("proposed"), lineterm="", n=2,
+    )
+    painted = 0
+    dropped = 0
+    for line in diff:
+        if painted >= DIFF_VIEW_ROWS:
+            dropped += 1
+            continue
+        painted += 1
+        plain = _safe_line(line)
+        if plain.startswith("+") and not plain.startswith("+++"):
+            body.append(plain + "\n", style="green")
+        elif plain.startswith("-") and not plain.startswith("---"):
+            body.append(plain + "\n", style="red")
+        elif plain.startswith("@@"):
+            body.append(plain + "\n", style="cyan bold")
+        elif plain.startswith(("+++", "---")):
+            body.append(plain + "\n", style="bold")
+        else:
+            body.append(plain + "\n")
+    if dropped:
+        body.append(_("… {count} more diff lines not shown").format(count=dropped) + "\n",
+                    style="dim italic")
+    if painted == 0:
+        body.append(_("the proposal is identical to the text on screen"), style="dim italic")
+    return body
+
+
+def edit_end_location(start: tuple[int, int], replacement: str) -> tuple[int, int]:
+    """The coordinate just AFTER an applied edit: the end of `replacement`'s last line.
+
+    The IDE copy of the editor's `_edit_end_location` (Phase F's caret rule): one line → same row,
+    `start` column + length; many → `start` row + newline count, column = the last line's length.
+    Character coordinates, multibyte-safe the same way the insert seam is. After a build apply the
+    caret lands here (the end of what was applied), not where it started.
+    """
+    lines = replacement.split("\n")
+    if len(lines) == 1:
+        return (start[0], start[1] + len(lines[0]))
+    return (start[0] + len(lines) - 1, len(lines[-1]))
+
+
 __all__ = [
     "BLOCK_OPENERS",
+    "COMPOSER_BOX_ROWS",
+    "COMPOSER_ROWS",
+    "DIFF_VIEW_ROWS",
     "FIND_WINDOW_LINES",
+    "IdeAiComposer",
+    "IdeTextArea",
     "LANGUAGE_BY_SUFFIX",
     "MAX_BUFFERS",
-    "IdeTextArea",
+    "MODE_BUILD",
+    "MODE_GLYPHS",
+    "MODE_LABELS",
+    "MODE_PLAN",
+    "SCROLL_KEY",
+    "SEND_KEY",
     "apply_language",
+    "edit_end_location",
     "find_backward",
     "find_forward",
+    "ide_diff_text",
     "language_for",
     "parse_position",
     "plan_replacements",

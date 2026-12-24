@@ -64,15 +64,20 @@ desktop window:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import time
+from dataclasses import dataclass, replace as dataclass_replace
 from pathlib import Path
 from typing import Optional, Union
 
 from rich.cells import cell_len
 from rich.markup import escape
+from rich.text import Text
 from textual import events
 from textual.binding import Binding
-from textual.containers import Horizontal, ItemGrid, Vertical
+from textual.containers import Horizontal, ItemGrid, Vertical, VerticalScroll
+from textual.dom import NoScreen
 from textual.message import Message
 from textual.selection import Selection
 from textual.widgets import DirectoryTree, Static, TabbedContent, TabPane
@@ -81,28 +86,75 @@ from textual.worker import NoActiveWorker, get_current_worker
 from nhsd.apps.ide.editing import (
     FIND_WINDOW_LINES,
     MAX_BUFFERS,
+    MODE_BUILD,
+    MODE_GLYPHS,
+    MODE_LABELS,
+    MODE_PLAN,
+    SCROLL_KEY,
+    SEND_KEY,
+    IdeAiComposer,
     IdeTextArea,
     apply_language,
+    edit_end_location,
     find_backward,
     find_forward,
+    ide_diff_text,
     language_for,
     parse_position,
     plan_replacements,
 )
+from nhsd.services.ai import (
+    AiErrorKind,
+    AiService,
+    extract_replacement,
+    plan_file_context,
+    plan_transcript_context,
+    revision_pin,
+)
 from nhsd.services.files import DocumentSave, FileService
 from nhsd.services.launcher import Launch, ProcessState
 from nhsd.services.notify import Severity
-from nhsd.settings import IdeSettings
+from nhsd.settings import AiSettings, IdeSettings
 from nhsd.shell import actions
 from nhsd.util.i18n import _, ngettext
 from nhsd.util.text import fit, strip_control
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
 from nhsd.widgets.process import ProcessOutput
 
+LOG = logging.getLogger("nhsd.ide")
+
 #: Bytes of document handed to a `TextArea` per worker hop — the Editor's measured figure
 #: (§11 P6: one `load_text` on the gate file costs seconds of dead loop; chunked hops keep every
 #: stall inside Textual's own slow boundary). Copied as a constant, not imported across apps (§2).
 FEED_CHUNK_BYTES = 128 * 1024
+
+# -- IDE-AI-1: the AI panel's geometry (docs/ai-integration.md §0m) -----------------------------
+#
+# ONE panel, docked RIGHT of the body (tree + editor), toggled open/closed by f5 and between
+# PLAN and BUILD by ctrl+b / the split button / the palette. Like the editor's region it steals
+# COLUMNS, never rows, and below its floor it DECLINES with a note and the layout never moves
+# (§11 E's posture, restated here). The floors are derived, not hand-set, and pinned by
+# `tests/test_ide_ai.py`:
+#   * width: the dock column PLUS the body it shares the row with. The body is the 26-cell tree
+#     beside an editor column that must stay usable; the dock is sized by what it must show whole —
+#     the split button (`[ Plan Mode ][~]` ≈ 17 cells) and the two one-row Accept/Reject chips, all
+#     `BarChip`s (the IDE owns no 16-column framed Buttons), so 30 columns is roomy.
+#   * height: the composer's 4-row border-box + the note row + a transcript/diff viewport ≥ 3 +
+#     the header row + the actions row + margins. The IDE's default 76×22 window gives 74×19
+#     content and a 16-row body, so the panel opens there; a 40-column tile (content 38) declines.
+
+#: The docked panel's fixed width, in columns (the controls it must always show whole).
+IDE_PANEL_COLS = 30
+#: The body column the panel shares the row with: the tree's 26 cells plus a usable editor floor.
+_IDE_TREE_COLS = 26
+_IDE_EDIT_MIN_COLS = 14
+_IDE_BODY_MIN_COLS = _IDE_TREE_COLS + _IDE_EDIT_MIN_COLS  # 40
+#: Minimum VIEW content columns/rows for the panel to open. The arithmetic test pins both halves.
+IDE_AI_MIN_COLS = IDE_PANEL_COLS + _IDE_BODY_MIN_COLS  # 70
+IDE_AI_MIN_ROWS = 11
+
+#: The panel's own widget ids (one spelling shared by the widget and the tests).
+IDE_AI_PANEL_ID = "ide-ai-panel"
 
 #: One dirty marker, one colour, in every window (§14: colour is never the only cue).
 DIRTY_MARK = "[red]● " + _("modified") + "[/red]"
@@ -451,6 +503,400 @@ class ShortcutBackdrop(Vertical):
         self.post_message(ShortcutBackdrop.Dismissed())
 
 
+class IdeAiTranscriptScroll(VerticalScroll):
+    """The plan transcript viewport — the shared `AiAnswerScroll` copied and adapted (§0m).
+
+    Two jobs, one class, exactly the editor's f9-scroll contract:
+    * **Scroll parity** — a `VerticalScroll` subclass carries up/down/left/right/home/end/pageup/
+      pagedown, so a long plan answer scrolls (a bare `Static` could not — the AI-2 finding).
+    * **The quit-door shield** — a focused plain scroll hands the desktop's priority `q` to the
+      keyboard; `check_consume_key` consuming printables removes `q` from every map in the chain,
+      so typing in the transcript is inert. Chords with no printable (`escape`, `f5`, `f9`,
+      `ctrl+l`) still reach the view. The shield is on the TRANSCRIPT only — the build diff keeps
+      its exact posture so the panel's priority `a`/`r` stay live there (owner condition, §0k).
+    """
+
+    def check_consume_key(self, key: str, character: Optional[str]) -> bool:
+        return character is not None and character.isprintable()
+
+
+class IdeAiPanel(Vertical):
+    """The IDE's ONE AI panel: plan (chat) and build (propose→review→accept), toggled.
+
+    The shared `widgets/ai_region.py` + `ai_chat.py` surface **copied into this app and adapted**
+    (§2's copy-don't-import, the owner's ruling for IDE-AI-1). Adaptations, each forced by this
+    window's own rules:
+    * **`BarChip`s, never Textual `Button`s** — `test_the_shortcuts_control_is_not_a_button_widget`
+      forbids a `Button` in this window, so the split-button toggle and the Accept/Reject decisions
+      are the house chip (this also sidesteps the editor's three-row Button-box floor: a chip is
+      one row, its label always whole).
+    * **ONE composer, two meanings** — the panel is a single docked column with one input at the
+      bottom; its `ctrl+g` send posts `PlanSent` in plan mode and `BuildSent` in build mode. The
+      plan transcript lives above it; the build diff + decisions live above it in build mode.
+    * **Plan mode has NO write door** — there is no Insert/Accept reachable in plan mode at all; the
+      only path to a buffer edit is `AcceptRequested`, which the panel can only raise in build mode
+      with a proposal shown. The view enforces the same gate again (`_apply_build_proposal` checks
+      the mode), so "plan cannot write" is structural, not a hope.
+
+    Like the region, this presents and asks: no service, no thread, no buffer. It owns the mode
+    latch (`mode`), the busy latches, the transcript display and the diff render; the view runs the
+    network and the edit. Keys: the composer carries `ctrl+g` (its own, non-priority); the panel
+    carries `a`/`r`/`escape` PRIORITY (the region's mechanism — live only while the diff holds the
+    keyboard, inert without a proposal) and `ctrl+l` non-priority (composer↔body focus).
+    """
+
+    class ModeToggleRequested(Message):
+        """The split button's right half was clicked — the view flips the mode."""
+
+    class PlanSent(Message):
+        """`ctrl+g` in the composer while PLAN mode is up, with a non-blank question."""
+
+        def __init__(self, question: str) -> None:
+            super().__init__()
+            self.question = question
+
+    class BuildSent(Message):
+        """`ctrl+g` in the composer while BUILD mode is up, with a non-blank instruction."""
+
+        def __init__(self, instruction: str) -> None:
+            super().__init__()
+            self.instruction = instruction
+
+    class AcceptRequested(Message):
+        """`Accept` (chip or `a` while the diff holds the keyboard) — the view applies, gated."""
+
+    class RejectRequested(Message):
+        """`Reject` (chip or `r`) — the view drops the proposal, writes nothing."""
+
+    class CloseRequested(Message):
+        """`escape` while the panel holds the keyboard — the view closes the dock."""
+
+    DEFAULT_CSS = """
+    IdeAiPanel {
+        width: 30;
+        height: 1fr;
+        padding: 0 1;
+        background: $surface;
+        border: round $primary;
+    }
+    IdeAiPanel > #ide-ai-header {
+        width: 1fr;
+        height: 1;
+    }
+    IdeAiPanel > #ide-ai-header > #ide-ai-mode-label {
+        width: auto;
+        height: 1;
+        padding: 0 1;
+        background: $panel;
+        color: $text;
+        text-style: bold;
+    }
+    IdeAiPanel > #ide-ai-header > #ide-ai-mode-toggle {
+        width: auto;
+        height: 1;
+        margin-left: 1;
+        background: $panel;
+    }
+    IdeAiPanel > #ide-ai-plan, IdeAiPanel > #ide-ai-build {
+        width: 1fr;
+        height: 1fr;
+    }
+    IdeAiPanel > #ide-ai-plan > #ide-ai-transcript {
+        width: 1fr;
+        height: 1fr;
+        margin: 0;
+        border: tall $border-blurred;
+    }
+    IdeAiPanel > #ide-ai-plan > #ide-ai-transcript:focus {
+        border: tall $border;
+    }
+    IdeAiPanel > #ide-ai-plan > #ide-ai-transcript > #ide-ai-transcript-lines {
+        width: 1fr;
+    }
+    IdeAiPanel > #ide-ai-build > #ide-ai-status {
+        width: 1fr;
+        height: 1;
+    }
+    IdeAiPanel > #ide-ai-build > #ide-ai-diff {
+        width: 1fr;
+        height: 1fr;
+    }
+    IdeAiPanel > #ide-ai-build > #ide-ai-actions {
+        width: 1fr;
+        height: 1;
+    }
+    IdeAiPanel > #ide-ai-build > #ide-ai-actions > BarChip {
+        margin-right: 1;
+    }
+    IdeAiPanel > #ide-ai-note {
+        width: 1fr;
+        height: 1;
+    }
+    IdeAiPanel > IdeAiComposer {
+        width: 1fr;
+    }
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._mode = MODE_PLAN  # default PLAN on first open (owner ruling)
+        self._busy_plan = False
+        self._busy_build = False
+        self._proposal = False
+        self._note_is_busy = False
+        self._status_is_busy = False
+
+    def compose(self):
+        yield Horizontal(
+            Static(self._label_text(), id="ide-ai-mode-label"),
+            BarChip(self._glyph_text(), id="ide-ai-mode-toggle"),
+            id="ide-ai-header",
+        )
+        yield Vertical(
+            IdeAiTranscriptScroll(Static("", id="ide-ai-transcript-lines"), id="ide-ai-transcript"),
+            id="ide-ai-plan",
+        )
+        yield Vertical(
+            Static("", id="ide-ai-status"),
+            VerticalScroll(Static("", id="ide-ai-diff-lines"), id="ide-ai-diff"),
+            Horizontal(
+                BarChip(_("Accept"), id="ide-ai-accept"),
+                BarChip(_("Reject"), id="ide-ai-reject"),
+                id="ide-ai-actions",
+            ),
+            id="ide-ai-build",
+        )
+        yield Static("", id="ide-ai-note")
+        yield IdeAiComposer(
+            id="ide-ai-ask", label=_("Ask, or describe the change…"),
+            key_hint=_("{send} sends · {scroll} scrolls").format(send=SEND_KEY, scroll=SCROLL_KEY),
+        )
+
+    def on_mount(self) -> None:
+        # Only the active mode's body shows; build starts with no proposal, chips inert.
+        self._apply_mode_visibility()
+        self._sync_actions_enabled()
+
+    # -- the mode door (presentation only; the view owns requests and edits) ------------------
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    @property
+    def busy(self) -> bool:
+        return self._busy_plan or self._busy_build
+
+    @property
+    def proposal_pending(self) -> bool:
+        return self._proposal
+
+    def _label_text(self) -> Text:
+        # The current state in WORDS (the non-colour signal, §14) — a Text, so the literal
+        # brackets are never parsed as Rich markup.
+        return Text(f"[ {MODE_LABELS[self._mode]} ]")
+
+    def _glyph_text(self) -> Text:
+        return Text("[" + MODE_GLYPHS[self._mode] + "]")
+
+    def _apply_mode_visibility(self) -> None:
+        plan = self.query_one_optional("#ide-ai-plan", Vertical)
+        build = self.query_one_optional("#ide-ai-build", Vertical)
+        if plan is not None:
+            plan.display = self._mode == MODE_PLAN
+        if build is not None:
+            build.display = self._mode == MODE_BUILD
+
+    def show_mode(self, mode: str) -> None:
+        """Switch the visible body. The transcript and any settled answer survive the switch (the
+        plan transcript feeds build; the view owns cancelling the other's in-flight WORKER)."""
+        if mode not in (MODE_PLAN, MODE_BUILD):
+            return
+        self._mode = mode
+        label = self.query_one_optional("#ide-ai-mode-label", Static)
+        if label is not None:
+            label.update(self._label_text())
+        toggle = self.query_one_optional("#ide-ai-mode-toggle", BarChip)
+        if toggle is not None:
+            toggle.label = self._glyph_text()
+            toggle.update(self._glyph_text())
+        self._apply_mode_visibility()
+        self._sync_actions_enabled()
+        # P4 rule: focus the newly-visible mode's field on the NEXT turn (layout lands first).
+        self.call_later(self._focus_composer)
+
+    def _focus_composer(self) -> None:
+        ask = self.query_one_optional("#ide-ai-ask", IdeAiComposer)
+        if ask is not None:
+            ask.focus()
+
+    # -- the shared one-line surfaces ---------------------------------------------------------
+
+    def set_note(self, text: str) -> None:
+        """The plan/paste honesty line — folded to one line, clipped to the panel's own generous
+        bound (the editor's `_note_text` discipline: the full sentence stays in `.content`, the
+        one-row Static clips what paints; a clipped honesty line is never a silent one)."""
+        folded = " ".join(text.split())
+        self._note_is_busy = folded in (_("thinking…"), "thinking…")
+        note = self.query_one_optional("#ide-ai-note", Static)
+        if note is not None:
+            note.update(Text(fit(strip_control(folded), 220) if folded else "", style="dim"))
+
+    def set_status(self, text: str) -> None:
+        """The build decision/thinking line (one row, same discipline as the note)."""
+        folded = " ".join(text.split())
+        self._status_is_busy = folded in (_("thinking…"), "thinking…")
+        status = self.query_one_optional("#ide-ai-status", Static)
+        if status is not None:
+            status.update(Text(fit(strip_control(folded), 220) if folded else "", style="dim"))
+
+    def set_plan_busy(self, busy: bool) -> None:
+        self._busy_plan = busy
+        if busy:
+            self.set_note(_("thinking…"))
+        elif self._note_is_busy:
+            self.set_note("")
+
+    def set_build_busy(self, busy: bool) -> None:
+        self._busy_build = busy
+        if busy:
+            self.set_status(_("thinking…"))
+        elif self._status_is_busy:
+            self.set_status("")
+
+    # -- the plan transcript ------------------------------------------------------------------
+
+    def append_turn(self, role: str, text: str) -> None:
+        """Add one turn to the visible transcript (data in, control-stripped, never markup)."""
+        lines = self.query_one_optional("#ide-ai-transcript-lines", Static)
+        if lines is None:
+            return
+        body = lines.content if isinstance(lines.content, Text) else Text()
+        safe = "\n".join(strip_control(line) for line in text.split("\n"))
+        body.append(role + ": ", style="bold")
+        body.append(safe + "\n\n")
+        lines.update(body)
+
+    def clear_transcript(self) -> None:
+        lines = self.query_one_optional("#ide-ai-transcript-lines", Static)
+        if lines is not None:
+            lines.update(Text(""))
+
+    # -- the build review surface -------------------------------------------------------------
+
+    def show_proposal(self, old_text: str, new_text: str, instruction: str) -> None:
+        """Render the pending diff and arm Accept/Reject. The ONLY path to an apply."""
+        self._proposal = True
+        self.set_status(_("enter/a accept · r reject · esc close"))
+        diff = self.query_one_optional("#ide-ai-diff-lines", Static)
+        if diff is not None:
+            diff.update(ide_diff_text(old_text, new_text))
+        self._sync_actions_enabled()
+        # The keyboard moves to the diff so a/r are live (a focused composer would eat them).
+        scroll = self.query_one_optional("#ide-ai-diff", VerticalScroll)
+        if scroll is not None:
+            scroll.focus()
+
+    def clear_proposal(self) -> None:
+        self._proposal = False
+        diff = self.query_one_optional("#ide-ai-diff-lines", Static)
+        if diff is not None:
+            diff.update(Text(""))
+        self._sync_actions_enabled()
+
+    def _sync_actions_enabled(self) -> None:
+        # A chip with nothing to decide is inert (never a silent nothing on click): the guard lives
+        # in `on_bar_chip_clicked`, and the visual is the plain chip (no bespoke colour, §14).
+        for chip_id in ("#ide-ai-accept", "#ide-ai-reject"):
+            chip = self.query_one_optional(chip_id, BarChip)
+            if chip is not None:
+                chip.set_class(self._proposal, "on")
+
+    # -- keys and chips -----------------------------------------------------------------------
+
+    # priority, the region's answer: while the panel (or the diff) holds the keyboard, a/r/esc are
+    # the PANEL's. A focused composer consumes its own printables first, so typing an instruction
+    # containing 'a' writes a letter (the AI-2/§0k mechanism, carried into this copy).
+    BINDINGS = [
+        Binding("a", "panel_decide('accept')", _("Accept"), priority=True, show=False),
+        Binding("r", "panel_decide('reject')", _("Reject"), priority=True, show=False),
+        Binding("escape", "panel_close", _("Close"), priority=True, show=False),
+        Binding(SCROLL_KEY, "toggle_body_focus", _("Scroll"), show=False, priority=False),
+    ]
+
+    def action_panel_decide(self, decision: str) -> None:
+        if not self._proposal or self._mode != MODE_BUILD:
+            return  # no pending proposal, or plan mode: the keys are inert, never a silent write
+        if decision == "accept":
+            self.post_message(self.AcceptRequested())
+        else:
+            self.post_message(self.RejectRequested())
+
+    def action_panel_close(self) -> None:
+        self.post_message(self.CloseRequested())
+
+    def action_toggle_body_focus(self) -> None:
+        """`ctrl+l` toggles the keyboard between the composer and the active mode's body."""
+        if self._mode == MODE_PLAN:
+            body = self.query_one_optional("#ide-ai-transcript", VerticalScroll)
+        else:
+            body = self.query_one_optional("#ide-ai-diff", VerticalScroll)
+        if body is None:
+            return
+        if self.app.focused is body:
+            self._focus_composer()
+        else:
+            body.focus()
+
+    def on_bar_chip_clicked(self, event: BarChip.Clicked) -> None:
+        chip_id = event.chip.id or ""
+        if chip_id == "ide-ai-mode-toggle":
+            event.stop()
+            self.post_message(self.ModeToggleRequested())
+        elif chip_id == "ide-ai-accept":
+            event.stop()
+            if self._proposal and self._mode == MODE_BUILD:
+                self.post_message(self.AcceptRequested())
+        elif chip_id == "ide-ai-reject":
+            event.stop()
+            if self._proposal and self._mode == MODE_BUILD:
+                self.post_message(self.RejectRequested())
+
+    def on_ide_ai_composer_send_requested(self, event: IdeAiComposer.SendRequested) -> None:
+        # The panel owns the single composer; the event stops HERE so it never reaches the view as
+        # a second, unhandled send (the editor's AiChatPanel discipline, carried into this copy).
+        event.stop()
+        ask = self.query_one_optional("#ide-ai-ask", IdeAiComposer)
+        if ask is None or event.composer is not ask:
+            return
+        value = ask.text
+        if self._mode == MODE_PLAN:
+            if self._busy_plan or not value.strip():
+                return
+            self._busy_plan = True
+            ask.clear_text()
+            self.post_message(self.PlanSent(value.strip()))
+        else:
+            if self._busy_build or not value.strip():
+                return
+            self._busy_build = True
+            ask.clear_text()
+            self.post_message(self.BuildSent(value.strip()))
+
+    def on_ide_ai_composer_pasted(self, event: IdeAiComposer.Pasted) -> None:
+        event.stop()  # the panel owns the composer's honesty note; it stops here (as the send does)
+        ask = self.query_one_optional("#ide-ai-ask", IdeAiComposer)
+        if ask is None or event.composer is not ask:
+            return
+        line = _("pasted {lines} lines · {send} sends all").format(
+            lines=event.lines, send=SEND_KEY)
+        if self._mode == MODE_PLAN:
+            if not self._busy_plan:
+                self.set_note(line)
+        elif not self._busy_build:
+            self.set_status(line)
+
+
 def exec_argv(mode: str, language: str, path: Path) -> Optional[list[str]]:
     """The fixed argv for one run/check of one language, or `None` when this IDE runs neither.
 
@@ -513,6 +959,32 @@ class Buffer:
     @property
     def language(self) -> Optional[str]:
         return self.area.language
+
+
+@dataclass(frozen=True)
+class _BuildEntry:
+    """One parked build proposal: the ask, the cursor range, the coherence stamp, the caret.
+
+    The IDE copy of the editor's `_InlineEntry` (docs/ai-integration.md §0f/§0m), adapted to the
+    IDE's buffer model. `start == end == cursor` because the default injection target is INSERT AT
+    CURSOR (replace over the empty range at the cursor). `pin` is `services.ai.revision_pin` over
+    (buffer identity, whole-document text, range) at send time; apply recomputes it against the
+    live buffer and refuses on ANY difference — a keystroke, a rename, or a buffer switch (the
+    pane id is part of the buffer identity, so switching tabs moves it even when bytes match).
+    `token` is the view's build generation, bumped on every buffer switch/close, so an answer that
+    lands after its buffer moved on is dropped at the gate. `replacement` is empty until a reply
+    arrives and extraction fills it. Frozen: a proposal whose coordinates could drift after review
+    would make the review a lie.
+    """
+
+    token: int
+    pane_id: str
+    start: tuple[int, int]
+    end: tuple[int, int]
+    pin: str
+    instruction: str
+    cursor: tuple[int, int]
+    replacement: str = ""
 
 
 class IdeView(Vertical):
@@ -667,6 +1139,15 @@ class IdeView(Vertical):
         Binding("f8", "run", _("Run")),
         Binding("f9", "check", _("Check")),
         Binding("f10", "toggle_output", _("Output")),
+        # IDE-AI-1 (docs/ai-integration.md §0m): the AI panel. f5 opens/closes the dock; ctrl+b
+        # toggles PLAN/BUILD. Both are free in this window's chain and on the classic wire:
+        # `TextArea` binds neither f5 (its f5 `select_word` is commented out in 8.2.8) nor ctrl+b,
+        # no desktop chord owns ctrl+b (C2 R3 freed it), and the IDE's own table skipped f5 — so
+        # each bubbles from the focused text area up to this view exactly like f2/f8/f9/f10 do.
+        # f9 is UNTOUCHED: it remains IDE Check (view.BINDINGS above), and the panel/composer never
+        # bind it, so Check still fires with the panel open and the composer focused.
+        Binding("f5", "toggle_ai_panel", _("AI panel")),
+        Binding("ctrl+b", "toggle_ai_mode", _("AI mode")),
     ]
 
     def __init__(self, service: FileService, *, desktop: object = None) -> None:
@@ -738,11 +1219,28 @@ class IdeView(Vertical):
         )
         self.status = Static(self._status_text(), id="ide-status")
         self.edit = Vertical(self.tabs, self.status, id="ide-edit")
-        self.body = (
-            Horizontal(self.file_tree, self.edit, id="ide-body")
-            if self.file_tree is not None
-            else Horizontal(self.edit, id="ide-body")
-        )
+        # IDE-AI-1: the ONE AI panel, docked RIGHT of the body (tree + editor). Composed always and
+        # hidden by `display` until f5 opens it (the editor region's posture: one door, no overlay,
+        # steals columns never rows). Its state lives on the view; the panel presents and asks, this
+        # view runs the network and the edit.
+        self.ai_panel = IdeAiPanel()
+        self.ai_panel.display = False
+        self._ai_open = False
+        self._ai_mode = MODE_PLAN  # default PLAN from first open (owner ruling)
+        # The kept plan transcript (role, text) — the build request's travelling context (§0m).
+        self._ai_transcript: list[tuple[str, str]] = []
+        # The plan/build in-flight latches (one ask per door, latest-wins by exclusive group).
+        self._ai_busy_plan = False
+        self._ai_busy_build = False
+        # The parked build proposal: what was asked, the empty range at the cursor, the coherence
+        # stamp, and the buffer + token it belongs to (the drift pin). Frozen until it lands.
+        self._build: Optional[_BuildEntry] = None
+        self._build_token = 0
+        # The body now carries three columns: tree, editor, panel (tree-less: editor, panel).
+        if self.file_tree is not None:
+            self.body = Horizontal(self.file_tree, self.edit, self.ai_panel, id="ide-body")
+        else:
+            self.body = Horizontal(self.edit, self.ai_panel, id="ide-body")
         self.output_status = Static("", id="ide-output-status")
         self.output = Vertical(
             Horizontal(
@@ -776,10 +1274,30 @@ class IdeView(Vertical):
         self._torn_down = True
         for worker in self.workers:
             worker.cancel()
+        # IDE-AI-1: the AI workers died above with every other worker (the plan/build groups spawn
+        # no child — urllib, not argv — so there is nothing to reap; the request thread ends inside
+        # its own socket bound, §0c). The view drops its references; the token bump makes even a
+        # worker that races the cancel gate discardable at the result gate (docs §0m).
+        self._build = None
+        self._build_token += 1
+        self._ai_busy_plan = False
+        self._ai_busy_build = False
 
     def initial_focus(self) -> Optional[IdeTextArea]:
         """The window's keyboard belongs to the text (§4 `Window.focus_content`, the Editor's rule)."""
         return self.area
+
+    def on_resize(self, event) -> None:
+        """IDE-AI-1: a window shrunk past the panel's floor loses the PANEL, never the editor.
+
+        The dock declines exactly as the editor's region does (one status word, nothing clipped):
+        the floors exist so a control is never cut from its own label (§11 E's posture)."""
+        if self._ai_open:
+            width, height = event.size
+            if width < IDE_AI_MIN_COLS or height < IDE_AI_MIN_ROWS:
+                self._close_ai_panel()
+                self._note = _("AI panel closed — window too small")
+                self._paint_status()
 
     # -- buffers and tabs ---------------------------------------------------------------
 
@@ -840,6 +1358,11 @@ class IdeView(Vertical):
         buffer.area.focus(scroll_visible=False)
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        # IDE-AI-1: a buffer switch invalidates any parked build proposal. The token bump drops an
+        # in-flight answer at the result gate, and clears a shown proposal — the drift pin must fire
+        # when the user switches buffers between proposal and accept, never apply into a buffer the
+        # answer was not computed against (docs/ai-integration.md §0m).
+        self._invalidate_build()
         buffer = self.active
         if buffer is not None:
             self._paint_status()
@@ -911,6 +1434,13 @@ class IdeView(Vertical):
             ("paste", _("Paste"), "area"),
             ("undo", _("Undo"), "area"),
             ("redo", _("Redo"), "area"),
+            # IDE-AI-1 (docs/ai-integration.md §0m): the panel's two doors, registered the ruling B
+            # way — as `palette_actions()` rows the ContextActionProvider turns into
+            # `NHS IDE ▸ AI panel` / `NHS IDE ▸ AI mode`. Both run the SAME view actions the f5 /
+            # ctrl+b chords do (one executor, no second implementation), so the palette can open or
+            # close the dock and flip PLAN/BUILD exactly as the keys do.
+            ("toggle_ai_panel", _("AI panel"), "view"),
+            ("toggle_ai_mode", _("AI mode"), "view"),
         ]
         seen = {action for action, _label, _scope in entries}
         for action, label, _chord in SHORTCUTS:
@@ -919,6 +1449,394 @@ class IdeView(Vertical):
             seen.add(action)
             entries.append((action, label, "view"))
         return tuple(entries)
+
+    # -- the AI panel (IDE-AI-1, docs/ai-integration.md §0m) --------------------------------
+    #
+    # ONE docked panel, two modes. PLAN is a chat about the current file passed as READ-ONLY
+    # context; it has no path to a buffer write. BUILD takes an instruction, shows the model's
+    # proposed code in a diff/review surface, and applies it ONLY on an explicit accept, as ONE
+    # undo entry at the cursor. The plan transcript travels with the build request. The panel
+    # presents and asks; this view owns the transport, the workers, the pin and the edit — the
+    # editor's f5/f9 region contract (docs §0f/§0g/§0h), copied into this app and adapted to
+    # `IdeTextArea` and the `Buffer` objects in `self.buffers`.
+
+    def _ai_settings(self) -> AiSettings:
+        """The live `config.ai` section (the Control Panel mutates the same object: LIVE)."""
+        config = getattr(self._desktop, "config", None)
+        section = getattr(config, "ai", None)
+        return section if section is not None else AiSettings()
+
+    def _ai_service(self) -> AiService:
+        """The transport against the live section. A bare harness gets shipped defaults (off)."""
+        return AiService(self._ai_settings())
+
+    def _ai_buffer_key(self) -> str:
+        """Buffer identity for the revision pin: the PANE id, unique per buffer.
+
+        The pin hashes this plus the whole document text and the range, so switching to another
+        tab moves the key even when two buffers hold identical bytes (two untitled tabs) — the
+        drift pin fires on a buffer switch, not only on an edit (docs §0m).
+        """
+        buffer = self.active
+        return buffer.pane_id if buffer is not None else "none"
+
+    def _invalidate_build(self) -> None:
+        """Drop any parked build proposal: the token bump is the gate every worker/apply hits."""
+        self._build_token += 1
+        self._build = None
+        self._ai_busy_build = False
+        panel = self.ai_panel
+        if panel is not None:
+            panel.clear_proposal()
+            panel.set_build_busy(False)
+
+    def _cancel_ai_group(self, group: str) -> None:
+        """Exact-group cancellation only, never a prefix (B2's closed lesson)."""
+        for worker in self.workers:
+            if worker.group == group:
+                worker.cancel()
+
+    def _hand_back_keyboard(self) -> None:
+        """The ONE focus restore every panel teardown runs FIRST (the editor's Phase F rule).
+
+        Hiding a subtree that HOLDS the focused widget fires `Widget._on_hide` → `blur()` →
+        `Screen._reset_focus`, whose rescue picks an accident of the DOM and can end in
+        `set_focus(None)` — leaving this view's f5/ctrl+b/f9 off every binding chain (the owner's
+        editor repro, docs §0h). Moving the keyboard to the buffer area BEFORE the hide makes every
+        later `_reset_focus` a no-op. `scroll_visible=False`: the view never scrolls on the user's
+        behalf here.
+        """
+        if self._torn_down:
+            return
+        area = self.area
+        if area is None or not area.is_mounted:
+            return
+        with contextlib.suppress(NoScreen):
+            area.screen.set_focus(area, scroll_visible=False)
+
+    def _ai_fits(self) -> tuple[bool, str]:
+        """Both floors, one answer. Below either, opening refuses and the layout NEVER moves."""
+        width, height = self.content_size
+        if width < IDE_AI_MIN_COLS:
+            return False, _("AI panel needs more room — widen this IDE window")
+        if height < IDE_AI_MIN_ROWS:
+            return False, _("AI panel needs more room — raise this IDE window")
+        return True, ""
+
+    @property
+    def ai_open(self) -> bool:
+        """The one fact the toggle and the panel both report — never two copies of it."""
+        return self._ai_open
+
+    @property
+    def ai_mode(self) -> str:
+        return self._ai_mode
+
+    def action_toggle_ai_panel(self) -> None:
+        """f5 — open, or (same key) close, the AI panel. A modal owns the keys; nothing moves it."""
+        if self._torn_down:
+            return
+        if isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
+            return  # a dialog owns the keyboard; nothing rearranges beneath it (§6)
+        if self._ai_open:
+            self._close_ai_panel()
+            return
+        ok, why = self._ai_fits()
+        if not ok:
+            self._report(why, severity="warning", title=_("AI"))
+            return
+        self._ai_open = True
+        self.ai_panel.display = True
+        self.ai_panel.show_mode(self._ai_mode)  # default PLAN from the first open
+        self._note = None
+        self._paint_status()
+
+    def action_toggle_ai_mode(self) -> None:
+        """ctrl+b / the split button / the palette row — flip PLAN and BUILD.
+
+        If the panel is closed, flipping the mode opens it too (a mode flip on an invisible panel
+        would be a change nobody can see); below the floor it declines with the same honest note.
+        """
+        if self._torn_down:
+            return
+        if isinstance(self.app.screen, (PromptScreen, ChoiceScreen)):
+            return
+        if not self._ai_open:
+            self.action_toggle_ai_panel()
+            return
+        self._set_ai_mode(MODE_BUILD if self._ai_mode == MODE_PLAN else MODE_PLAN)
+
+    def _set_ai_mode(self, mode: str) -> None:
+        if mode == self._ai_mode:
+            return
+        # Leaving a mode cancels its in-flight worker by EXACT group; its settled state survives
+        # (the transcript is kept; a proposal parked in build dies when you visit plan).
+        if mode == MODE_BUILD:
+            self._cancel_ai_group("ide-ai-plan")
+            self._ai_busy_plan = False
+            self.ai_panel.set_plan_busy(False)
+        else:
+            self._cancel_ai_group("ide-ai-build")
+            self._invalidate_build()
+        self._ai_mode = mode
+        self.ai_panel.show_mode(mode)
+        self._paint_status()
+
+    def _close_ai_panel(self) -> None:
+        """f5 again, esc, or a resize below the floor: the dock shuts and every door stops."""
+        self._hand_back_keyboard()
+        self._cancel_ai_group("ide-ai-plan")
+        self._cancel_ai_group("ide-ai-build")
+        self._ai_busy_plan = False
+        self._ai_busy_build = False
+        self._invalidate_build()  # a proposal whose review surface was closed dies at its gate
+        self.ai_panel.set_plan_busy(False)
+        self.ai_panel.display = False
+        self._ai_open = False
+        self._paint_status()
+
+    # -- the panel's messages ---------------------------------------------------------------
+
+    def on_ide_ai_panel_mode_toggle_requested(self, event: IdeAiPanel.ModeToggleRequested) -> None:
+        self.action_toggle_ai_mode()
+
+    def on_ide_ai_panel_close_requested(self, event: IdeAiPanel.CloseRequested) -> None:
+        if self._ai_open:
+            self._close_ai_panel()
+
+    def on_ide_ai_panel_plan_sent(self, event: IdeAiPanel.PlanSent) -> None:
+        if not self._ai_open or self._ai_mode != MODE_PLAN or self._ai_busy_plan:
+            self.ai_panel.set_plan_busy(False)
+            return  # one plan ask per window; a message for a door that is not open is dropped
+        buffer = self.active
+        if buffer is None or buffer.loading:
+            self.ai_panel.set_plan_busy(False)
+            return  # mid chunked-load: the file text is not settled to send as context (§11 P6)
+        area = buffer.area
+        settings = self._ai_settings()
+        context, truncated = plan_file_context(
+            list(area.document.lines), area.cursor_location[0], settings.inline_context_lines
+        )
+        # Honesty first: a large file is sent as a bounded excerpt around the cursor, and the panel
+        # SAYS so — never a silent truncation (docs §0m; the `truncated=True` pattern).
+        if truncated:
+            self.ai_panel.set_note(
+                _("file too large — sent an excerpt around the cursor")
+            )
+        self._ai_transcript.append(("user", event.question))
+        self.ai_panel.append_turn(_("you"), event.question)
+        self._ai_busy_plan = True
+        self.run_worker(
+            self._plan_worker(event.question, context), exclusive=True, group="ide-ai-plan"
+        )
+
+    async def _plan_worker(self, question: str, context: str) -> None:
+        service = self._ai_service()
+        reply = None
+        try:
+            reply = await asyncio.to_thread(service.plan_chat, question, context)
+        except asyncio.CancelledError:
+            raise  # panel closed / mode switched / window gone: the answer belongs to nobody
+        except Exception as error:  # noqa: BLE001 - the AI must never crash an IDE window (§6)
+            LOG.debug("ai plan degraded: %s", type(error).__name__)
+        if self._torn_down or not self._ai_open or self._ai_mode != MODE_PLAN:
+            return
+        self._ai_busy_plan = False
+        self.ai_panel.set_plan_busy(False)
+        if reply is None:
+            self.ai_panel.set_note(_("the request failed"))
+            return
+        if reply.error is not None:
+            self.ai_panel.set_note(self._ai_error_note(service, reply.error))
+            return
+        self._ai_transcript.append(("assistant", reply.text))
+        self.ai_panel.append_turn(_("model"), reply.text)
+        if not reply.truncated:
+            self.ai_panel.set_note("")
+
+    def on_ide_ai_panel_build_sent(self, event: IdeAiPanel.BuildSent) -> None:
+        if not self._ai_open or self._ai_mode != MODE_BUILD or self._ai_busy_build:
+            self.ai_panel.set_build_busy(False)
+            return
+        buffer = self.active
+        if buffer is None or buffer.loading:
+            self.ai_panel.set_build_busy(False)
+            return  # coordinates are not stable enough to pin mid-load (§11 P6)
+        area = buffer.area
+        cursor = tuple(area.cursor_location)
+        transcript, t_truncated = plan_transcript_context(self._ai_transcript)
+        if t_truncated:
+            self.ai_panel.set_status(_("plan too long — sent the recent part"))
+        # Fresh ask supersedes anything parked: invalidate first, then adopt the new entry.
+        self._invalidate_build()
+        entry = _BuildEntry(
+            token=self._build_token,
+            pane_id=buffer.pane_id,
+            start=cursor,
+            end=cursor,  # INSERT AT CURSOR: the empty range at the cursor (docs §0m)
+            pin=revision_pin(buffer.pane_id, area.text, cursor, cursor),
+            instruction=event.instruction,
+            cursor=cursor,
+        )
+        self._build = entry
+        self._ai_busy_build = True
+        self.ai_panel.set_build_busy(True)
+        self.run_worker(self._build_worker(entry), exclusive=True, group="ide-ai-build")
+
+    async def _build_worker(self, entry: _BuildEntry) -> None:
+        service = self._ai_service()
+        transcript, _cut = plan_transcript_context(self._ai_transcript)
+        reply = None
+        try:
+            reply = await asyncio.to_thread(service.build_edit, entry.instruction, transcript)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - never crash the window (§6)
+            LOG.debug("ai build degraded: %s", type(error).__name__)
+        if self._torn_down or self._build_token != entry.token or self._build is not entry:
+            return  # the buffer, the mode, or the window moved on (§0 P4: is_mounted lies)
+        self._ai_busy_build = False
+        self.ai_panel.set_build_busy(False)
+        if reply is None:
+            self.ai_panel.set_status(_("the request failed"))
+            return
+        if reply.error is not None:
+            note = self._ai_error_note(service, reply.error)
+            self.ai_panel.set_status(note)
+            self._report(note, severity="warning", title=_("AI build"))
+            return
+        proposed = extract_replacement(reply.text)
+        if not proposed:
+            self.ai_panel.set_status(_("the model returned no code"))
+            self._report(
+                _("the model returned no code — nothing was proposed"),
+                severity="warning", title=_("AI build"),
+            )
+            return
+        # Extraction feeds the review surface ONLY — from here to the buffer there is exactly one
+        # decision (Accept), one re-check (the pin), and one edit (TextArea.replace).
+        self._build = dataclass_replace(entry, replacement=proposed)
+        live = self.active
+        old_text = "" if live is None else self._range_text(live.area, entry.start, entry.end)
+        self.ai_panel.show_proposal(old_text, proposed, entry.instruction)
+
+    def _range_text(self, area, start: tuple[int, int], end: tuple[int, int]) -> str:
+        """The exact text an apply would replace — empty for the collapsed cursor range."""
+        if start == end:
+            return ""
+        lines = list(area.document.lines)
+        if start[0] == end[0]:
+            return lines[start[0]][start[1]:end[1]]
+        parts = [lines[start[0]][start[1]:]]
+        for row in range(start[0] + 1, end[0]):
+            parts.append(lines[row])
+        parts.append(lines[end[0]][:end[1]])
+        return "\n".join(parts)
+
+    def on_ide_ai_panel_accept_requested(self, event: IdeAiPanel.AcceptRequested) -> None:
+        self._apply_build_proposal()
+
+    def on_ide_ai_panel_reject_requested(self, event: IdeAiPanel.RejectRequested) -> None:
+        self._reject_build_proposal()
+
+    def _apply_build_proposal(self) -> None:
+        entry, self._build = self._build, None
+        self._ai_busy_build = False
+        panel = self.ai_panel
+        panel.set_build_busy(False)
+        # The mode gate, asked again here: plan mode has NO write path, and this is the only door
+        # that writes. A build entry can only exist in build mode, but the belt makes "plan cannot
+        # write" structural, not a hope (the test proves no plan-mode path reaches a mutation).
+        if self._ai_mode != MODE_BUILD:
+            self._report(_("plan mode cannot edit the buffer"), severity="warning", title=_("AI build"))
+            return
+        if entry is None or not entry.replacement:
+            panel.clear_proposal()
+            panel.set_status(_("the proposal is no longer live"))
+            self._report(_("the AI build proposal is no longer live — nothing was applied"),
+                         severity="warning", title=_("AI build"))
+            return
+        buffer = self.active
+        if self._torn_down or buffer is None or buffer.pane_id != entry.pane_id \
+                or self._build_token_is_stale(entry):
+            self._report(_("the buffer changed while the review was open — nothing was applied"),
+                         severity="warning", title=_("AI build"))
+            return
+        area = buffer.area
+        # The pin, asked now: hash of the WHOLE live document + range + buffer identity against what
+        # the send captured. ANY change since capture — a keystroke, a save, a buffer switch —
+        # refuses the edit outright (v1: re-invoke, never re-anchor; docs §0f/§0m).
+        live_pin = revision_pin(entry.pane_id, area.text, entry.start, entry.end)
+        if live_pin != entry.pin:
+            panel.clear_proposal()
+            panel.set_status(_("refused — the document changed"))
+            self._note = _("document changed — AI build refused")
+            self._report(
+                _("the document changed since the proposal — nothing was applied; "
+                   "press f5 to ask again"),
+                severity="warning", title=_("AI build"),
+            )
+            self._paint_status()
+            return
+        # Apply: the same edit door every real edit uses. `history.checkpoint()` first so the
+        # replacement is its OWN undo batch whatever preceded it; ONE `replace()` = one `Edit` =
+        # one `history.record` (verified at the venv source, §0f) = one ctrl+z reverses it whole.
+        area.history.checkpoint()
+        area.replace(entry.replacement, entry.start, entry.end, maintain_selection_offset=False)
+        # Phase F caret rule: the caret ENDS at the end of what was applied, keyboard in the text.
+        end = edit_end_location(entry.start, entry.replacement)
+        if tuple(area.cursor_location) != end:
+            area.move_cursor(end)
+        self._hand_back_keyboard()
+        row = entry.start[0] + 1
+        panel.clear_proposal()
+        panel.set_status(_("applied at line {row}").format(row=row))
+        self._note = _("applied AI build (line {row})").format(row=row)
+        self._paint_status()
+
+    def _build_token_is_stale(self, entry: _BuildEntry) -> bool:
+        """True when the build generation moved past this entry (a buffer switch bumped it)."""
+        return entry.token != self._build_token
+
+    def _reject_build_proposal(self) -> None:
+        entry, self._build = self._build, None
+        self._ai_busy_build = False
+        panel = self.ai_panel
+        panel.set_build_busy(False)
+        panel.clear_proposal()
+        panel.set_status(_("rejected — nothing changed"))
+        self._note = _("AI build rejected — nothing changed")
+        self._paint_status()
+        # Phase F: a reject wrote nothing — the caret goes back exactly where the capture took it,
+        # and the keyboard returns to the text (the region's one shared restore).
+        if entry is not None:
+            area = self.area
+            if area is not None and tuple(area.cursor_location) != entry.cursor:
+                area.move_cursor(entry.cursor)
+        self._hand_back_keyboard()
+
+    def _ai_error_note(self, service: AiService, error) -> str:
+        """One `AiErrorKind` → one line. The service raises nothing, so this table *is* the
+        panel's failure surface (docs §0c's degradation grammar, copied to the IDE doors)."""
+        kind = error.kind
+        if kind is AiErrorKind.DISABLED:
+            return _("AI is off — turn it on in Control Panel ▸ AI")
+        if kind is AiErrorKind.NOT_CONFIGURED:
+            return _("No model configured — set one in Control Panel ▸ AI")
+        if kind is AiErrorKind.EMPTY_PROMPT:
+            return _("Nothing was asked")
+        if kind is AiErrorKind.PROMPT_TOO_LARGE:
+            return _("prompt too long — {detail}").format(
+                detail=fit(strip_control(error.detail), 120))
+        if kind is AiErrorKind.TIMEOUT:
+            return _("model did not respond in time — it may be loading; try again")
+        if kind is AiErrorKind.UNREACHABLE:
+            return _("cannot reach {endpoint} — is Ollama running?").format(
+                endpoint=service.origin() or "the endpoint")
+        if kind is AiErrorKind.MODEL_MISSING:
+            return _("the configured model is not on that endpoint — pick one in Control Panel ▸ AI")
+        return _("the endpoint answered badly — {detail}").format(
+            detail=fit(strip_control(error.detail), 120))
 
     # -- the shortcut popup -------------------------------------------------------------
 
@@ -1964,8 +2882,13 @@ __all__ = [
     "BAR_CHIPS",
     "BarChip",
     "FEED_CHUNK_BYTES",
+    "IDE_AI_MIN_COLS",
+    "IDE_AI_MIN_ROWS",
+    "IDE_PANEL_COLS",
     "SHORTCUTS",
     "Buffer",
+    "IdeAiPanel",
+    "IdeAiTranscriptScroll",
     "IdeView",
     "ShortcutBackdrop",
     "ShortcutGrid",

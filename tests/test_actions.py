@@ -248,6 +248,38 @@ PRE_C3_IDE_BINDINGS = (
 #: (description "Close buffer") to the window-close reclaim `close_window_request` (description
 #: "Close", the label the other five windows use) — same position, same priority, nothing else
 #: added or removed. Supersession cited by owner ruling C3 R4.
+#:
+#: IDE-AI-1 (docs/ai-integration.md §0m) is the next link in this golden chain, exactly the way
+#: C4 linked after C3 on the desktop side: the list below is now the LIVE truth (f5 + ctrl+b
+#: appended), and the list C3 actually delivered is frozen as `PRE_IDE_AI1_IDE_BINDINGS` so
+#: `test_the_c3_ide_delta_is_exactly_the_ruling` still proves C3's one-line delta against what C3
+#: left, while the new `GoldenEvolutionIdeAi1Test` proves IDE-AI-1's delta is exactly the two
+#: appended chords. Nothing was reordered; the two rows are appended at the tail.
+PRE_IDE_AI1_IDE_BINDINGS = (
+    ("ctrl+w", "close_window_request", True, "Close"),
+    ("ctrl+s", "save", False, "Save"),
+    ("ctrl+j", "save_as", False, "Save As"),
+    ("ctrl+f", "find_prompt", True, "Find"),
+    ("ctrl+underscore", "find_prompt", False, "Find"),
+    ("ctrl+right_square_bracket", "find_next", False, "Find next"),
+    ("ctrl+circumflex_accent", "find_previous", False, "Find previous"),
+    ("ctrl+end", "replace_prompt", False, "Replace"),
+    ("ctrl+home", "goto_prompt", False, "Go to line"),
+    ("f2", "toggle_wrap", False, "Word wrap"),
+    ("f3", "find_next", False, "Find next"),
+    ("f4", "next_buffer", False, "Next buffer"),
+    ("f8", "run", False, "Run"),
+    ("f9", "check", False, "Check"),
+    ("f10", "toggle_output", False, "Output"),
+)
+
+#: The two IDE-AI-1 additions, named (both app-local, non-priority, classic bytes — f5 `ESC[15~`,
+#: ctrl+b 0x02; C2 R3 freed ctrl+b at desktop level and it is bound nowhere else in the chain).
+IDE_AI1_ADDED = (
+    ("f5", "toggle_ai_panel", False, "AI panel"),
+    ("ctrl+b", "toggle_ai_mode", False, "AI mode"),
+)
+
 EXPECTED_IDE_BINDINGS = (
     ("ctrl+w", "close_window_request", True, "Close"),
     ("ctrl+s", "save", False, "Save"),
@@ -264,6 +296,9 @@ EXPECTED_IDE_BINDINGS = (
     ("f8", "run", False, "Run"),
     ("f9", "check", False, "Check"),
     ("f10", "toggle_output", False, "Output"),
+    # IDE-AI-1: the two appended chords (docs/ai-integration.md §0m). f9 is UNTOUCHED (still Check).
+    ("f5", "toggle_ai_panel", False, "AI panel"),
+    ("ctrl+b", "toggle_ai_mode", False, "AI mode"),
 )
 
 #: The R4 delta, named: one changed entry, spelled both ways. `close_buffer` KEEPS the action
@@ -426,17 +461,63 @@ class GoldenEvolutionC3Test(unittest.TestCase):
         new minus old the one addition, survivors order-equal. The desktop-level lists are
         asserted equal *again* here: `EXPECTED_WORKSPACE_BINDINGS`/`EXPECTED_APP_BINDINGS` are
         C2's captures and C3 must not move them (scope guard: a design that needed a desktop
-        binding change was to STOP and report; this chunk did not need one)."""
-        old, new = set(PRE_C3_IDE_BINDINGS), set(EXPECTED_IDE_BINDINGS)
+        binding change was to STOP and report; this chunk did not need one).
+
+        IDE-AI-1 retarget (named, strength kept): the right-hand side is now
+        `PRE_IDE_AI1_IDE_BINDINGS` — the list C3 actually delivered — because IDE-AI-1 then
+        appends two chords of its own (proven in `GoldenEvolutionIdeAi1Test`). C3's claim is
+        unchanged and still bites against what C3 left; only the comparison target moved, exactly
+        as C4 re-pointed the workspace delta to `PRE_C4_WORKSPACE_BINDINGS`."""
+        old, new = set(PRE_C3_IDE_BINDINGS), set(PRE_IDE_AI1_IDE_BINDINGS)
         self.assertEqual(old - new, {C3_IDE_REMOVED}, "an IDE binding left that R4 did not rule")
         self.assertEqual(new - old, {C3_IDE_ADDED}, "an IDE chord appeared that R4 did not rule")
         survivors = [entry for entry in PRE_C3_IDE_BINDINGS if entry in new]
-        self.assertEqual(survivors, [entry for entry in EXPECTED_IDE_BINDINGS if entry in old])
-        self.assertEqual(len(EXPECTED_IDE_BINDINGS), len(PRE_C3_IDE_BINDINGS))
+        self.assertEqual(survivors, [entry for entry in PRE_IDE_AI1_IDE_BINDINGS if entry in old])
+        self.assertEqual(len(PRE_IDE_AI1_IDE_BINDINGS), len(PRE_C3_IDE_BINDINGS))
         # Position kept: the changed entry sits where the old one sat.
         change_at = [i for i, (a, b) in enumerate(
-            zip(PRE_C3_IDE_BINDINGS, EXPECTED_IDE_BINDINGS)) if a != b]
+            zip(PRE_C3_IDE_BINDINGS, PRE_IDE_AI1_IDE_BINDINGS)) if a != b]
         self.assertEqual(change_at, [0], "C3 reordered or moved more than the one ruled line")
+
+    def test_the_live_ide_list_equals_the_ide_ai_1_expectation(self) -> None:
+        # IDE-AI-1: the live table equals the retargeted golden (C3's list plus the two appended
+        # chords), asserted by name so a later IDE binding change must grow this too.
+        from nhsd.apps.ide.view import IdeView
+
+        live = [(b.key, b.action, b.priority, b.description) for b in IdeView.BINDINGS]
+        self.assertEqual(live, list(EXPECTED_IDE_BINDINGS))
+
+
+class GoldenEvolutionIdeAi1Test(unittest.TestCase):
+    """IDE-AI-1's golden evolution (docs/ai-integration.md §0m): the two IDE-panel chords, named.
+
+    The ruling's own shape: f5 opens/closes the AI panel and ctrl+b toggles PLAN/BUILD — both
+    app-local, both classic bytes, both non-priority (they bubble from the focused text area like
+    f2/f8/f9/f10). Nothing else in the IDE table moved: no chord left, none reordered, f9 is still
+    Check. This test is that sentence as an assertion, on the C3-delivered capture."""
+
+    def test_the_delta_is_exactly_the_two_ruled_chords(self):
+        old, new = set(PRE_IDE_AI1_IDE_BINDINGS), set(EXPECTED_IDE_BINDINGS)
+        self.assertEqual(old - new, set(), "IDE-AI-1 removed a chord it did not rule")
+        self.assertEqual(new - old, set(IDE_AI1_ADDED),
+                         "IDE-AI-1 added a chord beyond f5/ctrl+b")
+        self.assertEqual(len(EXPECTED_IDE_BINDINGS), len(PRE_IDE_AI1_IDE_BINDINGS) + 2)
+        # Appended at the tail, order otherwise intact: every prior row is in place, unchanged.
+        self.assertEqual(list(EXPECTED_IDE_BINDINGS[:len(PRE_IDE_AI1_IDE_BINDINGS)]),
+                         list(PRE_IDE_AI1_IDE_BINDINGS),
+                         "IDE-AI-1 reordered the existing IDE table")
+        self.assertEqual(EXPECTED_IDE_BINDINGS[-2:], IDE_AI1_ADDED,
+                         "the two new chords are not the last two rows")
+
+    def test_f9_is_still_check_and_the_new_chords_are_classic(self) -> None:
+        """The named non-goals: f9 REMAINS Check (the editor's f9-chat shape did not port), and both
+        new chords are ctrl+letter / F-key on the classic wire — never an alt-chord or a bare digit."""
+        check = [b for b in EXPECTED_IDE_BINDINGS if b[1] == "check"]
+        self.assertEqual(check, [("f9", "check", False, "Check")], "f9 is still IDE Check")
+        for key, _action, priority, _label in IDE_AI1_ADDED:
+            self.assertFalse(priority, f"{key} must be non-priority (it bubbles from the text)")
+            self.assertNotIn("alt+", key)
+            self.assertNotIn("shift+", key)
 
     def test_c3_added_no_desktop_binding(self):
         """The stop-guard, pinned: `GLOBAL` and the generated workspace list are C2's lists,
