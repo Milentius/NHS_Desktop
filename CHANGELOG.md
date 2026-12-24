@@ -7,6 +7,52 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## IDE-AI-1 — the NHS IDE gets its own AI panel: plan/build modes, one panel (2026-12-24)
+
+* **What this is.** The IDE window's first AI surface: ONE docked panel, toggled between **plan**
+  (a chat about the current file, passed as read-only context) and **build** (an instruction → the
+  model proposes code → shown in a diff/review surface → an explicit accept lands it as ONE undo
+  entry at the cursor), like OpenCode. Opened/closed on `f5`, flipped on `ctrl+b` / the split
+  button's right half / a palette row. `f9` stays IDE Check — untouched. The full record is
+  `docs/ai-integration.md` §0m.
+* **Copy, don't import (owner ruling, §2).** The IDE gets its OWN adapted copies of the AI widgets
+  (`IdeAiComposer`, `IdeAiPanel`, `ide_diff_text` in `apps/ide/`), not imports of the shared
+  `widgets/ai_*` — the same route the search helpers took. The adaptation is also forced by this
+  window's rule that no Textual `Button` survives here, so the region's framed Buttons became the
+  IDE's one-row `BarChip`s. The live docs had planned the opposite ("the IDE re-uses the same
+  class"); the owner's ruling supersedes it and the stale claim is corrected in the
+  `architecture/README.md` Later-rulings map.
+* **Apply contract (copied from the editor, §0f/§0h).** At build send the view captures the cursor,
+  the buffer's pane id, and a `revision_pin` over the whole document + the empty range at the
+  cursor. Accept re-checks the pin against the live document and refuses on ANY drift — a keystroke,
+  a save, or a **buffer switch** — then runs `history.checkpoint()` + ONE `TextArea.replace` (one
+  `ctrl+z` reverses the whole insert) and lands the caret at the end of what was applied. Plan mode
+  has no write path at all: the accept door is inert outside build mode, and a test proves a plan
+  answer leaves the buffer byte-identical.
+* **Two new config keys.** `ai.ide_plan_instruction` and `ai.ide_build_instruction` — additive
+  `AiSettings` fields, each with a shipped default and a floor fallback in `services/ai.py`, each a
+  LIVE Control Panel row in a new **AI ▸ IDE panel** group (same str/PromptScreen treatment as the
+  existing `ai.inline_instruction`; that key is not repurposed — the editor keeps it). `services/ai.py`
+  grew `plan_chat` (chat 300 s bound, file framed read-only) and `build_edit` (inline 60 s bound,
+  the plan transcript framed as context) on the SAME transport — still one HTTP path, no new
+  dependency. `enabled=False` blocks all network on both IDE doors (recording-opener proof).
+* **Keys verified first.** `f5` and `ctrl+b` are free in the IDE chain (`TextArea` binds neither;
+  `ctrl+b` was freed at desktop level by C2 R3; `0x02` is not a termios special), both non-priority
+  so they bubble from the focused text/composer. The panel floor is derived (30-column dock + the
+  tree + an editor floor = 70×11) and opens on the default 76×22 window; below it `f5` declines with
+  a note and the layout never moves.
+* **Tests.** New `tests/test_ide_ai.py` (35): the copied composer's chords/box pinned equal to the
+  shared widget; the plan/build doors' bounds, floors and pre-wire refusals; the two config keys
+  validate/floor/round-trip with every existing `ai.*` key untouched; and the live window — f5
+  open/close with the label correct on first open (default plan), ctrl+b / the split button / the
+  palette all flipping the mode, plan mode reaching no write, build apply as one undo with the caret
+  at the end, the drift pin refusing after an edit and after a buffer switch, the copied composer
+  pasting once on LF/CR/CRLF through real dispatch, zero network when off, and f9 still firing Check
+  with the panel open and the composer focused. Retargets (named, none weakened): the IDE binding
+  golden (`test_actions.py`, +f5/+ctrl+b), the AI row lists (`test_settings_app.py`, eight→ten), the
+  wizard mirror (`test_wizard.py`, 63→65 fields, 58→60 knobs), and the IDE BarChip count
+  (`test_ide.py`, +the panel's three chips).
+
 ## Post-release fix — AI-3: the AI composer pasted every block TWICE, and the tall-paste note was blind to CR (2026-12-20)
 
 * **What this is.** Two paste defects in `widgets/ai_composer.py`, both measured on the live

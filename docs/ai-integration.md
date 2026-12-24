@@ -1350,6 +1350,170 @@ paste fix**; 2764 stays the record for `7794a2d`.
 
 ---
 
+## 0m. Chunk IDE-AI-1 implementation record (2026-12-24): the IDE AI panel — plan/build modes, one panel
+
+**What this chunk is.** The IDE gets its own AI surface for the first time: ONE docked panel,
+toggled between PLAN (chat) and BUILD (propose→review→accept) modes like OpenCode, opened on `f5`,
+flipped on `ctrl+b` / a split button / a palette row. §0c/§0f/§0g/§0k/§0l built the *editor's*
+doors (f9 chat, f5 inline, the shared `widgets/ai_*` family); this chunk ports that machinery into
+the IDE as **copies, adapted** — the owner ruled copy-don't-import (§2), and the copy is also
+forced by this window's own rule that no `Button` survives here (`test_the_shortcuts_control_is_not_
+a_button_widget`), so the region's framed Buttons became the IDE's `BarChip`s. `services/ai.py`
+grew two additive doors on the SAME transport; `apps/ide/` grew the panel. No new dependency, no
+app-to-app import, `apps/ide/` still three files, `f9` still IDE Check.
+
+**The copy-don't-import ruling, and the contradiction it resolves.** The live docs said the
+opposite plan: `widgets/ai_region.py:10` ("the future IDE port consumes the SAME class"),
+`widgets/ai_chat.py:5-7` ("the IDE is a later consumer of the same class"),
+`architecture-and-layout.md:10/:122-124` ("the future IDE port re-uses the same class"), and this
+file's §0g ("the IDE port will reuse the REGION"). The owner's brief for this chunk explicitly
+ruled copy-don't-import instead, "exactly like the search helpers already copied into
+ide/editing.py". The owner's ruling wins (the coordinator's/owner's later ruling is the current
+authority over the earlier plan — `architecture/README.md`'s own precedence), and the technical
+reason is independent of §2: the shared widgets use Textual `Button`, which this window forbids,
+so the surface had to be rewritten for the IDE regardless. The stale "re-uses the same class"
+claims are corrected in the `architecture/README.md` Later-rulings map, not by editing the mirror.
+(Note: importing `nhsd.widgets.ai_*` would NOT have violated §2 — widgets is not an app; the copy
+is the owner's design choice, implemented as ruled.)
+
+**What shipped** (each consumer named the day it lands — §6's rule holds):
+
+* `nhsd/settings.py` — two additive `AiSettings` fields, `ide_plan_instruction` and
+  `ide_build_instruction`, each with a shipped default (`AI_IDE_PLAN_INSTRUCTION_DEFAULT`,
+  `AI_IDE_BUILD_INSTRUCTION_DEFAULT`) and the same printable/bounded/non-empty shape rule as
+  `ai.inline_instruction`, expressed through a new shared `_ai_prompt_field` helper so a third
+  prompt field costs one call and `_ai_inline_instruction`'s pinned warning strings are untouched.
+  `ai.inline_instruction` is NOT repurposed — the editor keeps it. The section's docstring already
+  stated the additive rule; this is that rule applied.
+* `nhsd/services/ai.py` — `plan_chat(question, context)` and `build_edit(instruction, transcript)`,
+  both on the SAME `_chat_payload`/`_request`/`_call`/`_reply_from` doors (still one transport, no
+  second HTTP path), each carrying a system message (the live `ai.ide_*_instruction` or its floor
+  `IDE_PLAN_INSTRUCTION_FLOOR`/`IDE_BUILD_INSTRUCTION_FLOOR`, the `INLINE_INSTRUCTION_FLOOR`
+  pattern). `plan_chat` is a conversation: the chat 300 s ceiling, the file framed READ-ONLY as
+  data (`IDE_PLAN_FRAMING`). `build_edit` is a code ask: the inline 60 s ceiling, the plan
+  transcript fenced as data beside the instruction (`IDE_BUILD_FRAMING`); its answer is proposed
+  code the caller extracts (`extract_replacement`) and reviews — the method returns text, never an
+  edit. Two pure helpers: `plan_file_context(lines, cursor_row, context_lines, cap)` (the whole
+  file when it fits, else a bounded excerpt around the cursor, with a `truncated` flag) and
+  `plan_transcript_context(transcript, cap)` (the recent end survives a cut). Both keep the
+  `enabled=False` / no-model / empty / `MAX_PROMPT_CHARS` refusals **before the wire**, so
+  `enabled=False` blocks all network on both IDE doors (proven by a recording opener).
+* `nhsd/apps/settings/categories.py` + `apps/settings/view.py` — a new **IDE panel** group with the
+  two rows, both LIVE (read per ask by the IDE view against the live section), same str/PromptScreen
+  treatment as `ai.inline_instruction` (see the deviation note on "multiline editors"). The AI
+  placeholder no longer lists the IDE as deferred — it states where each door lives.
+* `tools/wizard.py` — the schema mirror grew in lockstep (the AI-1 owner ruling applied again):
+  the two fields join the `ai` page as plain `str` knobs (not `choice`, not `EXCLUDED`); counts
+  move 63→65 fields, 58→60 offered knobs.
+* `nhsd/apps/ide/editing.py` — the copied `IdeAiComposer` (`AiComposer` adapted: `ctrl+g` send,
+  `ctrl+l` scroll, the AI-3 paste fix carried whole — `_on_paste` posts `Pasted` and NOTHING else,
+  never `super()`, so one paste lands once), the pure diff renderer `ide_diff_text`/`_safe_line`
+  (from `ai_region.py`, tabs kept, tail counted), `edit_end_location` (the Phase F caret rule), and
+  the mode constants. `SEND_KEY`/`SCROLL_KEY`/`COMPOSER_ROWS` are copied as literals and pinned
+  equal to `widgets/ai_composer.py` by `tests/test_ide_ai.py` so the two doors cannot drift.
+* `nhsd/apps/ide/view.py` — `IdeAiPanel`, the ONE docked panel (right of the body, `display`-hidden
+  until `f5`, steals columns never rows, declines below its floor with a note that names the fix).
+  Its header is a split button: a `Static` label in WORDS (`[ Plan Mode ]` / `[ Build Mode ]`, the
+  non-colour current-state signal) beside a `BarChip` glyph half (`[~]` / `[+]`) that is the only
+  clickable part. One composer at the bottom; its `ctrl+g` posts `PlanSent` in plan mode and
+  `BuildSent` in build mode. The build body carries the diff and `Accept`/`Reject` `BarChip`s plus
+  `a`/`r`/`esc` priority bindings (the region's mechanism — live only while the diff holds the
+  keyboard, inert without a proposal). `IdeAiTranscriptScroll` carries the answer-scroll parity and
+  the `q`-shield on the transcript only (never the diff, so `a`/`r` stay live). The view owns the
+  workers (`ide-ai-plan`, `ide-ai-build`, exact-group cancel), the plan transcript, the build
+  proposal, the drift pin and the edit.
+
+**The apply contract, copied and adapted (docs §0f/§0h).** At BUILD send time the view captures
+`cursor = area.cursor_location`, `pane_id`, and `revision_pin(pane_id, area.text, cursor, cursor)`
+into a frozen `_BuildEntry`; the default injection target is INSERT AT CURSOR, so the range is the
+empty range at the cursor (`start == end == cursor`). Accept re-checks the pin against the LIVE
+document and refuses on ANY drift — a keystroke, a save, or a buffer switch (the pane id is the
+buffer identity, and `on_tabbed_content_tab_activated` bumps a token that drops an in-flight answer
+and clears a shown proposal, so switching tabs between proposal and accept refuses, never writes
+into the new buffer). Unchanged, it runs `area.history.checkpoint()` + ONE
+`area.replace(replacement, start, end, maintain_selection_offset=False)` — one `Edit` = one
+`history.record` = one `ctrl+z` reverses the whole insert (verified at the venv source, §0f) — then
+lands the caret at `edit_end_location(start, replacement)` (the end of what was applied) and hands
+the keyboard back through the one shared `_hand_back_keyboard` (the Phase F close-focus rule).
+Reject/cancel write nothing and restore the capture caret.
+
+**Plan mode cannot write — structural, not a hope.** The panel exposes no Insert/Accept in plan
+mode at all; the only path to a buffer edit is `AcceptRequested`, which the panel can raise only in
+build mode with a proposal shown, and `_apply_build_proposal` checks the mode again. A test proves
+that in plan mode a question and its answer leave the buffer byte-identical and that calling the
+accept door directly in plan mode refuses and writes nothing.
+
+**The bounds, restated for the new doors (no new number invented).** Every bound §0c/§0f chose is a
+property of the request, not of the door:
+
+| door | bound | value | why |
+|---|---|---|---|
+| `plan_chat` | `REQUEST_TIMEOUT_SECONDS` | 300.0 s | a conversation about a file; §0c's measured cold-load facts apply unchanged |
+| `build_edit` | `INLINE_REQUEST_TIMEOUT_SECONDS` | 60.0 s | a code ask watched at the cursor, the inline door's own ceiling (§0f) |
+| both bodies | `MAX_PROMPT_CHARS` | 8 192 | the framed prompt is refused before the wire; the plan context and the build transcript are pre-bounded to 4000 (`IDE_PLAN_CONTEXT_CHARS`/`IDE_BUILD_TRANSCRIPT_CHARS`, the `MAX_INLINE_CONTEXT_CHARS` figure) so the framing keeps headroom |
+| both replies | `MAX_RESPONSE_CHARS` / `MAX_RESPONSE_BYTES` | 16 384 / 128 Ki | unchanged (same `_reply_from`) |
+| both prompts | `ai.ide_*_instruction` | ≤ 4000, printable, non-empty | the `_ai_inline_instruction` shape rule, floors in `services/ai.py` |
+
+**The keys, verified before binding (the §0k inventory method).** `f5` is bound nowhere in `nhsd`
+except the editor's inline door; `TextArea`'s f5 `select_word` is commented out (8.2.8
+`_text_area.py`); the IDE's own table skipped f5; the byte `ESC[15~` decodes to `f5` (the §0f pty
+proof). `ctrl+b` was freed at desktop level by C2 R3 and is bound by nothing in `nhsd` or
+`TextArea`; `0x02` is not a Linux termios `c_cc` special (checked against the default table — the
+§0k "check `tcgetattr` too" rule; no live pty was available in this session, recorded as a limit).
+Both are non-priority on `IdeView`, so they bubble from the focused text area/composer like
+f2/f8/f9/f10. `f9` is UNTOUCHED (still Check) and the composer/panel never bind it, so Check still
+fires with the panel open and the composer focused (pinned). The palette rows are registered the
+ruling B way — as `palette_actions()` duck rows run through the one `shell/actions.run` executor.
+
+**Floor (derived, pinned).** `IDE_PANEL_COLS = 30` (the controls it must show whole are `BarChip`s,
+not 16-column Buttons); `IDE_AI_MIN_COLS = 30 + 26 (tree) + 14 (editor floor) = 70`;
+`IDE_AI_MIN_ROWS = 11`. The default IDE window (76×22 → content 74×19) clears both, so the panel
+opens on first use; a 40-column tile (content 38) declines with "widen", and the layout never moves.
+
+**Deviations from the brief, and why.** (1) **copy-don't-import vs the docs' "re-uses the same
+class"** — resolved by the owner's explicit ruling (above); recorded in the Later-rulings map.
+(2) **"multiline editors, same treatment as the existing inline_instruction row"** — the live
+`ai.inline_instruction` row is NOT a multiline editor: it is a `str` row edited through the
+existing single-line `PromptScreen` (`apps/settings/view.py::edit`). The concrete anchor in the
+brief ("same treatment as the existing inline_instruction row") is unambiguous, so the two new rows
+take exactly that treatment; building a new multiline settings widget would be inventing a control
+that does not exist for `inline_instruction` today. Flagged, not invented around. (3) **panel dock
+side and width** — the brief specified "one panel" but not its geometry; the IDE's 26-cell tree
+makes the editor's 40-column dock not fit at the default window, so the panel is a 30-column
+right-dock sized by its `BarChip` controls, with the derived floor above. (4) **`build_edit` sends
+the plan transcript as context, not the file** — the brief named the transcript as build's
+travelling context and the file as PLAN's read-only context; build does not re-send the file (the
+transcript is the file's discussion). (5) **plan/build timeouts** — the brief said respect the
+existing bounds; plan is a conversation (chat 300 s) and build is a code ask (inline 60 s), reusing
+existing numbers rather than inventing new ones.
+
+**What IDE-AI-1 does NOT do, plainly.** No streaming, no conversation persistence (the transcript
+is in-memory, derived, never written to disk or session), no context-window/token management, no
+agent behaviour, no tool calling, no re-anchoring of a drifted proposal (re-invoke only), no
+per-buffer build queue (one proposal per window, latest wins), no IDE wiring of the editor's f9
+chat shape (f9 stays Check), no new dependency, no new session field, no new signal, no new app.
+The editor's f5/f9 region and its `services/ai.py` doors are untouched.
+
+**Tests.** `tests/test_ide_ai.py` (35): the copied composer's chords/box pinned equal to the shared
+widget; the panel floors derived; the mode label/glyph; `edit_end_location` and the tab-surviving
+diff; `plan_chat`/`build_edit` bounds, floors, system prompts on the wire, and the pre-wire
+refusals; `plan_file_context`/`plan_transcript_context` honesty; the two config keys validate/floor/
+round-trip with every existing `ai.*` key untouched; and the desktop class — f5 open/close with the
+label correct on first open (default PLAN), f5 bubbling from the focused composer, ctrl+b / the
+split button's right half / the palette row all flipping the mode, plan mode reaching no write,
+build apply as one undo with the caret at the end, the drift pin refusing after a user edit AND
+after a buffer switch, the copied composer pasting once on LF/CR/CRLF through real dispatch,
+`enabled=False` touching zero network on both modes, f9 still firing Check with the panel open and
+the composer focused, and the sub-floor decline with an unmoved layout. Retargets (every one NAMED,
+none deleted, none weakened): `tests/test_actions.py` (the IDE golden grows `PRE_IDE_AI1 → EXPECTED`
+by exactly f5+ctrl+b, with a new `GoldenEvolutionIdeAi1Test` and f9-still-Check pinned),
+`tests/test_settings_app.py` (the AI refs tuple eight→ten rows, the four-group heading, the LIVE
+tags, the narrow-pane ten-row pin, the desktop keys list), `tests/test_wizard.py` (63→65 fields,
+58→60 knobs, the "60 offered" message), and `tests/test_ide.py` (the BarChip count grows by the
+panel's three chips; the no-`Button` promise still asserted).
+
+---
+
 ## 1. What was verified on the box *(historical: pre-install audit, 2026-11-29 morning)*
 
 | Check | Command | Result |

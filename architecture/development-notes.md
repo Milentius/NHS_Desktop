@@ -4934,3 +4934,77 @@ independently reconciles to 2772).
 content-rows pins, the `ctrl+g`/`ctrl+l` chords, both send paths and their gates,
 `services/ai.py`, `nhsd/app.py` (210/210, zero headroom), `tools/wizard.py`, the schema, and the
 frozen records `00`–`23`. No commit, no push.
+
+## 2026-12-24 — IDE-AI-1: the NHS IDE gets its own AI panel — plan/build modes, one panel
+
+Baseline `8965dce` (branch `testing`, porcelain empty, re-verified before any edit). The AI
+record is `docs/ai-integration.md` §0m; this is the dated chunk note. The owner's brief ruled the
+design; the recon fact base is `~/team/reports/IDE-RECON.md` (re-verified at HEAD before use).
+
+**What landed.** ONE docked AI panel in the IDE window, toggled between PLAN (chat about the
+current file, passed READ-ONLY) and BUILD (instruction → proposed code → diff review → explicit
+accept → apply as ONE undo entry at the cursor). Opened/closed on `f5`, flipped on `ctrl+b` / a
+split button's right half / a palette row. `f9` is untouched (still IDE Check). Per-mode system
+prompts arrive as two additive `ai.*` keys (`ai.ide_plan_instruction`, `ai.ide_build_instruction`),
+each with a shipped default and a floor fallback in `services/ai.py`, each a LIVE Control Panel row
+in a new "IDE panel" group. `apps/ide/` stays three files; no new dependency; no app-to-app import.
+
+**The copy-don't-import ruling, and the contradiction it resolves.** The live docs planned the
+opposite — `widgets/ai_region.py:10`, `widgets/ai_chat.py:5-7`, `architecture-and-layout.md:10/
+:122-124`, and this file's §0g all said the future IDE port RE-USES the same shared widget class.
+The owner explicitly ruled copy-don't-import for this chunk ("exactly like the search helpers
+already copied into ide/editing.py"). The owner's later ruling is the current authority, and the
+technical reason is independent of §2: the shared widgets use Textual `Button`, which the IDE
+forbids (`test_the_shortcuts_control_is_not_a_button_widget`), so the surface had to be rewritten
+for this window regardless. So `IdeAiComposer`/`IdeAiPanel`/`ide_diff_text` are copied into
+`apps/ide/` and adapted (BarChips for every control, one composer for both modes, the transcript
+carried to build). The stale "re-uses the same class" claims are corrected in the
+`architecture/README.md` Later-rulings map; the mirror bodies stay byte-identical. Recorded here
+too: importing `nhsd.widgets.ai_*` would NOT have breached §2 (widgets is not an app) — the copy is
+the owner's design choice, implemented as ruled.
+
+**The apply contract, copied from the editor (docs §0f/§0h).** At build send the view captures
+`cursor`, `pane_id`, and `revision_pin(pane_id, area.text, cursor, cursor)` into a frozen
+`_BuildEntry`; the default target is INSERT AT CURSOR (the empty range at the cursor). Accept
+re-checks the pin against the live document and refuses on ANY drift — a keystroke, a save, or a
+buffer switch (`on_tabbed_content_tab_activated` bumps a token that drops an in-flight answer and
+clears a shown proposal). Unchanged it runs `history.checkpoint()` + ONE `TextArea.replace(...)` =
+one `ctrl+z` reverses the whole insert, then lands the caret at `edit_end_location(...)` and hands
+the keyboard back through the one `_hand_back_keyboard` (the Phase F close-focus rule). Plan mode
+has no write door at all — the panel raises `AcceptRequested` only in build mode with a proposal,
+and `_apply_build_proposal` checks the mode again; a test proves a plan answer leaves the buffer
+byte-identical and the accept door inert in plan mode.
+
+**Two facts the brief carried that the live code corrects (flagged, not invented around).**
+(1) "multiline editors, same treatment as the existing inline_instruction row" — the live
+`ai.inline_instruction` row is NOT a multiline editor; it is a `str` row edited through the
+existing single-line `PromptScreen` (`apps/settings/view.py::edit`). The concrete anchor ("same
+treatment as the existing inline_instruction row") is unambiguous, so the two new rows take exactly
+that; a new multiline settings widget would be inventing a control that does not exist for the
+inline row today. (2) the panel's geometry: the brief gave "one panel" but no dock side or floor,
+and the IDE's 26-cell tree means the editor's 40-column dock does not fit at the default window —
+so the panel is a 30-column right-dock sized by its BarChips, with a derived floor
+(`IDE_AI_MIN_COLS = 30 + 26 + 14 = 70`, `IDE_AI_MIN_ROWS = 11`) that opens on the default 76×22
+window and declines below it. Both are recorded as assumptions, not silent rulings.
+
+**Keys, verified before binding (the §0k method).** `f5` bound nowhere in the IDE chain (`TextArea`'s
+f5 is commented out; the IDE table skipped it; `ESC[15~`→f5 per §0f's pty proof); `ctrl+b` freed at
+desktop level by C2 R3 and bound nowhere in `nhsd`/`TextArea`; `0x02` is not a Linux termios `c_cc`
+special (checked against the default table — no live pty in this session, recorded as a limit).
+Both non-priority on `IdeView`, bubbling from the focused text/composer like f2/f8/f9/f10. `f9`
+untouched and unbound by the composer/panel, so Check still fires with the panel open and the
+composer focused (pinned). Palette rows registered the ruling B way (`palette_actions()` → the one
+`shell/actions.run` executor).
+
+**Test-count note.** New file `tests/test_ide_ai.py` (+35). Retargets, every one NAMED, none
+deleted, none weakened: `tests/test_actions.py` (the IDE golden grows `PRE_IDE_AI1 → EXPECTED` by
+exactly f5+ctrl+b; new `GoldenEvolutionIdeAi1Test`; f9-still-Check pinned), `tests/test_settings_app.py`
+(the AI refs tuple eight→ten rows, the four-group heading, the two LIVE tags, the narrow-pane and
+desktop row lists), `tests/test_wizard.py` (63→65 fields, 58→60 knobs, the "60 offered" message),
+`tests/test_ide.py` (the BarChip count grows by the panel's three chips; the no-`Button` promise
+still asserted). Suite arithmetic and the certifying full run are recorded in `~/team/reports/IDE-AI-1.md`.
+
+**Untouched, by ruling.** The frozen records `00`–`23`; the six mirror bodies; the editor's f5/f9
+region and `widgets/ai_*`; `services/ai.py`'s existing `chat`/`inline_edit`/`status` bodies and
+every existing bound; `ai.inline_instruction` (not repurposed); `nhsd/app.py`; the WM geometry
+constants; `f9`'s IDE Check binding. No push.
