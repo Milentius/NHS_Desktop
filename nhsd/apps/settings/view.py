@@ -623,6 +623,13 @@ _APPLIES: dict[tuple[str, str], str] = {
     # carries the edit — LIVE, the same reason the trio above is.
     ("ai", "protocol"): LIVE,
     ("ai", "api_key"): LIVE,
+    # IDE-AI-1 (docs/ai-integration.md §0m): the IDE panel's two per-mode prompts. LIVE for B1's
+    # own reason — `apps/ide/view.py` reads the live section per ask and `services/ai.py` sends it
+    # on the next plan/build request, so the edit carries without a restart. The panel's rows are
+    # the same str/PromptScreen treatment `ai.inline_instruction` already gets (the brief's
+    # "same treatment as the existing inline_instruction row").
+    ("ai", "ide_plan_instruction"): LIVE,
+    ("ai", "ide_build_instruction"): LIVE,
 }
 
 

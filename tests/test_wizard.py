@@ -138,10 +138,17 @@ class SchemaMirrorTest(unittest.TestCase):
         # with its own unchanged reason: a secret is still not a preset. So both counts move by
         # exactly one — 62→63 fields, 57→58 offered knobs — and the per-field kind/default
         # comparison below is untouched, which is the half that actually catches drift.
-        self.assertEqual(len(self.live), 63, "the schema is 63 fields; a change here needs the mirror")
-        self.assertEqual(len(mirrored), 63 - len(self.wizard.EXCLUDED))
-        self.assertEqual(len(self.wizard.offered_fields()), 58,
-                         "58 offered knobs: 63 fields minus the five EXCLUDED, in lockstep")
+        # IDE-AI-1 retarget (named, strength kept, owner ruling 1 of AI-1 applied again): the schema
+        # grew TWO fields, not a section — `ai.ide_plan_instruction` + `ai.ide_build_instruction`
+        # (the IDE panel's per-mode prompts) took the 64th and 65th slots. Both are plain prose
+        # `str` the curses row CAN paint, so they join as offered knobs (the `ai.protocol` route,
+        # not `EXCLUDED`); `ai.api_key` stays EXCLUDED unchanged. So both counts move by two —
+        # 63→65 fields, 58→60 offered knobs — and the per-field kind/default comparison below is
+        # untouched, which is the half that actually catches drift.
+        self.assertEqual(len(self.live), 65, "the schema is 65 fields; a change here needs the mirror")
+        self.assertEqual(len(mirrored), 65 - len(self.wizard.EXCLUDED))
+        self.assertEqual(len(self.wizard.offered_fields()), 60,
+                         "60 offered knobs: 65 fields minus the five EXCLUDED, in lockstep")
         for key, (kind, default) in self.live.items():
             if key in self.wizard.EXCLUDED:
                 continue
@@ -307,7 +314,7 @@ class EnvelopeTest(unittest.TestCase):
         values = self.wizard.default_values()
         values["notify.history_limit"] = 250
         keys = [p["key"] for p in self.wizard.changed_pairs(values)]
-        self.assertEqual(keys, ["notify.history_limit"], "58 knobs offered, 1 written")
+        self.assertEqual(keys, ["notify.history_limit"], "60 knobs offered, 1 written")
 
     def test_review_lines_name_key_value_and_default(self):
         values = self.wizard.default_values()

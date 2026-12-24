@@ -156,12 +156,19 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         `services/ai.py`'s `_is_openai` reads on every request) joins the Endpoint group, and
         `ai.api_key` **leaves the reserved exemption for a row** — the flip the exemption's own
         reason declared, earned the day the transport started sending the token. The pinned
-        exemption set therefore shrinks by exactly that one named member; nothing joined."""
+        exemption set therefore shrinks by exactly that one named member; nothing joined.
+        IDE-AI-1 extends it a fourth time (docs/ai-integration.md §0m): the IDE panel's two
+        per-mode prompts (`ai.ide_plan_instruction`, `ai.ide_build_instruction`) join as one new
+        group — the `apps/ide/view.py` panel is their consumer, read live per ask through
+        `services/ai.py` — so the AI tab grows from eight rows to ten. The deferred-list line
+        still names streaming/history/ide honestly: streaming and history stay deferred, and the
+        IDE is now a wired surface the placeholder describes rather than a phase still to come."""
         ai = next(c for c in CATEGORIES if c.id == "ai")
         self.assertEqual(
             tuple(ref for g in ai.groups for ref in g.refs),
             ("ai.enabled", "ai.num_predict", "ai.base_url", "ai.protocol", "ai.model",
-             "ai.api_key", "ai.inline_instruction", "ai.inline_context_lines"),
+             "ai.api_key", "ai.inline_instruction", "ai.inline_context_lines",
+             "ai.ide_plan_instruction", "ai.ide_build_instruction"),
             "the AI tab carries exactly the rows its consumer honours",
         )
         self.assertEqual(ai.renders, ())
@@ -252,6 +259,11 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         # so the next request carries the edit. LIVE is that read, not a signal.
         self.assertEqual(entries["ai.protocol"], LIVE)
         self.assertEqual(entries["ai.api_key"], LIVE)
+        # ...IDE-AI-1 (docs/ai-integration.md §0m): the IDE panel's two per-mode prompts are read
+        # per ask by `apps/ide/view.py` against the live section and sent by `services/ai.py`'s
+        # plan/build doors, so the next ask carries the edit. LIVE is that read, not a signal.
+        self.assertEqual(entries["ai.ide_plan_instruction"], LIVE)
+        self.assertEqual(entries["ai.ide_build_instruction"], LIVE)
         # ...and restart where re-wiring would mean a second mechanism (§6: say so).
         self.assertEqual(entries["shell.show_clock"], RESTART)
         self.assertEqual(entries["system.history_samples"], RESTART)
@@ -793,9 +805,11 @@ class SettingsDesktopTest(unittest.IsolatedAsyncioTestCase):
         keys = [e.row.key for e in entries if e.row]
         self.assertEqual(
             keys, ["enabled", "num_predict", "base_url", "protocol", "model",
-                   "api_key", "inline_instruction", "inline_context_lines"],
+                   "api_key", "inline_instruction", "inline_context_lines",
+                   "ide_plan_instruction", "ide_build_instruction"],
             "group order, schema rows, nothing else (§11 B2 joined three rows and chunk AI-1 two "
-            "more — `protocol` and the token that finally earned its row; the list grew by "
+            "more — `protocol` and the token that finally earned its row; IDE-AI-1 joined the two "
+            "IDE-panel prompts; the list grew by "
             "extension, exactly as B1's supersession of the placeholder test did)",
         )
         # The bool row flips in place through the same keyboard route as every other toggle —
@@ -1747,17 +1761,18 @@ class SectionHeadingUnitTest(unittest.TestCase):
         self.assertEqual(kinds[0], "grid-head")
         self.assertEqual(kinds[1], "header")
 
-    def test_the_ai_pane_heads_its_three_groups(self) -> None:
+    def test_the_ai_pane_heads_its_four_groups(self) -> None:
         """§11 B1 superseded this: the AI pane has groups now, and the *machinery* claim the old
         test guarded — headings appear exactly when a category has more than one group, and a
         placeholder-only pane carries none — is what this asserts on the real table. The General
         category (two groups) shows the same heading shape; the appearance blurb line (rendered
         `info`) proves the no-headings path still exists for panes that earn it. §11 B2's Inline
-        edits group took the heading count to three — the machinery claim is unchanged."""
+        edits group took the heading count to three; IDE-AI-1's IDE panel group takes it to four —
+        the machinery claim is unchanged."""
         view = self.view("ai")
         kinds = [e.kind for e in view.pane_entries()]
-        self.assertEqual(kinds.count("header"), 3,
-                         "Assistant, Endpoint and Inline edits head the pane")
+        self.assertEqual(kinds.count("header"), 4,
+                         "Assistant, Endpoint, Inline edits and IDE panel head the pane")
         self.assertEqual(kinds[0], "grid-head", "rows make it a table — the header row belongs")
         general = self.view("general")
         general_category = next(c for c in CATEGORIES if c.id == "general")
@@ -1860,9 +1875,11 @@ class PaneResilienceTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         [f"{r.section}.{r.key}" for r in rows],
                         ["ai.enabled", "ai.num_predict", "ai.base_url", "ai.protocol", "ai.model",
-                         "ai.api_key", "ai.inline_instruction", "ai.inline_context_lines"],
-                        "the narrow pane still paints exactly the eight real rows (§11 B2 joined "
-                        "six; chunk AI-1's dialect and token took it to eight — the pane degrades "
+                         "ai.api_key", "ai.inline_instruction", "ai.inline_context_lines",
+                         "ai.ide_plan_instruction", "ai.ide_build_instruction"],
+                        "the narrow pane still paints exactly the ten real rows (§11 B2 joined "
+                        "six; chunk AI-1's dialect and token took it to eight; IDE-AI-1's two "
+                        "IDE-panel prompts take it to ten — the pane degrades "
                         "columns, never settings)",
                     )
             # Editing still works at this size — the prompt is a modal, never width-bound.

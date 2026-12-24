@@ -355,6 +355,28 @@ AI_INLINE_INSTRUCTION_DEFAULT = (
 )
 AI_INLINE_INSTRUCTION_MAX_CHARS = 4000
 
+#: IDE-AI-1 (docs/ai-integration.md §0m): the two per-mode system prompts the **IDE AI panel**
+#: sends. `ai.inline_instruction` is NOT repurposed — the editor keeps it; these are additive
+#: fields earned by a new consumer (`apps/ide/view.py`'s panel, through `services/ai.py`'s
+#: `plan_chat`/`build_edit` doors), following the section's own documented rule ("those join here
+#: additively when they have consumers, exactly as the spelling pair once did",
+#: `AiSettings` docstring). Each ships a working default AND has a floor fallback in
+#: `services/ai.py` (`IDE_PLAN_INSTRUCTION_FLOOR`/`IDE_BUILD_INSTRUCTION_FLOOR`, the
+#: `INLINE_INSTRUCTION_FLOOR` pattern) so a hand-built section that skipped `validate` still
+#: sends a real instruction, never an empty one. Same shape rule as the inline prompt: printable,
+#: bounded (4000), non-empty — an empty or control-bearing value resets to the shipped sentence.
+#: * plan mode is a CHAT about the file (read-only context), so its prompt forbids emitting edits;
+#: * build mode returns code to INSERT at the cursor, so its prompt asks for bare insertable text.
+AI_IDE_PLAN_INSTRUCTION_DEFAULT = (
+    "You are a code assistant in an IDE. Answer the user's question about the supplied file. "
+    "The file is read-only context: explain, do not output replacement code or an edit."
+)
+AI_IDE_BUILD_INSTRUCTION_DEFAULT = (
+    "You are a code editor in an IDE. Return only the code to insert at the cursor for the "
+    "supplied instruction and plan. No explanations, no markdown fences."
+)
+AI_IDE_INSTRUCTION_MAX_CHARS = AI_INLINE_INSTRUCTION_MAX_CHARS
+
 #: Chunk AI-1 (docs/ai-integration.md §0j): the two request **dialects** one endpoint can speak.
 #: This is not a provider list — still one endpoint, one active model — it is the shape of the
 #: wire that endpoint answers on. `ollama` is the shipped default and the reset target (every
@@ -447,6 +469,12 @@ class AiSettings:
     # with no selection. Consumer: the same f5 capture; the 4000-char hard cap lives beside it in
     # `services/ai.py` (`MAX_INLINE_CONTEXT_CHARS`), because the cap is a request bound.
     inline_context_lines: int = AI_CONTEXT_LINES_DEFAULT
+    # IDE-AI-1 (docs/ai-integration.md §0m): the IDE panel's two per-mode system prompts. Read by
+    # `apps/ide/view.py`'s panel per ask through the live section (the panel rows' LIVE tag), sent
+    # by `services/ai.py`'s `plan_chat` (plan mode) and `build_edit` (build mode) doors. Additive
+    # fields with consumers the day they land; `ai.inline_instruction` above is NOT repurposed.
+    ide_plan_instruction: str = AI_IDE_PLAN_INSTRUCTION_DEFAULT
+    ide_build_instruction: str = AI_IDE_BUILD_INSTRUCTION_DEFAULT
 
 
 #: The one scheme `ai.base_url` accepts, and the reset target when its shape fails. The literal
@@ -1009,6 +1037,14 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     _bounded(config.ai, "inline_context_lines", AI_CONTEXT_LINES_MIN, AI_CONTEXT_LINES_MAX,
              AI_CONTEXT_LINES_DEFAULT, warnings)
     _ai_inline_instruction(config, warnings)
+    # IDE-AI-1 (docs/ai-integration.md §0m): the two IDE-panel prompts take the SAME shape door as
+    # the inline instruction (printable, bounded, non-empty else the shipped default) — a new
+    # shared helper, so `_ai_inline_instruction`'s pinned warning strings are not touched and the
+    # three sentences cannot drift apart. Each names its own key in its warning line.
+    _ai_prompt_field(config, warnings, "ide_plan_instruction",
+                     AI_IDE_PLAN_INSTRUCTION_DEFAULT, "ai.ide_plan_instruction")
+    _ai_prompt_field(config, warnings, "ide_build_instruction",
+                     AI_IDE_BUILD_INSTRUCTION_DEFAULT, "ai.ide_build_instruction")
     # W1: the per-app default sizes. Shape only, and per entry (§6): a bad value or a bad app id is
     # refused with a warning that names THAT entry while the good ones survive — the `keys.map`
     # entry-drop pattern, never the whole map for one typo. Membership is NOT checked here (§3,
@@ -1052,6 +1088,36 @@ def _ai_inline_instruction(config: "Config", warnings: list[str]) -> None:
         config.ai.inline_instruction = AI_INLINE_INSTRUCTION_DEFAULT
         return
     config.ai.inline_instruction = text
+
+
+def _ai_prompt_field(config: "Config", warnings: list[str], attr: str,
+                     default: str, key: str) -> None:
+    """IDE-AI-1: the shared shape door for the IDE panel's two per-mode prompts.
+
+    Byte-for-byte the `_ai_inline_instruction` rule (printable, ≤ `AI_IDE_INSTRUCTION_MAX_CHARS`,
+    non-empty — else reset to the *shipped* sentence with one warning naming the key), expressed
+    once so a third prompt field costs one call, not a third copy that can drift. It reads and
+    writes `config.ai.<attr>`; `key` is the display spelling in the warning line (`ai.xxx`). The
+    empty/control-bearing reset goes to the shipped default, never to `""` — an empty system
+    prompt is the chatty-failure mode both fields exist to prevent (§6: degrade, never brick).
+    """
+    value = getattr(config.ai, attr)
+    if not isinstance(value, str):  # pragma: no cover - _coerce refused non-strings first
+        setattr(config.ai, attr, default)
+        return
+    text = value.strip()
+    if not text:
+        warnings.append(f"{key} must not be empty; reset to the shipped instruction")
+        setattr(config.ai, attr, default)
+        return
+    if len(text) > AI_IDE_INSTRUCTION_MAX_CHARS or any(ord(char) < 32 for char in text):
+        warnings.append(
+            f"{key} must be printable text of at most "
+            f"{AI_IDE_INSTRUCTION_MAX_CHARS} characters; reset to the shipped instruction"
+        )
+        setattr(config.ai, attr, default)
+        return
+    setattr(config.ai, attr, text)
 
 
 def _ai_base_url(config: "Config", warnings: list[str]) -> None:

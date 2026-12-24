@@ -286,15 +286,25 @@ CATEGORIES: tuple[Category, ...] = (
             # service and the view read the live section object per request/per ask, so the next
             # one carries the edit; no restart, no second source of truth (§6).
             Group(_("Inline edits"), ("ai.inline_instruction", "ai.inline_context_lines")),
+            # IDE-AI-1 (docs/ai-integration.md §0m): the IDE panel's two per-mode prompts join as
+            # one new group because their consumer is one feature — the IDE window's f5 panel
+            # (`apps/ide/view.py`), sent per ask through `services/ai.py`'s plan/build doors against
+            # the live section (LIVE, the same reason every other ai row is). `ai.inline_instruction`
+            # above is NOT repurposed: the editor keeps its own sentence, the IDE gets its own two.
+            Group(_("IDE panel"), ("ai.ide_plan_instruction", "ai.ide_build_instruction")),
         ),
         placeholder=(
             # Info lines stay honest about what B1 does NOT wire (the reserve's old rule, now
             # applied beside real rows instead of instead of them).
             _("One endpoint, two dialects: no streaming, no conversation history, no cloud defaults."),
-            _("The chat panel is the editor window's f9; the IDE panel is a later phase."),
+            # IDE-AI-1 (docs/ai-integration.md §0m): the IDE panel line is no longer a deferral —
+            # it shipped. The line now states where each door lives and that the two prompts below
+            # drive it, so the pane never claims a wired surface is still pending.
+            _("The editor docks chat on f9 and inline edits on f5; the IDE panel opens on f5."),
             # §11 Phase B2: the inline door's promise, stated where its knobs live (§9: every
             # apply is user-confirmed in the diff review before it can touch a buffer).
             _("Inline edits run in the editor on f5 — every apply is confirmed in a diff review."),
+            _("The IDE panel runs in the IDE on f5: plan mode chats, build mode proposes a diff to accept."),
         ),
     ),
     Category(

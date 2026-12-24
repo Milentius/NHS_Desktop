@@ -19,11 +19,12 @@ this file, and one of those tests cross-checks the schema mirror below against t
 
 The schema mirror (owner ruling W-R9)
 -------------------------------------
-`SCHEMA` transcribes `nhsd/settings.py`'s `Config` (15 sections / 63 fields; W-R9's original
+`SCHEMA` transcribes `nhsd/settings.py`'s `Config` (15 sections / 65 fields; W-R9's original
 transcription was 13/60 at HEAD `eaa9600` on 2026-12-10, W1's `window` section grew it to 14/61,
-BM3's `bashrc` section to 15/62 and AI-1's `ai.protocol` field to 15/63) as of the current tree, in
+BM3's `bashrc` section to 15/62, AI-1's `ai.protocol` field to 15/63 and IDE-AI-1's two IDE-panel
+prompt fields to 15/65) as of the current tree, in
 schema order, minus five named fields
-(`EXCLUDED`) → 58 offered knobs. The
+(`EXCLUDED`) → 60 offered knobs. The
 panel's reserved-field precedent is `nhsd/apps/settings/categories.py::RESERVED_PANEL_FIELDS`. When the
 schema grows, the drift test fails and this table grows with it — nothing else.
 
@@ -162,8 +163,8 @@ def _f(key: str, label: str, kind: str, default: object, note: str = "") -> Fiel
     return Field(key=key, label=label, kind=kind, default=default, note=note)
 
 
-#: Transcribed from nhsd/settings.py: 15 sections / 62 fields, five fields excluded by `EXCLUDED`
-#: → 57 offered knobs. tests/test_wizard.py pins this table against the live schema, so a schema
+#: Transcribed from nhsd/settings.py: 15 sections / 65 fields, five fields excluded by `EXCLUDED`
+#: → 60 offered knobs. tests/test_wizard.py pins this table against the live schema, so a schema
 #: change fails a test instead of quietly hiding a knob.
 SCHEMA: tuple[Section, ...] = (
     Section("terminal", "Terminal windows", "The size floor windows obey, and the pty face.", (
@@ -254,6 +255,19 @@ SCHEMA: tuple[Section, ...] = (
            "You are a code editor. Return only the replacement code for the supplied text. "
            "No explanations, no markdown fences.", "the system prompt the f5 edit sends"),
         _f("ai.inline_context_lines", "Context lines", "int", 10, "0..200"),
+        # IDE-AI-1 (docs/ai-integration.md §0m): the schema grew two fields, not a section — the
+        # IDE panel's two per-mode prompts. Plain `str` the curses row CAN paint (the `ai.protocol`
+        # precedent, owner ruling 1 of AI-1: grow the mirror in lockstep, not the `choice` kind),
+        # so both counts move by two (63→65 fields, 58→60 offered knobs) and the per-field
+        # kind/default comparison below catches any drift.
+        _f("ai.ide_plan_instruction", "IDE plan prompt", "str",
+           "You are a code assistant in an IDE. Answer the user's question about the supplied file. "
+           "The file is read-only context: explain, do not output replacement code or an edit.",
+           "the system prompt the IDE plan mode sends"),
+        _f("ai.ide_build_instruction", "IDE build prompt", "str",
+           "You are a code editor in an IDE. Return only the code to insert at the cursor for the "
+           "supplied instruction and plan. No explanations, no markdown fences.",
+           "the system prompt the IDE build mode sends"),
     )),
     # `keys` (KeymapSettings.map), `window` (WindowSettings.sizes) and `bashrc` (BashrcSettings.overrides)
     # are the three sections with no offered knob — each a dict[str, str] the curses row cannot paint
