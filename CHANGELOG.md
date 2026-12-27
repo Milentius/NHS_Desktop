@@ -7,6 +7,33 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## W2 — the installer wizard becomes the setup front-end (2026-12-27)
+
+* **What this is.** The pre-install wizard (`tools/wizard.py`) is now a Win98-style centred curses
+  dialog — boxed, title bar carrying `BRAND`, the row `[ < Back ] [ Next > ] [ Cancel ]` — on a
+  two-tier flow: the owner's essentials (theme, terminal, AI), then a toggle page opening the rest in
+  schema order (7 pages, 16 with the door open, all 60 knobs exactly once). The theme page previews
+  live from the shipped theme JSONs, stdlib only — W-R1 (no `nhsd` import, AST-pinned) stands.
+* **Install consent (owner rulings W2/R1–R2).** The seam is an exit code, pinned on both sides:
+  **0** proceeds, **10** is a cancel — `install.sh` logs `installation cancelled — nothing was
+  installed` and stops before the staging build's first write; any other nonzero stays one contained
+  line, so a crash never fails an install. Below the 60x20 floor, or on a terminal `curses` cannot
+  drive, a plain-text *install anyway* / *cancel* choice comes before any curses call; `--defaults`
+  and a non-interactive run are byte-for-byte unchanged.
+* **Cancel-cleanup (owner ruling, W2-FIX).** A cancelled run removes only what IT wrote: a batch it
+  replaced is restored byte-for-byte (bytes and mode), a batch it never touched stays untouched.
+* **Ruling A, and the dead terminal (W2-FIX5+6).** Tab jumps to the page's forward button, Shift+Tab
+  to Back, by ACTION not index; no Back button means nothing moves. A wizard whose terminal died ends
+  as a cancel (exit 10), not a spin — the 7.5-hour 100%-CPU orphan incident, measured and fixed.
+* **The visual fixes (W2-FIX2/3/4).** The dialog's interior is filled with the theme's surface before
+  anything is drawn; the editor's caret counts its `"> "` prompt, so it lands on the cell the line
+  draws; the note line is full-strength warning colour, normal weight.
+* **Measured.** Suite of record **`Ran 2913 tests in 5571.416s` / `OK (skipped=1)`** — the owner's
+  certifying run, final tree, tmux, idle+alone, env-stripped. `tools/wizard.py` 1070 → 2286 lines,
+  `tests/test_wizard.py` 36 → 137 tests, `tests/test_installer.py` 45 → 47; six files plus this
+  CHANGELOG = seven in the commit. Full record: the 2026-12-27 W2 entry and its W2-FIX..FIX5+6
+  subsections in `architecture/development-notes.md`.
+
 ## IDE-AI-1 — the NHS IDE gets its own AI panel: plan/build modes, one panel (2026-12-24)
 
 * **What this is.** The IDE window's first AI surface: ONE docked panel, toggled between **plan**

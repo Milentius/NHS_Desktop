@@ -12,11 +12,14 @@
 # What this never does: use the network; invoke the package manager or any fetch tool; elevate;
 #   write to the system Python (PEP 668 is why this prefix exists); edit any shell rc; touch
 #   debian/, the repo's .venv, or anything dpkg owns; delete the user's config/session/cache.
-# The optional pre-install step (P2, 2026-12-10): an interactive run offers tools/wizard.py, a
-#   stdlib-only curses wizard that may write ONE file — the pending preset batch in the state root.
-#   This script never reads or writes that directory itself (installer-plan.md D7, amended narrowly
-#   for this step in architecture/README.md's later-rulings table); --defaults, or any run without a
-#   terminal on both stdin and stdout, skips the wizard with one line and installs exactly as before.
+# The optional pre-install step (P2, 2026-12-10; restyled and given a real decision by W2, 2026-12-27):
+#   an interactive run offers tools/wizard.py, a stdlib-only curses wizard that may write ONE file — the
+#   pending preset batch in the state root. This script never reads or writes that directory itself
+#   (installer-plan.md D7, amended narrowly for this step in architecture/README.md's later-rulings
+#   table); --defaults, or any run without a terminal on both stdin and stdout, skips the wizard with
+#   one line and installs exactly as before. What W2 changed: cancelling the wizard exits 10 and ABORTS
+#   the install here (nothing installed, exit 0), and a terminal too small for the dialog is asked in
+#   plain text — install anyway, or cancel — before curses is ever called.
 # The launcher hardening: the installed `nhsd` runs `python3 -P -E -m nhsd`, so neither the
 #   current directory (debt 2.1: /usr/bin/nhsd run inside a checkout imports the checkout) nor a
 #   stray PYTHONPATH can swap the code under the version report. See installer-plan.md D4.
@@ -177,9 +180,13 @@ files, never writes outside the install prefix and the two ~/.local/bin symlinks
                   the scripted answer. Otherwise an interactive run (terminal on both stdin and
                   stdout) offers tools/wizard.py: a stdlib curses wizard whose one output is a
                   pending preset batch in nhsd's own state directory, applied once by the desktop
-                  at next boot. That step cannot fail an install: quitting it, a too-small
-                  terminal, or a wizard crash prints one line and continues. With --defaults, or
-                  with no terminal, nothing is asked and nothing is written there.
+                  at next boot. Cancelling the wizard ABORTS the installation — nothing is
+                  installed, one log line, exit 0, because your decision is not a failure. A
+                  terminal too small for the wizard's dialog says so in plain text and asks:
+                  install anyway (continue without presets) or cancel. A wizard that CRASHES
+                  prints one line and the install continues — it can never be why an install
+                  failed. With --defaults, or with no terminal, nothing is asked and nothing is
+                  written there.
 
   --prefix DIR   install prefix (default: ~/.local/share/nhsd). Refused if a system package
                  owns the path, if it lies inside the source tree, or if an existing DIR was
@@ -469,8 +476,13 @@ log "target $PREFIX (staging $STAGE)"
 # state path at all.
 # Gates (owner ruling W-R8, all three required): --defaults not given, both stdin and stdout are
 # terminals, and the wizard file is in the source tree. Any one failing prints one plain line and the
-# install continues byte-for-byte as it did before the wizard existed. A wizard that crashes is caught
-# here too: `if !` keeps it out of the ERR trap, because the wizard must never be why an install failed.
+# install continues byte-for-byte as it did before the wizard existed.
+# Exit-code contract (owner ruling W2/R1, 2026-12-27, pinned on BOTH sides): the wizard exits 0 to
+# proceed — written, skipped, install-anyway, or any wizard-internal non-fatal outcome — and exits 10
+# when the user CANCELLED, which aborts the whole install here, before the staging build's first write,
+# with exit 0 (a user decision is not a failure). Any OTHER nonzero is a crash: it stays out of the ERR
+# trap (the command is the left side of an `||` list, so errexit never sees it) and the install
+# continues with one log line, exactly as before W2.
 WIZARD_SCRIPT="$SOURCE/tools/wizard.py"
 if [[ "$DEFAULTS" == "yes" ]]; then
 	log "wizard skipped (--defaults): installing with the shipped defaults, nothing asked"
@@ -479,8 +491,14 @@ elif [[ ! -t 0 || ! -t 1 ]]; then
 elif [[ ! -f "$WIZARD_SCRIPT" ]]; then
 	log "wizard skipped (no tools/wizard.py in the source tree)"
 else
-	log "configuration wizard — Tab next section, Shift+Tab back, Enter edit, q quit (quitting is not an error)"
-	if ! "$PYTHON3" "$WIZARD_SCRIPT" --themes-dir "$SOURCE/nhsd/themes"; then
+	log "configuration wizard — arrows/Tab move focus, Enter activates, Esc cancels (cancelling aborts the install)"
+	wizard_code=0
+	"$PYTHON3" "$WIZARD_SCRIPT" --themes-dir "$SOURCE/nhsd/themes" || wizard_code=$?
+	if [[ "$wizard_code" == "10" ]]; then
+		log "installation cancelled — nothing was installed"
+		exit 0
+	fi
+	if [[ "$wizard_code" != "0" ]]; then
 		log "wizard exited unexpectedly — continuing the install without presets"
 	fi
 fi

@@ -907,8 +907,10 @@ class WizardHookTest(unittest.TestCase):
     Owner rulings, as tested: the hook sits AFTER every D6 refusal and BEFORE the first write of the
     staging build (W-R8); `install.sh` itself still never touches the state root (D7, amended narrowly
     for the wizard alone in `architecture/README.md`'s later-rulings table); a run with no terminal
-    prints exactly one line and installs as before; `--defaults` skips it; quitting the wizard is not
-    an install failure; the uninstall path never reaches it at all.
+    prints exactly one line and installs as before; `--defaults` skips it; the uninstall path never
+    reaches it at all. W2 (2026-12-27) added the exit-code seam and kept the containment half: a
+    CANCELLED wizard (10) aborts the install with exit 0 and no writes (R1), while a CRASHING one
+    still prints one line and installs — the two numbers are the whole contract, and both are pinned.
     """
 
     BRAND = "pre-install configuration"  # the wizard's own frame text: proof the hook fired
@@ -1043,16 +1045,22 @@ class WizardHookTest(unittest.TestCase):
         self.assertIn(f"nhsd {__version__}", result.stdout)
         self.assertFalse((home / ".local" / "state").exists())
 
-    def test_a_terminal_offers_the_wizard_and_quitting_it_does_not_fail_the_install(self):
-        """W-R8's other half: with a real terminal the hook fires, and abort is not an error."""
+    def test_a_terminal_offers_the_wizard_and_cancelling_it_aborts_the_install(self):
+        """W2/R1 retarget (named, strength kept): quitting is a decision, and the decision is obeyed.
+
+        P2 pinned "aborting the wizard is not a failure" by asserting the install still completed.
+        R1 inverts that half of the contract while keeping the other half — the run still exits 0,
+        because a user saying stop is not an error. So the pin now reads: exit 0, the cancel line,
+        NO install, and nothing written anywhere. Every assertion P2 had is still here or stronger.
+        """
         if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
             self.skipTest("debian/vendor wheel closure not fetched on this box")
         home = _fake_home()
         proc, out, master, _ = self._install_on_pty(["--prefix", str(home / "pfx")], home=home)
-        # Either the wizard painted (this box has curses) or it declined with its own one line; both
-        # prove the hook ran. A hang here would be the very bug W-R8 forbids.
+        # Either the wizard painted (this box has curses) or it asked in plain text (it does not);
+        # both prove the hook ran. A hang here would be the very bug W-R8 forbids.
         reached = self._wait_for(out, self.BRAND, 180)
-        self.assertTrue(reached or self._wait_for(out, "wizard skipped (", 10),
+        self.assertTrue(reached or self._wait_for(out, "Install anyway", 30),
                         "install.sh never reached the wizard step: "
                         + bytes(out)[-400:].decode("utf-8", "replace"))
         if reached:
@@ -1060,12 +1068,72 @@ class WizardHookTest(unittest.TestCase):
             self.assertTrue(self._wait_for(out, "QUIT THE WIZARD?", 20),
                             "the wizard painted but `q` raised no confirm screen")
             os.write(master, b"y")
-        self.assertEqual(self._wait_exit(proc), 0, "quitting the wizard must not fail the install: "
+        else:
+            os.write(master, b"2\n")     # the R2 prompt's cancel answer
+        self.assertEqual(self._wait_exit(proc), 0,
+                         "a cancelled install is a decision, not a failure: "
                          + bytes(out)[-800:].decode("utf-8", "replace"))
         text = bytes(out).decode("utf-8", "replace")
-        self.assertIn("NHSD installed — the one canonical answer", text)
+        self.assertIn("installation cancelled — nothing was installed", text)
+        self.assertNotIn("NHSD installed", text, "R1: a cancel must not install anything")
+        self.assertFalse((home / "pfx").exists(), "the prefix was created anyway")
+        self.assertFalse(Path(str(home / "pfx") + ".build").exists(), "staging was built anyway")
         self.assertFalse((home / ".local" / "state" / "nhsd" / "presets.json").exists(),
                          "an aborted wizard wrote nothing")
+        self.assertFalse((home / ".local" / "state").exists(),
+                         "and the state root was not even created")
+
+    def test_a_wizard_exit_10_aborts_the_install(self):
+        """The seam, from the other side: exit 10 means cancel, and nothing else does.
+
+        A stub wizard exits 10 the moment it is invoked, so this pins `install.sh`'s reading of the
+        code rather than the real wizard's screens — and it is the paired control for
+        `test_a_crashing_wizard_still_installs`, which exits 3 and must still install.
+        """
+        if not (VENDOR_DIR.is_dir() and any(VENDOR_DIR.glob("*.whl"))):
+            self.skipTest("debian/vendor wheel closure not fetched on this box")
+        home = _fake_home()
+        src = home / "src"
+        shutil.copytree(PROJECT_ROOT / "nhsd", src / "nhsd")
+        shutil.copytree(VENDOR_DIR, src / "debian" / "vendor")
+        (src / "tools").mkdir()
+        (src / "tools" / "wizard.py").write_text("raise SystemExit(10)\n", encoding="utf-8")
+        proc, out, _master, _ = self._install_on_pty(
+            ["--prefix", str(home / "pfx")], source=src, home=home)
+        self.assertTrue(self._wait_for(out, "installation cancelled — nothing was installed", 240),
+                        "the cancel code was not turned into the cancel line: "
+                        + bytes(out)[-600:].decode("utf-8", "replace"))
+        self.assertEqual(self._wait_exit(proc), 0, "a cancelled install still exits 0 (R1)")
+        text = bytes(out).decode("utf-8", "replace")
+        self.assertNotIn("NHSD installed", text)
+        self.assertNotIn("wizard exited unexpectedly", text,
+                         "10 is a decision, not a crash: it must not take the crash branch")
+        self.assertFalse((home / "pfx").exists(), "the prefix was created after a cancel")
+        self.assertFalse(Path(str(home / "pfx") + ".build").exists(), "staging was built after a cancel")
+        self.assertFalse((home / ".local" / "state").exists(),
+                         "the wizard's absence or failure must not create the state root")
+
+    def test_the_exit_code_is_read_explicitly_and_the_cancel_exits_early(self):
+        """The seam contract, pinned statically on both halves of it (W2/R1).
+
+        The code has to be *readable*, so the call cannot sit inside `if ! …` any more; it still has
+        to stay out of the `ERR` trap, so it must be the left side of an `||` list. And the cancel
+        branch has to leave before the staging build's first write, which is the whole point of the
+        wizard sitting where it sits.
+        """
+        invocation = self._line_of('"$PYTHON3" "$WIZARD_SCRIPT"')
+        self.assertIn("|| wizard_code=$?", self.lines[invocation - 1],
+                      "the wizard's exit code is no longer readable by install.sh")
+        block = "\n".join(self.lines[invocation - 4:invocation + 12])
+        self.assertNotIn("if !", block, "the `if !` idiom swallows the code R1 needs")
+        cancel = self._line_of('log "installation cancelled — nothing was installed"')
+        decided = self._line_of('if [[ "$wizard_code" == "10" ]]')
+        first_write = self._line_of('mkdir -p -- "$PARENT"')
+        self.assertLess(decided, cancel, "the cancel branch is not guarded by the code it names")
+        self.assertLess(cancel, first_write,
+                        "a cancel still wrote to the staging tree before it stopped the run")
+        self.assertIn("exit 0", "\n".join(self.lines[cancel:cancel + 2]),
+                      "R1: a user decision must not be an error exit")
 
     def test_a_crashing_wizard_still_installs(self):
         """W-R8: the wizard must never be able to brick an install — a nonzero exit is one log line.

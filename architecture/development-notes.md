@@ -5008,3 +5008,1085 @@ still asserted). Suite arithmetic and the certifying full run are recorded in `~
 region and `widgets/ai_*`; `services/ai.py`'s existing `chat`/`inline_edit`/`status` bodies and
 every existing bound; `ai.inline_instruction` (not repurposed); `nhsd/app.py`; the WM geometry
 constants; `f9`'s IDE Check binding. No push.
+
+
+## 2026-12-27 — W2: the installer wizard is a setup dialog, and cancelling it stops the install
+
+Baseline `5cad8fc` (branch `testing`, porcelain empty, re-verified before any edit). Installer-side
+chunk: `tools/wizard.py`, `install.sh`, their two test files, the `architecture/README.md`
+later-rulings row and this entry. **Zero `nhsd/` changes, zero new dependencies, `installer-plan.md`
+left unedited, frozen records `00`–`23` not opened.** Suite of record at baseline: **2810**
+(IDE-AI-1, certified); this tree collects **2853** — see the arithmetic below.
+
+**What landed (five paths + this entry).**
+
+- **tools/wizard.py 1070 → 1965 (+1108 −213).** The UI half is rewritten (R3/R4/R5); the logic half —
+  `SCHEMA`, `EXCLUDED`, the XDG derivation, `changed_pairs`/`envelope`/`write_batch`, `parse_value`,
+  `wizard_skip`, `terminal_too_small`, the overwrite gate, the AI arming screen's exact phrase — is
+  untouched, which is what the drift and write-discipline classes prove. New pure surface, all of it
+  testable without a terminal: `flow_pages(advanced)` / `Page` / `Button` (the two-tier order),
+  `Session.controls/focused/move_focus/move_field/clamp` (the focus model), `exit_code(outcome)` /
+  `cancel_notice(session)` (the seam), `below_floor` / `terminal_size` / `prompt_lines` /
+  `parse_floor_answer` / `ask_floor_choice` / `unusable_terminal` (R2's pre-curses fork),
+  `theme_document` / `theme_colours` / `theme_ansi` / `hex_to_cube` / `contrast_index` /
+  `ansi_colour` / `build_paint` / `colour_capability` (R5's preview). One import added: `shutil`
+  (stdlib; the AST pin still passes, `nhsd` still absent).
+- **install.sh 766 → 784 (+30 −12).** The hook (`:486-504`) now reads the exit code —
+  `wizard_code=0; "$PYTHON3" … || wizard_code=$?` — so the code is visible while the command stays
+  the left side of an `||` list and never reaches the `ERR`/`build_fail` path. Code 10 logs
+  `installation cancelled — nothing was installed` and exits 0 at `:498-499`, i.e. **before** the
+  staging build's first write (`:510`); code 0 proceeds; any other nonzero keeps P2's
+  `wizard exited unexpectedly` line and proceeds. Header note (`:15-21`) and usage (`:179-188`)
+  retargeted: cancelling is no longer "not an error", it is a decision the installer obeys.
+- **tests/test_wizard.py 612 → 1281 (+698 −29)** and **tests/test_installer.py 1098 → 1166
+  (+77 −9)**, counted in the delta table below.
+- **architecture/README.md 229 → 229 (+1 −1, row :227 edited in place).** The W-R3 later-rulings row amended for the
+  clause R1/R2 actually changes — "an abort … lets the install proceed" is gone, the exit-code
+  contract and the pre-curses prompt are stated — with the citations moved to the current line
+  numbers and test counts. `installer-plan.md` D7 stays unedited (a living PLAN file, and W-R3's
+  own precedent: the table row is the amendment).
+
+**R3, as built.** A centred dialog (`DIALOG_COLS = 76`, `DIALOG_ROWS = 24`, or what fits) on a
+background-filled screen (`bkgdset` + `erase`), a coloured title bar carrying `BRAND` — so the brand
+pins (`test_wizard.py:1081`'s positive wait, its two `assertNotIn`s, and `test_installer.py:916`'s
+`BRAND`) survived **unchanged** — box borders from
+the ACS constants with an ASCII fallback chosen on `termattrs() & A_ALTCHARSET` (`TERM=dumb` gets
+`+---`), and the bottom row `[ < Back ] [ Next > ] [ Cancel ]`. Focus is one flat index over
+`controls()` = fields then buttons: **Left/Right** move across them and clamp, **Tab/Shift+Tab** move
+across them and wrap, **Up/Down** stay inside the fields (from a button, Up enters the last field),
+**Enter** activates. `HINT` is the new key line. The editor overlay's keys are P2's, byte for byte —
+type-to-replace, `was:`, the shape-only refusal, Esc to abandon (R3 names the 80100 lesson and R3
+does not touch it); the theme chooser's keys likewise, and the choice overlay stays
+`theme.name`-only (W-R2 stands).
+
+**R4, as built.** `welcome → theme → terminal → ai → door → [shell … ide, schema order] → review →
+ready`. The essentials tier is in the order the owner named it; the advanced tier is `SCHEMA` minus
+those three, in schema order, so a schema that grows lands in tier two by itself. The door is a
+**toggle page**, not a fourth button row: `session.advanced` is navigation state, never a knob, so
+`flow_pages(False)` has 7 pages and `(True)` has 16, all **60 offered knobs appear exactly once**
+when the door is open (pinned), and `SCHEMA`/`EXCLUDED`/the drift test did not move. The AI arming
+gate keeps its P2 position — leaving the last section before the answers are acted on, once — which
+in this flow is the page the door follows. The write act stays on the review page's `Next >` with
+the overwrite gate and the fresh-batch confirm unchanged in behaviour and defaults; the ready
+screen's `[ Install ] [ Cancel ]` then decide the install.
+
+**R5, as built.** `theme_document()` opens `nhsd/themes/<name>.json` (user directory last-wins, the
+`discover()` rule) with stdlib `json`; a missing file, a non-JSON file, a non-object, or a name that
+looks like a path all answer `{}`. `colour_capability()` asks in curses' own order — `has_colors()`,
+`start_color()`, **then** `COLORS`/`COLOR_PAIRS` — and answers `cube` (≥256), `ansi` (≥8) or `plain`.
+Cube mode maps each role to the nearest of the 216 cube colours by integer round-half-up
+(`(v * 5 + 127) // 255`), never `can_change_color()`; ansi mode uses the theme's own `ansi` map,
+where `default` means the terminal's colour; no colour support, no colours, or a refused pair all
+fall back to `PLAIN` — P2's exact attributes. Bars take ink chosen by `contrast_index()` (white on
+`nhsd-night`'s blue, black on `nhsd-day`'s ground), which is what keeps the two light themes
+legible. Pairs are allocated lazily through a cached, capped (`MAX_PAIRS = 32`) allocator, and the
+paint is rebuilt from the current answer every loop pass, so changing `theme.name` repaints on the
+next frame.
+
+**Exit-code table (the seam, both sides).**
+
+| outcome | wizard exit | install.sh |
+|---|---|---|
+| batch written, then `[ Install ]` | 0 | proceeds |
+| nothing to write, then `[ Install ]` | 0 | proceeds |
+| write raised `OSError` | 0 | proceeds, one line (P2's) |
+| `--defaults` / no TTY / no script / no curses | 0 | proceeds, one line, byte-for-byte P2 |
+| below the floor or `TERM=dumb`, answered **install anyway** | 0 | proceeds, P2's one skip line |
+| same, answered **cancel** (or Ctrl+C at the prompt) | **10** | logs `installation cancelled — nothing was installed`, **exits 0 before `:510`** |
+| quit confirm / `[ Cancel ]` / overwrite-gate decline / Ctrl+C in curses | **10** | as above |
+| any other nonzero (a crash) | other | `wizard exited unexpectedly`, proceeds (unchanged) |
+
+**Test retargets — every one NAMED, none deleted, none weakened.**
+
+| Pin | Old | New |
+|---|---|---|
+| `test_wizard.SkipDecisionTest.test_window_floor_is_one_line_and_zero` | same name | `…_is_the_r2_prompt_and_still_one_line`: keeps all three P2 assertions on `terminal_too_small`, adds `below_floor`, the prompt's size/floor/both-answers wording, and `assertNotIn("pre-install configuration")` |
+| `test_wizard.WizardPtySmokeTest.test_the_wizard_paints_and_quits_on_q_without_writing` | exit **0**, line "no presets were written" | name kept; exit **10**, line "installation cancelled", plus title-bar / `[ Next > ]` / welcome-page / "aborts the installation" / state-dir-absent assertions |
+| `test_wizard.WizardPtySmokeTest.test_a_terminal_below_the_floor_declines_in_one_line` | silent one-line decline, exit 0 | `…_asks_in_plain_text`: the prompt appears with curses never called, `1` answers → exit 0 + P2's skip line + no state dir |
+| `test_wizard.WizardPtySmokeTest._spawn(rows, cols)` | fixed `TERM=xterm-256color` | `+ term=` parameter, default unchanged (harness, not a pin) |
+| `test_installer.WizardHookTest.test_a_terminal_offers_the_wizard_and_quitting_it_does_not_fail_the_install` | same name | `…_and_cancelling_it_aborts_the_install`: exit 0 kept; `assertIn("NHSD installed …")` **inverted to `assertNotIn`** — that is R1's ruling, not a weakening — plus prefix-absent, `.build`-absent, state-root-absent, and the R2 prompt's `2` answer on a box where curses never painted |
+| `test_installer.WizardHookTest` docstring | "quitting the wizard is not an install failure" | the two-number contract stated |
+
+`test_a_crashing_wizard_still_installs` (stub exits 3) and
+`test_hook_sits_after_the_refusals_and_before_the_first_write` are **untouched and green** — 3 ≠ 10
+is exactly what the containment half has to keep meaning.
+
+**New pins (+43).** `test_wizard.py` 36 → **77** (+41): `ExitCodeContractTest` 5 (the two numbers,
+the outcome table, the cancel line equal to what install.sh logs, the honest after-a-write notice),
+`FloorPromptTest` 7 (the answer table, explicit-answer-wins, EOF/garbage/broken-reader never cancel,
+the retry cap, the unusable-`TERM` table, `terminal_size`'s shape), `FlowTest` 8 (default order,
+advanced in schema order, 60 knobs exactly once and what the default path skips, the button rows,
+the door-follows-ai position, controls-are-fields-then-buttons, the arrow/Tab focus model including
+clamps and wraps, the flow growing and shrinking in place), `ThemeColourTest` 16 (file reading:
+valid/missing/malformed/non-object/path-y/user-wins; role filtering; `hex_to_cube` determinism,
+the hand-computed rounding boundaries, and a brute-force **nearest-cube** check over every shipped
+theme colour; light-theme ink; the ansi map; plain/empty/no-pair degradation; the capped allocator),
+and 5 new pty cases (floor-cancel → 10, `TERM=dumb` asked before curses, the whole two-tier walk to
+`[ Install ]`, the AI gate firing before the door with its phrase and `base_url` shown and a decline
+clearing the answer, and cancel-after-a-write → 10 with the batch on disk and named in the line).
+`test_installer.py` 45 → **47** (+2): the exit-10 stub abort (paired control for the exit-3 stub)
+and the static seam pin (`|| wizard_code=$?` present, `if !` absent, the cancel branch guarded by 10
+and landing before `mkdir -p -- "$PARENT"`).
+
+**Proof the tests bite (the point of the chunk).** Twelve mutations, each reverted: `EXIT_CANCELLED =
+0` → 4 failures (both pty cancels, the constants pin, the floor-cancel); the floor prompt's cancel
+branch disabled → 1; `ESSENTIAL_SECTIONS = ("theme",)` → 4 flow failures; `exit_code` always 10 → 5;
+cube rounding to a floor → the nearest-cube pin fails across the shipped theme colours; `contrast_index` always
+white → the light-theme pin fails; the `unusable_terminal` branch disabled → the pty test times out
+waiting for the prompt and fails; the `below_floor` branch disabled → same; `install.sh` reading 11
+instead of 10 → the stub abort fails; the cancel branch's `exit 0` removed → the install proceeds and
+the abort pin fails; the invocation back to `if !` → the static pin fails; the crash branch inverted
+→ `test_a_crashing_wizard_still_installs` fails. No mutation survived.
+
+**Targeted verification** (idle, explicit `.venv/bin/python`, no `NO_COLOR` gate needed — none of
+these drive the desktop): baseline before any edit — `test_wizard` **36 OK** 0.683 s,
+`test_installer` **45 OK** 132.755 s. After: `test_wizard` **77 OK** 2.331 s (the pty class alone
+**7 OK** 1.863 s); `test_installer.WizardHookTest` alone **8 OK** 20.594 s; `test_installer` whole
+file **47 OK** 131.415 s; and the untouched neighbours in one batch —
+`test_presets + test_settings + test_cli + test_paths + test_settings_app + test_architecture` —
+**326 OK** 188.929 s (49+93+14+19+85+66). **Zero failures and zero skips in every one of those runs**;
+no known flake fired. Reconciles: `test_wizard` 36 → 77 (+41), `test_installer` 45 → 47 (+2),
+everything else unchanged.
+
+**Count reconciliation and prediction.** Measured collection at baseline `5cad8fc`: **2810** —
+exactly the certified IDE-AI-1 suite of record, so the two agree. Measured collection on this tree:
+**2853**. **Predicted full-suite total 2853** (2810 + 41 named `test_wizard` additions + 2 named
+`test_installer` additions, no removals, no renames that drop a test), `OK (skipped=1)` — the same
+one conditional skip as the record, in an untouched file. The five new pty cases and the two new
+real-pty installs RAN here (0 skips in this chunk's runs); on a box without a pty or without
+`curses` all seven `WizardPtySmokeTest` cases would skip, which would move the recorded `skipped=1`
+to `skipped=8` — the one place this chunk can change that count, named for the measured run.
+**SUITE-OF-RECORD LINE — MEASURED (owner's certifying run, 2026-12-27, final W2 tree incl.
+W2-FIX..FIX5+6):** `Ran 2913 tests in 5571.416s / OK (skipped=1)`, tmux, alone, idle, venv interpreter,
+under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`. One run certifies the whole chunk; the
+per-sub-chunk predictions above reconciled to this total.
+
+**Deviations from the brief (disclosed; none weakens a ruling or a guard).**
+
+1. **R1's "nothing written" against R4's pinned write point.** R4 keeps the batch write where P2 had
+   it — the review page's write act, behind the unchanged overwrite gate — and gives the ready
+   screen's Install/Cancel the install decision. A user who writes the batch and *then* cancels at
+   the last screen therefore aborts the install with the batch on disk. Both rulings are honoured as
+   literally as they can be: the abort is total (nothing installed, exit 0), and the wizard's line
+   says what is true instead of claiming it wrote nothing (`cancel_notice`, pinned). Moving the
+   write to `[ Install ]` would have moved the write point R4 pins, so it was not done. Flagged for
+   the owner: if R1's "nothing written" is meant to win at the last screen, the fix is one line —
+   call `os.unlink` on a batch written in that same run — and it needs a ruling, not a guess.
+2. **The `BATCH WRITTEN` confirm is gone as a screen.** Its information moved to the ready screen
+   (pair count, target, "applies once at next boot", `presets-report.json`): a confirm whose only
+   answer is "finish" cannot sit before a screen whose buttons decide the install. The overwrite
+   gate, the fresh-batch confirm and the AI arming screen are unchanged, as required.
+3. **Tab/Shift+Tab changed meaning.** P2 used them for page navigation; R3 assigns them to control
+   navigation, so pages are now walked with the buttons (`< Back` / `Next >`) and Enter. That is
+   R3's own text, recorded here because it is a user-visible break with P2's hint line.
+4. **The door is a toggle page, not extra buttons.** R3 names exactly one button row; a fourth and
+   fifth button would have contradicted it. `session.advanced` is navigation state and never a knob,
+   so the 60-knob count, `changed_pairs`, and the drift test are unmoved.
+5. **The essentials tier is in the brief's order** (theme, terminal, AI), not schema order; the
+   advanced tier is schema order as R4 says. `FlowTest` pins both.
+6. **`TERM=dumb` and an unset `TERM` now get the R2 prompt instead of a curses run.** R2 names
+   "unusable curses" as a prompt case; ncurses on `dumb` paints a screenful of spaces (measured
+   here), which is not a dialog anyone can read. The install-anyway answer prints
+   `wizard skipped (terminal unavailable: TERM=dumb)` and exits 0.
+7. **Confirm footers compacted** (`n/Esc =` for `n or Esc =`) and the AI screen's sentence rewrapped:
+   the 76-column dialog clips at 72 characters, and P2's strings were sized for a full screen. The
+   owner's phrase `check carefully before proceeding` is still painted verbatim, on its own line,
+   and still a constant referenced by `_ai_screen` (both pins green).
+8. **`install.sh`'s pre-wizard log line rewritten** (its keys and its "quitting is not an error"
+   promise are both false now). No test pinned the old sentence.
+9. **CHANGELOG.md not touched.** The brief's DOCS list names the README row and this entry only;
+   adding a CHANGELOG entry would be this chunk writing history it was not asked to write.
+
+**Refused, by the brief's own non-goals.** No new dependency and no non-stdlib import (the AST pin
+is green untouched); no change to `SCHEMA` fields/defaults, `EXCLUDED`, the envelope,
+`write_batch`'s atomicity or modes, the AI arming screen's exact phrase, the overwrite gate, or
+`--print-path`; nothing under `nhsd/`, `debian/`, `pyproject.toml`, the vendored wheels, or the
+frozen records `00`–`23`; no generalising the choice overlay beyond `theme.name`; no rewrite of the
+validation, path derivation or skip-decision logic beyond R1/R2.
+
+**Self-resolved questions (the rulings are silent; each answer is now visible in code).** Default
+focus is field 0 on a knobs page (P2's posture: start where the editing happens) and the forward
+button on a button-only page. Left/Right clamp, Tab/Shift+Tab wrap. A blank answer at the R2 prompt
+is the default (install anyway); so are EOF, an unreadable stream, and five unparsable answers —
+only an explicit cancel cancels. `terminal_size` tries stdin's ioctl, then stdout's, then `shutil`,
+then the floor itself, so a size it cannot learn never declines a run that would have worked. A
+terminal that shrinks below the floor mid-run still takes P2's in-loop skip line and exits 0: R2
+governs the decision taken *before* curses, not a resize during it.
+
+**Noticed, not touched.** `nhsd/themes/__init__.py` sits in the themes directory and is invisible to
+`theme_names` (which globs `*.json`) and to `theme_document` (which opens `<name>.json`) — no
+behaviour depends on it. The wizard's strings remain untranslated English literals (P2's recorded
+W-R11 limitation, unchanged by this chunk). `install.sh:19`'s "skips the wizard with one line and
+installs exactly as before" is still true for `--defaults` and for a non-interactive run, and only
+for those two.
+
+**Hand-verify (owner, live terminal — this chunk was built and tested on a pty, not a real box).**
+The dialog's shape and centring at 80x24, 100x40 and a narrow SSH window; the title bar and borders
+on a 256-colour terminal in each of the five themes, **including `nhsd-day` and `solarized-light`**
+(the ink-on-bar claim); the same on an 8-colour terminal (`TERM=xterm`), where the theme's own ansi
+map should show and the grounds should stay the terminal's; `TERM=dumb` (ASCII box, or the prompt if
+it declines); arrow-key focus across fields **and** onto the buttons, Tab/Shift+Tab wrapping, Enter
+activating; the theme chooser's live preview (the wizard repainting the moment a name is picked);
+the editor overlay still replacing on first keystroke (the 80100 check); the two-tier walk —
+welcome → essentials → door (default skip) → review → ready; opening the door and walking all nine
+advanced sections; `ai.enabled` on → the arming screen with `base_url` and the exact sentence, still
+once, still before the review; `q`/`y` → the install aborting with the cancel line and nothing
+installed; a pre-existing `presets.json` → the overwrite screen naming size + mtime, and `n` on it
+→ exit 10; a too-small terminal → the prompt, `1` → the old one-line skip, `2` → the abort; and
+`./install.sh` from a real terminal end to end: wizard → write → `[ Install ]` → the desktop boots,
+consumes the batch once, and `presets-report.json` shows N applied / 0 refused.
+
+**Untouched, by ruling.** `nhsd/` (no file, no line); `installer-plan.md`; the frozen records
+`00`–`23`; `SCHEMA`, `EXCLUDED`, the drift test, the envelope, `write_batch`; the AI arming
+screen's phrase; the overwrite gate; `--print-path`; `debian/`, `pyproject.toml`, the vendored
+wheels. No commit, no push.
+
+
+### W2-FIX (2026-12-27, same commit as W2) — cancel removes only what this session wrote
+
+**The ruling, verbatim (owner, 2026-12-27, explicit): "cancel removes only what this session wrote."**
+A cancelled run leaves the state root EXACTLY as it was before the wizard started: **(1)** no batch
+existed, this session wrote one, the user cancels → the batch is **removed**; **(2)** a batch existed
+and was NOT replaced (the overwrite gate was declined, or never reached) → it is **untouched,
+byte-for-byte**; **(3)** a batch existed and the user explicitly chose "replace it and write", then
+cancels → the **original is restored** (content and 0600 mode), because "a replace is only honest if
+cancel can undo it" — the original is read before the replace, restored on cancel, and the backup
+discarded on Install; **(4)** a failed write (`FAILED`) proceeds as today, no cleanup change. This
+entry closes **deviation 1 of the W2 entry above**, which named exactly this case and asked for a
+ruling rather than a guess. The parked `~`-path notes rode along with the owner's approval.
+
+**What landed (three paths; no new file).**
+
+- **tools/wizard.py 1965 → 2109** (W2-FIX's own +144; the combined chunk against `5cad8fc` is
+  1070 → 2109, +1256 −217). New: `restore_batch()` (the atomic put-back, beside `write_batch`),
+  `cancel_cleanup()` (the whole undo), six `Session` fields that are the cleanup ledger
+  (`preexisting`, `replaced`, `backup`, `backup_mode`, `undone`, `cleanup_error`), a backup read inside
+  `_write_act`, `cancel_notice()` rewritten, `_abandon()`'s written-run screens rewritten, and `main()`'s
+  single call site. `CANCEL_LINE`, `exit_code()`, `write_batch()`, `write_action()`, the gate, the AI
+  screen and the flow are untouched.
+- **tests/test_wizard.py 1281 → 1680** (+399), 77 → **98** tests.
+- **architecture/README.md row :227** amended in place (+1 −1, table only): the cancel clause now
+  states the cleanup ruling, and the row's two evidence numbers moved with the tree.
+- **install.sh NOT touched** — no pin forced it. Its own `log` of the cancel line is unchanged and still
+  true (nothing IS installed), and `test_installer.py` pins that literal; the wizard's separate notice is
+  what changed. The D7 exemption still describes exactly one file, and cleanup only ever removes or
+  restores that same file.
+
+**As built.** One function, one call site: `main()`'s ABORT branch runs `cancel_cleanup(session)`
+immediately before it prints `cancel_notice(session)`, so all five abort routes (the overwrite gate, the
+fresh-batch confirm, the quit confirm reached by `q`/Esc/the Cancel button on any page, the ready
+screen's Cancel, and Ctrl+C inside the loop) plus the Ctrl+C that lands around `curses.wrapper` are
+covered without a single scattered `unlink`. That last route changed shape to get there: the wrapper's
+`except KeyboardInterrupt` now sets `outcome = ABORT` and falls through instead of printing and returning
+on its own — same line, same 10, one more honest step. `restore_batch()` is `write_batch()`'s discipline
+(temp file in the target directory, fsync, chmod, one `os.replace`, no temp left behind on failure)
+because the bytes being put back are the user's own file. `cancel_cleanup()` never raises: an `OSError`
+sets `session.cleanup_error`, `cancel_notice()` prints it as one line, and the exit code is still 10. The
+notice now has five honest states — removed / restored / existing batch untouched / nothing written /
+cleanup failed — and `preexisting` is recorded once at startup, which is the ruling's own frame ("before
+the wizard started") rather than a stat at print time.
+
+**Test retargets — every one NAMED, none deleted, none weakened.**
+
+| Pin | Old | New |
+|---|---|---|
+| `test_wizard.ExitCodeContractTest.test_a_cancel_after_a_write_says_the_batch_is_there` | notice admits the batch is still on disk | `…_says_the_batch_was_removed`: the real route (`cancel_cleanup` then `cancel_notice`), still names the target, still ≠ `CANCEL_LINE`, and the file is asserted ABSENT — the pin moved with the ruling and got stronger |
+| `test_wizard.WizardPtySmokeTest.test_cancelling_after_a_write_exits_10_and_says_the_batch_is_there` | exit 10 + the line names a batch left behind | `…_removes_the_batch_and_exits_10`: the same full pty walk and the same on-disk batch checked before the cancel, then exit 10, the line naming the target and saying "removed", the confirm screen saying "removed", `assertFalse(target.exists())`, and the state directory asserted still present |
+| `test_wizard.ExitCodeContractTest.test_the_cancel_line_is_what_install_sh_logs` | — | **unchanged**: a never-written, never-had-a-batch session still prints `CANCEL_LINE` verbatim, which is what `install.sh` logs |
+| `test_wizard.ExitCodeContractTest._session()` | `written=` only | `+ target=`/`**kw`, default unchanged (harness, not a pin) |
+| `test_wizard.SchemaMirrorTest.test_mirror_matches_the_live_schema` | — | **unchanged, and re-verified as the reason the note edits were safe**: it compares `kind`/`default` per field plus the 65/60 counts and touches no `note`; a grep over `tests/` confirms nothing pinned note text anywhere before this chunk |
+
+**New pins (+21).** `CancelCleanupTest` 17 (case 1 removed; the created state directory left in place; a
+batch that vanished first still counts as removed; case 2 byte-for-byte — content, mode, `st_mtime_ns`
+AND `st_ino`; case 3 restores the original bytes and mode for 0600 and 0640; a declined gate leaves the
+file untouched; a `FAILED` write is not cleaned up and still exits 0; cleanup is a no-op when nothing was
+written; `_write_act` really backs up before it replaces, driven for real with only its screen call
+stubbed; a fresh write records no replace; an unreadable existing batch is NOT replaced at all; Install
+discards the backup; the quit confirm's three branches say what the cancel will actually do; a removal
+that fails is one line, no traceback, still 10; a restore that fails is the same; a failed restore leaves
+no temp file; `main()`'s single call site, its ordering, its `outcome = ABORT` and its
+`preexisting=target.exists()`). `PathNoteHintTest` 3 (the three path notes
+carry "~ is not expanded" appended to their existing text with kinds and defaults unmoved; each still
+fits the dialog that paints it; `parse_value` still accepts `~/elsewhere` untouched — no validation or
+expansion arrived with the hint). `ExitCodeContractTest` +1 (a written batch the cleanup left behind is
+reported as left behind, so that fallback branch cannot become a lie).
+
+**Proof the tests bite (thirteen mutations, each reverted; the file restored byte-for-byte after every
+one).** `cancel_cleanup` a no-op → **12 failures**, including the pty leg; the restore branch removed
+(unlink instead of put-back) → 4; `_write_act` stops reading the backup → 2; `main()` no longer calls
+cleanup → 2 (the pty leg AND the static pin); the `~` hint deleted → 3; a cleanup failure swallowed
+silently → 1; the wrapper's Ctrl+C printing past cleanup → 1 (the static pin only — no pty harness sends
+SIGINT to a pre-wrapper prompt, recorded as the weaker half); the backup surviving Install → 1; the
+restore hardcoding 0600 instead of the recorded mode → 1; a vanished batch raising instead of counting as
+removed → 1; `preexisting` never recorded → 1; the quit confirm back to "the batch stays where it is" → 2
+(the pty leg and the screen pin); the replace branch promising the original is lost → 1. **No mutation
+survived.**
+
+**Targeted verification** (explicit `.venv/bin/python`, which is 3.13.5; `command -v python3` verified to
+resolve to `/usr/bin/python3` **3.13.5** before the installer runs, so `install.sh`'s preflight was never
+the bundled-3.12 false-failure the brief warns of; every run under
+`env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`). `test_wizard` **98 OK** 2.586 s (`WizardPtySmokeTest`
+alone **7 OK** 1.870 s; `CancelCleanupTest` alone **17 OK** 0.032 s); `test_installer` whole file
+**47 OK** 131.963 s — **unchanged by this chunk**, run again on the final tree;
+`test_installer.WizardHookTest` alone **8 OK** 19.794 s; the untouched neighbours
+`test_presets + test_settings + test_cli + test_paths + test_settings_app + test_architecture` —
+**326 OK** 177.820 s (49+93+14+19+85+66, the same split W2 recorded, each count re-measured). **Zero
+failures and zero skips in every one of those runs**; no known flake fired. Reconciles: `test_wizard`
+77 → 98 (+21), everything else unmoved.
+
+**Count reconciliation and prediction.** Measured collection on the W2 tree was **2853**; measured
+collection on THIS tree is **2874** — exactly +21, all of it in `test_wizard.py`, nothing removed or
+renamed away. **Predicted full-suite total 2874** (2810 certified IDE-AI-1 baseline + 41 W2
+`test_wizard` + 2 W2 `test_installer` + 21 W2-FIX `test_wizard`), `OK (skipped=1)` — the same one
+conditional skip as the record, in an untouched file. The pty skip note in the W2 entry above applies
+unchanged: all seven `WizardPtySmokeTest` cases would skip on a box without a pty or without `curses`,
+moving `skipped=1` to `skipped=8`. **SUITE-OF-RECORD LINE — MEASURED (owner's certifying run, 2026-12-27, final W2 tree):**
+`Ran 2913 tests in 5571.416s / OK (skipped=1)`, tmux, alone, idle,
+venv interpreter, under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`.
+
+**Deviations from the brief (disclosed; none weakens a ruling or a guard).**
+
+1. **`_abandon()`'s confirm screen was reworded too.** The brief allows "no flow/UI change beyond the
+   reworded cancel line", but that screen told the user "the batch stays where it is: the desktop will
+   still apply it once" — the ruling makes that sentence false, and leaving it would have the wizard
+   promise the opposite of what it now does. Keys, defaults, the yes/no labels and the `QUIT THE WIZARD?`
+   title are untouched; the non-written branch is byte-identical so the pty pin on "aborts the
+   installation" still holds, and the written branch keeps "already written" so that pin holds too. The
+   reworded screen is now itself pinned ("removed", in the pty leg).
+2. **The `~` hint is "; ~ is not expanded", not the brief's example phrase.** Measured: the dialog clips a
+   note at 66 characters (`DIALOG_COLS − 4 − len("hint: ")`), and appending the example "use a full path —
+   ~ is not expanded" would put `files.trash_dir` at 72 and `search.roots` at 79 — two of the three hints
+   cut mid-word in the editor overlay, the opposite of polish. The hint the ruling asks for is carried in
+   full; the "use a full path" half is already `search.roots`' existing text ("absolute dirs"), and the
+   budget is pinned by a test so the next note edit cannot silently overflow it.
+3. **A new refusal, for a case the ruling is silent on:** if the existing batch cannot be READ, it is not
+   replaced — `_write_act` returns `FAILED` (P2's existing one-line report, exit 0, install proceeds) and
+   the user's file is left alone. Backing up is the precondition the ruling gives a replace, so a replace
+   that cannot be undone is not performed. Chosen over "write anyway and warn at cancel", which would
+   destroy a hand-dropped batch.
+4. **The state DIRECTORY a write created is left in place** (empty, 0700). The ruling's four cases all
+   name the batch; removing a directory is the one irreversible thing available here, and a directory that
+   existed before the run must not be removed either. Pinned by name
+   (`test_the_state_directory_a_write_created_is_left_in_place`, and the pty leg) so reversing it is a
+   decision, not a drift.
+5. **Restore puts back the ORIGINAL's recorded mode**, which is 0600 for every batch nhsd or this wizard
+   wrote — the ruling's parenthetical — and stays 0600 in that case. If the user's own file was wider,
+   cancel restores the wider mode, because the governing sentence is "leave the state root EXACTLY as it
+   was before the wizard started". Both are pinned (0600 and 0640).
+6. **README row :227's two evidence numbers were corrected** (1965 → 2109 lines, 77 → 98 tests) alongside
+   the cancel clause. Table only, one line; the alternative was shipping a map row whose citations were
+   false in the same commit that changed the tree they cite.
+
+**Hand-verify (owner, live terminal — the same pty-not-a-box caveat as W2 above).** With an empty state
+root: walk to the write act, write, then Cancel → the line says "removed", exit 10, and
+`ls ~/.local/state/nhsd` shows no `presets.json`. With a hand-dropped batch: `n` at the gate → the file
+is byte-for-byte the one you dropped (check size, mtime and mode); `y` then Cancel → your original bytes
+and its 0600 are back; `y` then Install → the batch you chose is what survives. `q` on page one and
+Ctrl+C at the too-small prompt → the plain cancel line, nothing written, no state directory created.
+And through `install.sh`: each cancel above must stop the run before the staging build's first write.
+
+**Noticed, not touched.** `_plain_choice()` still prints `CANCEL_LINE` directly and never routes through
+`cancel_notice()`: it runs before any write is possible, so the brief's "nothing written yet, no-op" is
+already what its output says. The mid-run resize route (`skip:`) still exits 0 with the batch on disk —
+that is not a cancel, and the ruling does not reach it. `install.sh`'s cancel log line, its usage text and
+its header note are unchanged and remain true.
+
+**Refused, by the brief's own non-goals.** No exit-code contract change (0/10/other stands; the
+`EXIT_CANCELLED`/`EXIT_PROCEED` pins are untouched); no `install.sh` change (reported above: none was
+forced); no `SCHEMA` kind, default or `EXCLUDED` change (the drift test re-ran green, 65 fields / 60
+knobs); no validation or path-expansion behaviour for the `~` hint; nothing under `nhsd/`, `debian/`,
+`pyproject.toml`, the vendored wheels, the frozen records `00`–`23`, or `installer-plan.md`; no new
+dependency (the AST pin is green); no `git add`, commit or push.
+
+#### W2-FIX2 (2026-12-27, same commit as W2/W2-FIX) — the dialog's interior was never painted
+
+**The defect (owner-reported from a screenshot, verified against the code before anything was
+written).** `_frame` (`tools/wizard.py:1404`) filled exactly one interior row — the title bar, via
+`_dfill(stdscr, box, TITLE_ROW, paint.title)` — and everything else it drew was foreground-on-surface
+text. `build_paint`'s `body` role is `pair("foreground", "surface")` (`tools/wizard.py:1291`), so the
+theme's surface colour appeared ONLY under the characters of a line and nowhere between or around them:
+on the terminal's own black ground every painted line read as a strip of selection, which is what the
+owner's screenshot shows. The border, the title bar, the buttons, the focus, the hints and the notes
+were all correct; nothing else was wrong. One painting bug, one loop.
+
+**What landed (`tools/wizard.py:1422-1423`, +11 lines: 2109 → 2120).** `_frame` now fills the whole
+interior rectangle with `paint.body` immediately after `erase()` and BEFORE the border, the title bar
+and any text: rows `top+1` .. `top+height-2`, columns `left+1` .. `left+width-2`, one `_dfill` per row.
+The existing helper was reused rather than a new one written, so the fill inherits `_text`'s
+cannot-die rule by construction — it clips to the window and it never writes the bottom-right cell,
+which is the one way this program could have bricked a screen. `_dfill`'s docstring names its new
+caller; `_frame`'s records the rule. At the default dialog that is 22 writes of 74 blanks per repaint,
+and the pair allocator is untouched, so no new pair is asked for. **No attribute or pair changed in
+`build_paint`, no geometry changed, no flow, key, screen or `SCHEMA` change.** What the terminal shows
+outside the box is still `bkgdset(paint.screen)`'s ground — the dialog is a panel ON the screen, and
+that was not this bug.
+
+**The sweep the brief asked for — measured, not assumed.** Every screen painter already routes through
+`_frame`, so the one change fills all of them and no painter needed its own patch. The eight, with
+their `_frame` calls as they stand on this tree: `_page_section` (:1486), `_page_door` (:1512),
+`_page_welcome` (:1523), `_page_review` (:1532), `_page_ready` (:1558), `_title_box` (:1600 — the
+warnings and every confirm screen, including the AI gate and the write/quit screens), `_edit_text`
+(:1657 — the editor overlay) and `_choose` (:1730 — the chooser overlay). **There are no P2 holdover
+boxes**: an AST pass over the file finds exactly two functions that touch the window — `_text`
+(`addnstr`, :1366) and `_put` (`addch`, :1380) — plus `_frame`'s own `bkgdset`/`erase`, so nothing can
+draw a border without drawing the fill with it. That enumeration is now a test rather than a claim
+(`test_every_screen_painter_draws_through_the_frame_that_fills`), and a ninth painter that drew its own
+box would fail there instead of shipping an unpainted interior. Nothing was touched per-painter.
+
+**PLAIN is unchanged — measured on the wire, not argued.** With nothing to map (`--themes-dir` pointed
+at an empty directory, so `theme_document` answers `{}` and `build_paint` returns `PLAIN` — no
+capability faked, no attribute stubbed), the child's first frame is **2279 bytes and byte-identical
+with and without the fill**, and it contains no colour SGR at all either way. In the plain look
+`paint.body` is 0, which is exactly what `erase()` left in those cells, so the fill paints nothing.
+
+**New pins (+8: 6 unit, 2 pty — `tests/test_wizard.py` 1680 → 1973, +293; 98 → 106 tests), and why
+each mechanism is the honest one.**
+
+- `DialogInteriorFillTest` 6 (`tests/test_wizard.py:1329-1485`), on a recording stand-in for the curses
+  window that captures every `addnstr`/`addch` with row, column, text and attribute, in call order. The
+  defect is a rectangle that was never painted, so the pins are on WHICH CELLS receive `paint.body`
+  (:1383 the 40x100 rectangle, row for row, column for column; :1395 the same at the 60x20 floor), on
+  the ORDER (:1406 — the last fill precedes the first border cell, the first title-bar fill and the
+  first glyph, so the fill is a ground and never an overprint), on the corner rule (:1423 — a box
+  deliberately larger than the screen still never writes the last cell), on PLAIN (:1436 — every fill
+  write carries attribute 0 and no recorded write carries a colour pair), and on the structure of the
+  painter set (:1453, described above). A pty cannot show a rectangle; it shows escape sequences, so the
+  rectangle is pinned directly and the wire is pinned separately.
+- `WizardPtySmokeTest.test_the_dialog_interior_is_painted_on_the_wire` (:1699) is the pin that bites the
+  reported bug on a real terminal. It walks the child's own output with a small SGR state machine
+  (:1618-1656 — `ESC[38;5;nm`/`ESC[48;5;nm` set the colours in force, `ESC[0m` clears them, `ESC[nX`
+  (ECH) is how ncurses writes n blanks with the current attribute, a literal space run is how it writes
+  them without ECH) and asks for the widest run of BLANK cells painted with the body attribute, computed
+  from the default theme through the module's own `hex_to_cube`. Measured, 40x100,
+  `TERM=xterm-256color`, the welcome page's first frame: **11 runs of exactly 74 with the fill, 0
+  without it** (the widest body-painted blank run is 74 filled / 1 unfilled — a padding space inside a
+  text run is all the surface colour an unfilled interior ever reaches). The pin asserts both bounds: at
+  least one whole interior row, and no run longer than `width − 2`, which is what keeps the fill from
+  eating the border. Why the WIDTH and not the mere presence of such a run: `nhsd-night`'s `panel`
+  (#2a2a2a) and `surface` (#1e1e1e) both map to cube index 59, so the button attribute is not separable
+  from the body attribute on this terminal, and the button row's 26 trailing blanks would otherwise
+  pass as a filled row.
+- `WizardPtySmokeTest.test_the_plain_look_paints_the_same_screen_with_no_colour_at_all` (:1759) keeps
+  the PLAIN clause on the wire permanently: the same screen still paints (title bar, page body, button
+  row) and no colour SGR of any kind appears. This one does not bite on the fill's absence — it passes
+  before and after, by design; it is the guard against a later fill that reaches the plain look.
+
+**Test retargets: NONE.** Every existing paint and pty pin stayed green untouched — `test_wizard` 98 →
+**106** with nothing deleted, renamed, weakened or re-pointed. One harness change, not a pin:
+`_spawn` gained an optional `args` tuple (`tests/test_wizard.py:1538`) so a leg can pass
+`--themes-dir`; all seven existing calls are byte-identical.
+
+**Proof the pins bite (seven mutations of `_frame`, each reverted; the file restored byte-for-byte
+after every one, verified by digest).** No interior fill at all → **4 unit failures + the wire leg**
+(`AssertionError: 1 not greater than or equal to 74`); fill one row short (`height − 2`) → 3; fill the
+wrong columns (`left + 2`, `width − 4`) → 2; fill AFTER the title bar instead of before → 1 (the order
+pin); fill with `paint.screen` instead of `paint.body` → 3; fill every other row → 3; fill one row past
+the bottom border (`height + 1`) → 3. **No mutation survived.** Two pins survive every mutation on
+purpose and are recorded as such: the corner-cell pin and the painter-enumeration pin are safety and
+structure guards, not fill detectors.
+
+**Targeted verification** (explicit `.venv/bin/python`, 3.13.5; `command -v python3` verified to resolve
+to `/usr/bin/python3`, **3.13.5**, before the installer runs; every command under
+`env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`). On the FINAL tree: `test_wizard` **106 OK** 3.125 s
+(baseline on this tree before the chunk: 98 OK 2.369 s); `DialogInteriorFillTest` alone **6 OK** 0.085 s;
+`WizardPtySmokeTest` alone **9 OK** 2.403 s; `test_installer` whole file **47 OK** 134.707 s — unchanged
+in count by this chunk, and it copies `tools/wizard.py` into its own temp tree, so it ran against the
+final file (a first run of the same file on the same `wizard.py` measured 47 OK 133.827 s);
+`test_installer.WizardHookTest` alone **8 OK** 20.853 s; the docs neighbour `test_architecture` **66 OK**
+16.671 s, run after the README/dev-notes edits. **Zero failures and zero skips in every one of those
+runs**; no known flake fired.
+
+**Count reconciliation.** Measured collection on the W2-FIX tree was **2874**; measured collection on
+THIS tree is **2882** — exactly +8, all of it in `test_wizard.py`, nothing removed or renamed.
+**Predicted full-suite total 2882** (2810 certified IDE-AI-1 baseline + 41 W2 `test_wizard` + 2 W2
+`test_installer` + 21 W2-FIX `test_wizard` + 8 W2-FIX2 `test_wizard`), `OK (skipped=1)` — the same one
+conditional skip, in an untouched file. The pty skip note carries forward with the new count: all NINE
+`WizardPtySmokeTest` cases would skip on a box without a pty or without `curses`, moving `skipped=1` to
+`skipped=10`. **SUITE-OF-RECORD LINE — MEASURED (owner's certifying run, 2026-12-27, final W2 tree):**
+`Ran 2913 tests in 5571.416s / OK (skipped=1)`, tmux, alone, idle, venv interpreter,
+under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`.
+
+**Deviations from the brief (disclosed; none weakens a ruling or a guard).**
+
+1. **A second pty leg was added (the PLAIN one) and `_spawn` grew an `args` parameter.** The brief asked
+   for one pin and named two candidate mechanisms; the PLAIN clause is stated as a requirement, so it
+   got a permanent wire guard rather than only the unit pin. Cost: ~0.5 s of suite time
+   (`WizardPtySmokeTest` 7 cases 1.870 s at W2-FIX → 9 cases 2.403 s here).
+2. **The README map row's two evidence numbers moved** (2109 → 2120 lines, 98 → 106 tests), table only,
+   one line, exactly as W2-FIX's deviation 6 did: after this chunk those citations were false on the
+   tree that cites them. No other wording in the row changed — the row describes the seam, the exit
+   codes and the cancel-cleanup ruling, none of which this chunk touches.
+3. **Two docstrings grew** (`_frame`'s records the fill and the plain-look consequence, `_dfill`'s names
+   its new caller). No behaviour rides on either; no pin reads them.
+
+**Hand-verify (owner, live terminal — the same pty-not-a-box caveat as W2 above).** Walk the dialog on
+a 256-colour terminal: the interior between the border and the title bar must be one solid panel, with
+no strip of a different colour under any line, on the welcome page, a knobs page, the door, the review,
+the ready screen, the `EDIT` overlay, the theme chooser (where the panel recolours live as the preview
+changes) and every confirm screen. Then `TERM=xterm` (8 colours) and the plain look — a theme file that
+cannot be read, or a terminal that refuses pairs — must be pixel-for-pixel what it was before this
+chunk: same bold bar, same reverse-video focus, no grey panel anywhere.
+
+**Noticed, not touched.** `bkgdset(paint.screen)` still governs everything OUTSIDE the dialog, so on a
+theme whose `background` differs from the terminal's own, the area around the box keeps showing the
+screen role rather than the surface role — that is R3's design (a dialog on a ground), not this bug,
+and changing it is an owner call. `_dtxt` still clips at the interior, and the fill stops at the same
+column it does, so the two agree.
+
+**Refused, by the brief's own non-goals.** No change to `build_paint`, the pair allocator, `PLAIN`, or
+any role's colours; no layout or geometry change (`dialog_box` is untouched); no flow, key, screen or
+`SCHEMA` change; no new dependency; nothing under `nhsd/`, `install.sh`, `debian/`, `pyproject.toml`,
+the vendored wheels, the frozen records `00`–`23`, or `installer-plan.md`; no `git add`, commit or push.
+
+#### W2-FIX3 (2026-12-27, same commit as W2/W2-FIX/W2-FIX2) — the editor's caret sat two cells left of its character
+
+**The defect (owner-reported, verified against the code before anything was written).** `_edit_text`
+painted the value line as the prompt plus the visible slice — `_dtxt(stdscr, box, row, 2, "> " + slice)`
+(old :1669), so `buffer[window]` occupies box column **4** — and then moved the cursor with
+`box[1] + 2 + (caret - window)` (old :1671), counting from the LINE's column and never adding the
+prompt's width. Every text field on every page sat two cells left of the character it pointed at; at
+the end of "ollama" the caret landed on the "m", which is the owner's own measurement. One overlay, one
+`stdscr.move` — a grep over the file confirms it is the only cursor addressing anywhere in the wizard.
+
+**What landed (`tools/wizard.py:1142-1148` + `:1679-1694`, 2120 → 2141 lines, +21).**
+
+- Three named geometry constants beside the dialog's row plan: `EDIT_COL = 2` (where the line starts, as
+  every dialog line does), `EDIT_PROMPT = "> "` (drawn, not assumed), and
+  `EDIT_TEXT_COL = EDIT_COL + len(EDIT_PROMPT)` — the column of `buffer[window]`. No literal 4 exists
+  anywhere: the text column is the prompt's own width, so a different prompt moves the cursor with it.
+- The line is now built from those constants (`:1688-1689`) and the cursor from the same one
+  (`:1690`: `box[1] + EDIT_TEXT_COL + (caret - window)`), so drawing and pointing cannot disagree.
+- `room` (`:1686`) is re-expressed as `max(1, box[3] - 2 - EDIT_TEXT_COL - 1)` — **the same number that
+  shipped** (`box[3] - 7`), now derived: `box[3] - 2` is the last interior column, which is both the
+  cursor's clamp and the column `_dtxt` never writes, and the value stops one before it. `window`
+  (`:1687`) is unchanged, because the audit found it correct: `caret - window` is held inside
+  `0..room-1` by construction, so the caret is always on a cell of the drawn slice, and at
+  end-of-buffer that cell is the blank one just past the last character.
+- **No key, no exit, no parse, no layout, no attribute changed.** The visible slice is byte-identical
+  to the shipped one at every box width.
+
+**The audit, measured at both box widths the floor prompt promises.** 40x100 → `dialog_box` =
+`(8, 12, 24, 76)`: the first value cell is absolute column 16, `room` = 69, the caret's furthest cell is
+84, the clamp is 86 — the clamp is never reached, so it is a backstop and not the mechanism. 60x20 (the
+floor) → `(1, 1, 18, 58)`: text starts at 5, `room` = 51, the caret's furthest cell is 55, the clamp is
+57. End-of-word is reachable at both, which is what the brief asked the clamp to agree with.
+
+**New pins (+7: 6 unit, 1 pty — `tests/test_wizard.py` 1973 → 2339, +366; 106 → 113 tests).**
+
+- `EditorCaretTest` 6 (`tests/test_wizard.py:1489-1755`), on a recording stand-in for the curses window
+  that captures every `addnstr` AND every `move` and answers `getch` from a scripted key list. **Why
+  this mechanism bites:** the expected column is read off the PAINTED LINE, not from the module's
+  arithmetic — the drawn slice is located inside the buffer (`str.index`, unique because the test's
+  buffers never repeat a character), which recovers the scroll window as an observation, and the
+  assertion is `move == line_col + len(prompt) + (caret - window)`. A "fix" that shifted the drawing and
+  the cursor together by the same wrong amount could not pass. Cases: the caret on the cell the line
+  draws (Home then Right across all of "ollama", eight repaints); the owner's end-of-word measurement
+  as a literal column (22 on 40x100, and NOT the "m" cell); the cursor never on the prompt's own two
+  cells; a 62-character value past the scroll boundary (the window slides one character per step while
+  the caret holds one column); the slice/caret/clamp agreement (`text_col + room == clamp - 1`); and the
+  keys and both exits re-driven on every case so a geometry change could not cost type-to-replace,
+  backspace, Enter or Esc. Only `curses.echo`/`noecho` are silenced (they refuse to run outside
+  `initscr()`); every `KEY_*` the handler compares against is the real module's.
+- `WizardPtySmokeTest.test_the_editor_caret_reaches_the_wire_on_the_cell_the_line_draws`
+  (`tests/test_wizard.py:2099`) is the same claim on a real terminal. **How the harness reads a cursor
+  honestly:** `_edit_text` paints the line, then `stdscr.move()`, then `refresh()`. On a repaint whose
+  text did not change — exactly what Home and End produce, since the buffer is untouched — the caret
+  move is the ONLY cursor addressing that frame emits, and ncurses answers it absolutely (`ESC[<col>G`,
+  CHA, on this terminal; `ESC[<row>;<col>H`, CUP, where there is no `hpa`), so the column in that
+  sequence IS the caret's cell; no screen model is needed. Measured, 40x100, `TERM=xterm-256color`, the
+  editor of `theme.color_system` typed to "ollama": the Home frame is 5 bytes — `ESC[17G`, column 16 —
+  and the End frame is 5 bytes — `ESC[23G`, column 22, one past the last character. The shipped build
+  answered the same two keys with `ESC[15G` (column 14: the prompt's own `>`) and `ESC[21G` (column 20:
+  the "m"). Left/Right produce RELATIVE moves (`\b`, `ESC[C`), so the leg drives Home and End, and
+  `_settle`/`_caret_cells`/`_wait_cells` are harness, not pins.
+
+**Test retargets: NONE.** All 106 existing cases ran green untouched on the final tree; nothing was
+deleted, renamed, weakened or re-pointed. The editor-adjacent pins that had to stay green are
+`test_cancelling_after_a_write_removes_the_batch_and_exits_10` (the only existing leg that drives this
+overlay — it types "30" into `terminal.min_rows`),
+`test_every_screen_painter_draws_through_the_frame_that_fills` (which enumerates `_edit_text` by AST),
+`PathNoteHintTest`'s three hint-fit cases (the same overlay draws those `hint:` lines) and
+`ShapeSanityTest`'s two `parse_value` cases (the commit path the overlay calls). All did.
+
+**Proof the pins bite (twelve mutations of the editor's geometry, each reverted; the file restored
+byte-for-byte after every one, verified by digest — final `sha256 83c67cfb…`).** The shipped defect
+restored (`box[1] + 2 + …`) → **40 failures, all six unit cases and the wire leg**; the caret one cell
+too far right → the same 40; the caret moved to the next row → 36; the window scrolled four characters
+early → 17; `room` one character wider → 1 (the geometry pin); `window` off by one → 1; the line drawn
+one character narrower than `room` → 1; `EDIT_PROMPT` one column wide → 1 (the literal end-of-word
+column, which is why a measured number sits there); Right stepping two cells → 5; Right unable to reach
+the end-of-word cell → 1; type-to-replace landing the caret before the typed character → 2 (the keys
+case AND the existing batch route on the wire). **One mutation survived on purpose:** deleting the
+cursor's `min(...)` clamp changes nothing, because the audit puts the caret's furthest cell at
+`clamp − 2`. The clamp stays exactly as it was — it is the guard for a box the floor prompt does not
+produce, and this chunk's own claim is that it never has to bite.
+
+**Targeted verification** (explicit `.venv/bin/python`, 3.13.5; `command -v python3` verified to resolve
+to `/usr/bin/python3`, **3.13.5**, before the installer ran; every command under
+`env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`). On the FINAL tree: `test_wizard` **113 OK** 4.736 s
+(baseline on this tree before the chunk: 106 OK 3.125 s); `EditorCaretTest` alone **6 OK** 0.022 s;
+`WizardPtySmokeTest` alone **10 OK** 3.813 s (9 cases 2.403 s at W2-FIX2); `test_installer` whole file
+**47 OK** 130.428 s — unchanged in count, and it copies `tools/wizard.py` into its own temp tree, so it
+ran against the final file; `test_installer.WizardHookTest` alone **8 OK** 20.030 s; `test_architecture`
+**66 OK** 16.602 s, run after the README/dev-notes edits. **Zero
+failures and zero skips in every one of those runs**; no known flake fired.
+
+**Count reconciliation.** Measured collection on the W2-FIX2 tree was **2882**; measured collection on
+THIS tree is **2889** — exactly +7, all of it in `test_wizard.py`, nothing removed or renamed.
+**Predicted full-suite total 2889** (2810 certified IDE-AI-1 baseline + 41 W2 `test_wizard` + 2 W2
+`test_installer` + 21 W2-FIX `test_wizard` + 8 W2-FIX2 `test_wizard` + 7 W2-FIX3 `test_wizard`),
+`OK (skipped=1)` — the same one conditional skip, in an untouched file. The pty skip note carries
+forward, with its mechanism stated exactly: `WizardPtySmokeTest` is gated twice — the class decorator
+skips its TEN cases one by one where there is no pty, its `setUpClass` skips the class as a SINGLE
+entry where `curses` is missing, and `EditorCaretTest` carries only that second guard (it compares
+against the real `KEY_*` constants). So `skipped=1` stays `skipped=1` on this box, where both gates
+pass; it becomes `skipped=11` on a box without a pty and `skipped=3` on one without `curses`.
+**SUITE-OF-RECORD LINE — MEASURED (owner's certifying run, 2026-12-27, final W2 tree):**
+`Ran 2913 tests in 5571.416s / OK (skipped=1)`, tmux, alone, idle, venv interpreter,
+under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`.
+
+**Deviations from the brief (disclosed; none weakens a ruling or a guard).**
+
+1. **`room` kept its shipped value.** The brief asked for it to be re-derived from the geometry, and it
+   now is — but the derived number is the same `box[3] - 7`, because widening the slice to the last
+   column the caret could reach would change what the user sees, which the brief's non-goals forbid. The
+   audit's finding is that the shipped width was already one column conservative, not wrong.
+2. **Three constants, not one.** The brief allowed "a single named constant or derive it from the same
+   expression". `EDIT_PROMPT` had to be a named string (the line is built from it) before its width
+   could be named, so the prompt, its column and the text column are three values with one derivation.
+3. **A pty leg was added** — the brief left the call to the builder. Mechanism and its measured numbers
+   are above; cost is ~1.4 s of suite time (`WizardPtySmokeTest` 9 cases 2.403 s → 10 cases 3.813 s).
+4. **Three harness methods** (`_settle`, `_caret_cells`, `_wait_cells`) joined `WizardPtySmokeTest`; no
+   existing harness call changed, and no existing leg was touched.
+5. **The README map row's two evidence numbers moved** (2120 → 2141 lines, 106 → 113 tests), table only,
+   one line, exactly as W2-FIX2's deviation 2 did: after this chunk those citations were false on the
+   tree that cites them. Nothing else in the row changed.
+6. **`_edit_text`'s docstring grew one paragraph** recording that the caret's column is the drawing's
+   column. No pin reads it.
+
+**Hand-verify (owner, live terminal).** Open any text field's editor — `theme.color_system`, a path
+field, `terminal.min_rows` — and type a word. The blinking cursor must sit on the cell AFTER the last
+character you typed, not on its last letter; Home must put it on the first character, not on the `>`;
+arrowing left then right must move it one cell per step. Then type a value longer than the dialog
+(60+ characters) and hold End: the text must scroll under a cursor that stays put one cell inside the
+right border, and Backspace must delete the character the cursor is actually on.
+
+**Noticed, not touched.** `curses.echo()` is on for the duration of the edit, so curses itself writes
+each typed character at the cursor's cell before the next repaint — with the caret two cells left, that
+echo landed on the wrong cell too, and the repaint hid it one frame later. The fix corrects the echo's
+landing cell as a consequence; suppressing echo is a different decision and was not taken. Separately:
+`_dtxt` clips at `width - col - 2`, so it never writes the last interior column either — the drawing,
+the clip and the clamp already agreed on that edge, which is what made `room`'s shipped value correct
+once the prompt was counted.
+
+**Refused, by the brief's own non-goals.** No change to the keys, type-to-replace, `parse_value`, the
+sanity message, or the cancel/commit exits; no flow, layout or attribute change; `dialog_box`, `_dtxt`,
+`_frame`, `build_paint` and `PLAIN` untouched; no new dependency; nothing under `nhsd/`, `install.sh`,
+`debian/`, `pyproject.toml`, the vendored wheels, the frozen records `00`–`23`, or
+`installer-plan.md`; no `git add`, commit or push.
+
+#### W2-FIX4 (2026-12-27, same commit as W2/W2-FIX/W2-FIX2/W2-FIX3) — the note line was dimmed to near-invisibility
+
+**The ruling, verbatim (owner, 2026-12-27, explicit): notes are FULL-STRENGTH warning colour, normal
+weight — no dim, no bold.** W2 shipped `note = pair("warning", "surface", dim=True)`
+(`tools/wizard.py:1305`). `pair()` ORs `_dim(0)` onto the allocated attribute at `:1294-1295`, and the
+dim attribute halves the warning colour's brightness on terminals that honour it, so the note line was
+effectively invisible on the owner's terminal until it was raised. The mask really reached the note: the
+mutation below measures the attribute as **1048584** (`8 | A_DIM`, `A_DIM` = 1048576) with the shipped
+argument and **8** without it.
+
+**What landed (one value; no new file, no line added or removed).**
+
+- **tools/wizard.py 2141 → 2141 lines** (`:1305`, in place: `dim=True` dropped from the note pair).
+  Nothing else in `build_paint` changed — `screen`, `body`, `heading`, `title`, `border`, `focus`,
+  `button`, `hint` and `error` keep their shipped arguments, in their shipped order.
+- **`PLAIN.note` untouched** (`:1196-1197`, still `note=_dim(0)`). The ruling is about the *coloured*
+  note; in the no-colour downgrade dim is the honest secondary-text equivalent, and it stays as shipped.
+- **The lines this brightens** are everything drawn with `paint.note`: `_note()` (`:1471-1473`), called at
+  `:1514` (the field's note plus the scroll counter), `:1526` (the toggle explanation) and `:1556` (the
+  door line), and the two direct writes at `:1584` (the ready screen's summary) and `:1676` (the editor's
+  `was:` line). No text, no row, no column, no key changed — brightness only.
+- **tests/test_wizard.py 2339 → 2379** (+40), 113 → **114** tests.
+- **architecture/README.md row :227** amended in place (+1 −1, table only): its `test_wizard.py` evidence
+  count moved 113 → 114. The row's `tools/wizard.py` line count is unchanged at 2141, so it did not move.
+- **install.sh and tests/test_installer.py NOT touched** — nothing in the installer reads an attribute.
+
+**New pin (+1).** `ThemeColourTest.test_the_coloured_note_carries_no_dim_and_no_bold`
+(`tests/test_wizard.py:1328-1353`) asserts, on both colour tiers, that `paint.note` IS the attribute the
+allocator handed back for the theme's warning-on-surface pair — carrying no `A_DIM` and no `A_BOLD`.
+**Why this mechanism bites.** The existing `_Alloc` answers every request with one shared value, and
+`nhsd-night` paints its hint and its note from the same hex (`accent` and `warning` are both `#ffa62b`),
+so a shared answer cannot tell the note's pair from another role's. The new `_Distinct` allocator
+(`:1148-1159`, harness, not a pin) hands each request its own attribute-free number, which makes
+`paint.note` identify the call it was built from — anything ORed onto it stops being one of the answers.
+The pair itself is derived from the theme's own maps (`hex_to_cube` for the cube tier, `ansi_colour` for
+the ansi tier), never hardcoded. **This is the only pin that reads the note's attribute**; the note-TEXT
+pins — `PathNoteHintTest`'s three `~ is not expanded` cases and the dialog-fit length budget — are about
+text and did not move.
+
+**Test retargets: NONE.** All 113 existing cases ran green untouched on the final tree; nothing was
+deleted, renamed, weakened or re-pointed.
+
+**Proof the pin bites (one mutation, reverted; the file restored byte-for-byte and verified by digest,
+`sha256 be808fbe…`).** `dim=True` put back at `:1305`, nothing else differing: the whole file answers
+**`Ran 114 tests in 4.432s` / `FAILED (failures=2)`** — both halves of the new case, `(mode='cube')` and
+`(mode='ansi')`, at the same line, verbatim: `AssertionError: 1048584 not found in [7, 8] : the cube note
+is not the attribute of the warning-on-surface pair`. **And nothing else failed** — which is the other
+half of the finding: before this chunk no pin anywhere read the note's attribute, so a re-dim could have
+arrived silently. Reverted, the same file answers **114 OK**.
+
+**Targeted verification** (explicit `.venv/bin/python`, 3.13.5; `command -v python3` verified to resolve
+to `/usr/bin/python3`, **3.13.5**, before the installer ran; every command under
+`env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`). On the FINAL tree: `test_wizard` **114 OK** 4.421 s
+(baseline on this tree before the chunk: **113 OK** 4.836 s); `ThemeColourTest` alone **17 OK** 0.041 s
+(16 cases before the chunk); the new case alone **1 OK** 0.015 s; `test_installer` whole file **47 OK**
+132.544 s — unchanged in count, and it copies `tools/wizard.py` into its own temp tree, so it ran against
+the final file; `test_installer.WizardHookTest` alone **8 OK** 20.718 s. **Zero failures and zero skips in
+every one of those runs**; no known flake fired.
+
+**Count reconciliation.** Measured collection on the W2-FIX3 tree was **2889**; measured collection on
+THIS tree is **2890** — exactly +1, all of it in `test_wizard.py`, nothing removed or renamed.
+**Predicted full-suite total 2890** (2810 certified IDE-AI-1 baseline + 41 W2 `test_wizard` + 2 W2
+`test_installer` + 21 W2-FIX `test_wizard` + 8 W2-FIX2 `test_wizard` + 7 W2-FIX3 `test_wizard` + 1
+W2-FIX4 `test_wizard`), `OK (skipped=1)` — the same one conditional skip, in an untouched file, with the
+W2-FIX3 skip note carrying forward unchanged (`WizardPtySmokeTest` is gated twice, `EditorCaretTest`
+carries only the `curses` guard; this chunk's case is a plain unit test behind neither gate).
+**SUITE-OF-RECORD LINE — MEASURED (owner's certifying run, 2026-12-27, final W2 tree):**
+`Ran 2913 tests in 5571.416s / OK (skipped=1)`, tmux, alone, idle, venv interpreter,
+under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`.
+
+**Deviations from the brief (disclosed; none weakens a ruling or a guard).**
+
+1. **The pin covers both colour tiers** as two subTests of one case. The brief named "the coloured note
+   attribute"; the ruling states the note's colour without limiting it to 256 colours, and `:1305` is the
+   single call both tiers pass through, so one pin on both tiers is the ruling's own scope. Cost 0.015 s.
+2. **A harness class was added** (`_Distinct`) instead of reusing `_Alloc`; mechanism above. `_Alloc` and
+   every existing use of it are unchanged.
+3. **Placement**: the entry is a `####` subsection under the W2-FIX `###` entry, as W2-FIX2 and W2-FIX3
+   are, per the brief's "append a W2-FIX4 note to the W2-FIX subsection".
+
+**Hand-verify (owner, live terminal).** Run the wizard on the terminal where the note was invisible, and
+open any field that carries a note — a path knob, `theme.color_system`. The `note:` line under it must be
+the theme's warning colour at full strength — as bright as the accent text, clearly readable, NOT greyed
+out — and normal weight, unlike the bold error line. The editor's `was:` line and the ready screen's
+summary line take the same attribute. Then run it with no colour (`TERM=dumb`, or the floor prompt's
+plain path): the note must still be dim, exactly as it shipped.
+
+**Noticed, not touched.** `pair()`'s `dim` parameter (`:1277`) and its branch (`:1294-1295`) now have no
+caller inside `build_paint` — the note was the only one. They stay: the brief's fix is one value, and
+deleting the branch is a second change nobody asked for. Separately, `nhsd-night` gives `accent` and
+`warning` the same hex, so on that theme the hint and note lines are now the same colour and differ only
+by their prefixes — a theme-content question, outside this chunk.
+
+**Refused, by the brief's own non-goals.** No other attribute change (`hint`, `error`, `title`, `heading`,
+`focus`, `button`, `border`, `body`, `screen` all as shipped); no layout, flow or key change; `PLAIN`,
+`dialog_box`, `_dtxt`, `_frame` and the rest of `build_paint` untouched; no change under `nhsd/`,
+`install.sh`, `debian/`, `pyproject.toml`, the vendored wheels, the frozen records `00`–`23`, or
+`installer-plan.md`; no `git add`, commit or push.
+
+#### W2-FIX5+6 (2026-12-27, same commit as W2/W2-FIX/W2-FIX2/W2-FIX3/W2-FIX4) — Tab/Shift+Tab jump to the nav buttons, and a dead terminal ends the run
+
+**FIX5 — owner ruling A, verbatim (the owner's words, 2026-12-27).**
+
+> **Tab (key 9) jumps focus DIRECTLY to the page's FORWARD button — the button whose action advances
+> (NEXT, or INSTALL on the ready page). Shift+Tab (KEY_BTAB) jumps DIRECTLY to the BACK button; if the
+> page has NO Back button, Shift+Tab is a NO-OP (owner's explicit clarification — no fallback to previous
+> control, nothing moves). Arrows keep their current behaviour exactly (Left/Right clamped across
+> controls, Up/Down within fields). Enter activates. Tab+Enter on the ready page installs — the owner
+> accepted this consequence explicitly when choosing ruling A. Implement by ACTION lookup over
+> page.buttons, not by index arithmetic.**
+
+This supersedes the Tab/Shift+Tab half of W2/R3 ("Left/Right and Tab/Shift+Tab move focus across controls
+*and* buttons", `architecture/README.md`'s W2 row and the R3 bullet of the W2 entry above). R3's arrows and
+Enter are untouched. The owner's ruling is quoted in full rather than paraphrased because the no-Back
+clause is a deliberate non-fallback, and the ready-screen consequence was accepted by name.
+
+**What each page kind does under the new rule** — the enumeration the ruling asks for, and what
+`TabJumpTest` pins row by row:
+
+| page (kind) | button row | `head_count()` | Tab (9) lands on | Shift+Tab (KEY_BTAB) lands on |
+|---|---|---|---|---|
+| `section` (essentials and advanced) | `NAV_BUTTONS` | field count | `[ Next > ]` = button 1 | `[ < Back ]` = button 0 |
+| `door` | `NAV_BUTTONS` | 1 (the toggle) | `[ Next > ]` = button 1 — **past the toggle** | `[ < Back ]` = button 0 |
+| `review` | `NAV_BUTTONS` | 0 | `[ Next > ]` = button 1 | `[ < Back ]` = button 0 |
+| `welcome` | `START_BUTTONS` | 0 | `[ Next > ]` = button 0 | **nothing** — no Back button |
+| `ready` | `FINAL_BUTTONS` | 0 | `[ Install ]` = button 0 (the accepted consequence) | **nothing** — no Back button |
+| any page with no advancing button | any | — | **nothing** | **nothing** |
+
+The door's toggle is the one thing R3's Tab used to stop on and ruling A jumps over. It stays reachable:
+`Up` from any button enters it (`move_field`, unchanged), `Left`/`Right` step onto it, and `Enter` still
+opens the tier — all four pinned in
+`tests/test_wizard.py:1336` (`test_the_door_page_jumps_past_its_toggle_and_the_arrows_still_reach_it`).
+
+**How it is implemented (the action-lookup clause).** `FORWARD_ACTIONS = (NEXT, INSTALL)` and
+`BACKWARD_ACTIONS = (BACK,)` (`tools/wizard.py:801-802`) are the whole target set; `Page.button_for`
+(`:865`) and `Page.focus_for` (`:872`) scan `page.buttons` for the first button whose ACTION is in the set
+and add `head_count()` to reach the control index, and `Session.jump_focus` (`:1076`) sets the cursor from
+it — a `-1` (no such button on this page) leaves the cursor exactly where it was, which IS the owner's
+no-op clause rather than a special case for it. `INSTALL` being in the forward set is what makes the ready
+screen's Tab reach `[ Install ]` with no page-kind branch anywhere in the loop. The loop's two branches
+(`:2131-2134`) call `jump_focus` and nothing else; `move_focus`'s `wrap` parameter is untouched and no
+longer has a caller (see "Noticed, not touched").
+
+**The hint line (the derived-presentation clause).** `HINT` — one string that said `Tab/Shift+Tab` and
+nothing about where they went — is gone; `hint_line(page)` (`:1220`) builds the line from the same
+`FORWARD_ACTIONS`/`BACKWARD_ACTIONS` lookup the loop uses and the buttons' own labels (`Button.word()`,
+`:778`, which strips the `<`/`>` decoration), through the four call sites at `:1620`, `:1632`, `:1638` and
+`:1690`. So the welcome screen paints `Arrows move   Enter activates   Tab→Next   Esc quits` (no
+Shift+Tab clause — it has no Back), the ready screen says `Tab→Install`, and a NAV page says both.
+`REVIEW_HINT` did not name Tab before and does not now, so it is unchanged. Measured widths: 52 (welcome),
+55 (ready), **69** (the NAV line, the longest) against the budget the note lines already use,
+`DIALOG_COLS - 4` = 72 — pinned in `tests/test_wizard.py:1491`, which checks every page of both tiers.
+
+**FIX6 — the orphan spin (owner incident, measured on this tree).**
+
+**The incident.** A wizard whose SSH tab had closed ran at 100% CPU for **7.5 hours**, orphaned to init.
+
+**The mechanism, measured here rather than assumed.** With the pty's master side gone, `getch()` answers
+`curses.ERR` (-1) **immediately, and forever**. All four loops treated an unrecognised key as "paint again
+and keep waiting", so each pass repainted and read another -1. Reproduced on this tree with the four
+clauses removed (the mutation below), sampling the child's own `/proc/<pid>/stat`:
+
+* CPU at the moment the terminal died: **utime 0.12 s**, stime 0.02 s.
+* 6.01 s of wall time later the child was **still running**, with **utime 5.69 s** — **5.57 s of CPU in
+  6.01 s of wall time, 92.7% of one core**, and it never exits.
+* Its output stayed at exactly **4317 bytes**: every repaint went to a terminal that was not there, which
+  is why the spin was invisible from outside.
+
+**The fix, one clause per loop.** `key == -1` means the terminal is gone and the loop leaves at once:
+
+* `_ui` (`tools/wizard.py:2119-2124`) returns `ABORT` — so `main()`'s cancel path runs the ledger and
+  leaves 10, exactly as a user cancel does;
+* `_edit_text` (`:1804-1805`) returns `_close_edit((False, current))` — the edit is abandoned, the page's
+  value stands, echo/cursor are restored the way both other editor exits do;
+* `_choose` (`:1877-1878`) returns `(False, current)` — the choice is cancelled, the theme stands;
+* `_confirm` (`:1733-1734`) returns **`False`** — the negative, **even when `default_yes=True`**, because a
+  terminal that is not there must never confirm a write.
+
+**The audit the brief asked for, and its two findings.** `_session_body`/`main` were read for any other
+tight-loop path on a dead terminal.
+
+1. **No repaint loop exists** — measured on a real dead pty: `refresh`, `addstr`, `keypad`, `curs_set`,
+   `echo` and `noecho` all still answer OK, so `refresh` cannot spin the loop. (And `_text`/`_put` already
+   swallow a curses error by design, so a paint cannot kill a page either.) Pinned anyway, as the negative
+   result: `tests/test_wizard.py:2441` proves a `refresh` that DOES raise leaves the loop after one attempt
+   instead of repeating, and that such a run still takes the pre-existing W-R8 containment (one skip line,
+   exit 0, no ledger) — the new branch must not swallow a run that never answered.
+2. **`curses.wrapper`'s teardown eats the answer** — `cbreak`/`nocbreak` DO raise on a dead terminal
+   (`curses.error: nocbreak() returned ERR`, measured), and Python 3.13's `wrapper` calls `nocbreak()` in a
+   bare `finally`: an exception raised there REPLACES the value the loop had just returned. Left alone, the
+   new `ABORT` would have reached `main()` as `wizard skipped (terminal unavailable: error: nocbreak()
+   returned ERR)` with **exit 0** — an install running past a cancelled run, and no cleanup. Contained by
+   `_session_body` recording the answer on the session (`:2152-2170`, the new `Session.outcome` field at
+   `:1028`) and `main()` honouring it (`:2249-2258`).
+3. **`print` on the dead stdout is a second crash** — measured: it raises `OSError: [Errno 5]
+   Input/output error`. `main()`'s report block is wrapped (`:2259-2281`), and the guard also DROPS the
+   stream: swallowing the raise alone is not enough, because the unwritable bytes stay buffered and the
+   interpreter's exit-time flush of a stream that cannot flush turns the process's code into **Python's
+   120** — measured, five ways, in the table under "Proof" below. `install.sh` reads 120 as a crash, not as
+   the cancel it is.
+
+No traceback, one honest exit: the dead-terminal route leaves **10**, the ledger runs, and the notice is
+attempted and abandoned quietly.
+
+**What landed (files changed).**
+
+- **tools/wizard.py 2141 → 2286 lines** (+145). FIX5: `:778` (`Button.word`), `:793-802`
+  (`FORWARD_ACTIONS`/`BACKWARD_ACTIONS`), `:865-878` (`Page.button_for`/`Page.focus_for`), `:1076-1085`
+  (`Session.jump_focus`), `:1209-1236` (`hint_line` + its four fragments, replacing the `HINT` string),
+  `:1620`/`:1632`/`:1638`/`:1690` (the four hint call sites), `:2131-2134` (the loop's two key branches),
+  and the `controls()`/`move_focus()` docstrings corrected (`:883-889`, `:1061-1066`). FIX6: `:1733`, `:1804`,
+  `:1877`, `:2119` (the four `-1` clauses), `:1028` (`Session.outcome`), `:2152-2170` (`_session_body`),
+  `:2249-2258` and `:2259-2281` (`main`). Module docstring: the new `What W2-FIX5/FIX6 added` section at
+  `:97-116`.
+- **tests/test_wizard.py 2379 → 3164 lines** (+785), **114 → 137 tests** (+23, 0 removed, 1 renamed).
+  New: `tests/test_wizard.py:1137-1225` (the shared `_KeyedWindow`/`_QuietCurses` fakes), `:1227`
+  `TabJumpTest` (12), `:2205` `DeadTerminalTest` (9), `:2893` and `:2951` (the two pty legs).
+- **architecture/README.md row :227** — its `tools/wizard.py` line count and `test_wizard.py` evidence
+  count were made false by this chunk, so both moved (2141 → 2286, 114 → 137). Nothing else in the row.
+- **`install.sh` and `tests/test_installer.py` NOT touched.** `test_installer` copies `tools/wizard.py`
+  into its own temp tree, so its 47 cases ran against the final file.
+
+**New pins (+23: 12 `TabJumpTest`, 9 `DeadTerminalTest`, 2 pty legs).**
+
+**FIX5 — 12 in `TabJumpTest`.** Six are the model pins the ruling enumerates:
+`:1279` every NAV page in both tiers (Tab → button 1, Shift+Tab → button 0, from EVERY starting control,
+which is what "DIRECTLY" means), `:1299` welcome (Tab → Next, Shift+Tab moves nothing, checked from every
+control), `:1315` ready (Tab → Install, Shift+Tab moves nothing), `:1336` the door (jump past the toggle,
+toggle still reachable and still toggling), `:1363` a page with no advancing button (both keys no-op,
+including a button-less page), `:1378` a REORDERED button row (the target follows the action, not the
+position — the implementation clause). Four drive the real `_ui` on the fake screen, because a pin on the
+model alone cannot catch the loop wiring the key to the old walk: `:1415` maps key 9 and `KEY_BTAB` on
+every page of both tiers and asserts the loop left on the first ERR, `:1438` Tab+Enter advances and
+Shift+Tab+Enter retreats (and on the welcome page the retreat is a no-op that lands the following Enter on
+`[ Cancel ]`, so the page counter is the discriminator), `:1456` Tab+Enter at the ready screen returns
+`DONE` → exit 0 (the accepted consequence), `:1470` the four arrows through the loop, still R3's, still
+clamping. `:1491` pins the derived hint text per page kind, its derivation from renamed labels, and the
+72-column budget; `:1526` pins that `REVIEW_HINT` was not touched.
+
+**FIX6 — 9 in `DeadTerminalTest`.** `:2350`, `:2358`, `:2366`, `:2373` are the four loops: each answers the
+right thing on the FIRST ERR (page loop → `ABORT`; editor → `(False, current)`; chooser → `(False,
+current)`; confirm → `False`, **both** default polarities), and each asserts `window.errs == 1` so a loop
+that asks twice fails. `:2384` is the route that matters — `Esc` on a dead terminal: the quit confirm
+cannot be answered, so it returns False, and the page loop then leaves on its own ERR as a cancel. `:2395`
+pins the recorded answer, `:2402` the teardown route end to end (fake wrapper that raises exactly what
+`nocbreak()` raises: exit **10**, the batch this run wrote actually GONE, the notice printed), `:2422` the
+dead-stdout route (exit 10 and the stream dropped), `:2441` the audit's negative result.
+
+**Two pty legs.** `:2888` ruling A on the wire — the welcome hint arrives and names no Shift+Tab,
+Shift+Tab there moves nothing, `[ < Back ]` proves the advance, Tab+Enter walks theme → terminal → ai,
+Tab-then-Shift+Tab-then-Enter retreats (proved by the write act NOT being there yet), the walk resumes and
+reaches `NOTHING TO WRITE`, and Tab+Enter on the ready screen exits **0** with `no preset batch to write`
+and never raises the quit confirm. `:2946` the dead terminal — the master side of the pty is closed and the
+test POLLS for the exit (`_wait_exit`, 20 s bound), asserts code **10**, asserts the child's whole-life CPU
+(`resource.getrusage(RUSAGE_CHILDREN)`) stayed under 5 s, and asserts nothing was written and no state
+directory created.
+
+**Harness retargets (every one, named).**
+
+1. `WizardPtySmokeTest._to_button` (`:2687`) — was `b"\t" * (head + offset)`, a press COUNT; now it asks
+   the wizard's own `Page.focus_for` and answers one Tab or one Shift+Tab (plus arrows for a button ruling
+   A gives no key of its own). Under ruling A the old multi-press sequences still land correctly (an extra
+   Tab re-jumps to the same button), so the three walk legs needed no key change — but a harness that
+   counted presses no longer describes the UI, and one that asks the lookup cannot drift from it.
+2. `test_arrows_and_tab_move_focus_the_way_r3_says` → **renamed**
+   `test_arrows_move_focus_the_way_r3_says` (`:1089`). Its two wrapping assertions (`Shift+Tab wraps to the
+   last control`, `Tab wraps forward into the fields`) are RETARGETED: they now live in `TabJumpTest` as
+   jump pins (`:1274`, `:1294`, `:1310`, and at loop level `:1410`). Every arrow assertion in it is kept,
+   and one is added (Right clamps at the last control, which the old wrap case had covered only by
+   wrapping). Count unchanged: 8 cases in `FlowTest` before and after.
+3. `test_the_editor_caret_reaches_the_wire_on_the_cell_the_line_draws` (`:2833`) — `b"\t\r"` →
+   `b"\x1bOC\r"`: field-to-field is an arrow now, since Tab on that page jumps to `[ Next > ]` and the
+   following Enter would have ADVANCED instead of opening the editor. (Wire fact, measured: `keypad(True)`
+   means Right is `ESC O C`; the file's own recorded note about xterm. Shift+Tab is the exception — xterm's
+   `kcbt` is `ESC [ Z`, and that is what `KEY_BTAB` arrives as.)
+4. `test_cancelling_after_a_write_removes_the_batch_and_exits_10` (`:3105`) — three key retargets, same
+   reason: `b"\t\r"` → `b"\x1bOC\r"` (focus field 1, Enter edits it), `b"\t\t\t\r"` → `b"\t\r"` (field 1 →
+   `[ Next > ]` is now ONE Tab), and `b"\t\r"` → `b"\x1bOC\r"` (on the ready screen `[ Install ]` →
+   `[ Cancel ]` is an arrow, because Tab there means Install). Every assertion in the leg is unchanged.
+5. Module docstring — the harness's wire-fact paragraph gains the measured `kcbt` exception (`:25-29`), and
+   the non-curses paragraph names the two new classes.
+
+Nothing else moved: no exit-code contract change, no cancel-cleanup change, no flow/page-order change, no
+`SCHEMA` change, no overlay key change (the editor, chooser and confirm keep their own keys — FIX6 only
+adds an exit), no colour, layout or text change beyond the hint line.
+
+**Proof the pins bite (four mutations, each reverted; `tools/wizard.py` restored byte-for-byte and verified by digest `sha256 eb8630e0…` after each one — the digest of the tree as it stood at the mutations; the only change since is one reworded docstring line in `Page.focus_for`, so the final file is 2286 lines at `sha256 f6e7c4fd…`).**
+
+| Mutation | What was restored | Result on `tests.test_wizard` |
+|---|---|---|
+| **A** — FIX5 | the loop's two branches back to `move_focus(±1, wrap=True)` (R3's wrapping walk) | `Ran 137 tests in 244.869s / FAILED (failures=47)`: 42 subTests of `test_the_page_loop_maps_the_two_keys_to_the_two_buttons` (every page kind, both tiers, both keys), plus `test_the_loop_advances_on_tab_enter_and_retreats_on_shift_tab_enter`, plus the pty legs `test_tab_and_shift_tab_reach_the_nav_buttons_on_the_wire`, `test_the_two_tier_flow_walks_to_ready_and_installs`, `test_arming_ai_still_raises_the_gate_before_the_door`, `test_cancelling_after_a_write_removes_the_batch_and_exits_10`. `test_the_loop_installs_on_tab_then_enter_at_the_ready_screen` passed under this mutation on the first pass, so its start position was moved to the page's real arrival cursor (0); re-run alone it then failed verbatim `AssertionError: ('button', 1) != ('button', 0) : Tab reached [ Install ]` — that pin's contribution to the count is 1, i.e. 48 with the final file. |
+| **B** — FIX6 | all four `key == -1` clauses deleted (0 left in the file) | `Ran 137 tests in 26.032s / FAILED (failures=61, errors=1)` — every `DeadTerminalTest` case, the pty leg (`AssertionError: unexpectedly None : a wizard whose terminal died must exit, not spin (the incident)`, after the full 20 s bound), and the loop pins that rely on the ERR to end a fake-screen run. The standalone probe above is the same mutation measured on a real pty. |
+| **C** — FIX6 audit 3 | the report guard's `sys.stdout = None` back to a bare `pass` | pty leg: `AssertionError: 120 != 10 : it leaves the cancel code the main loop answered (W2/R1)`. The unit pin initially passed under this mutation (in-process `main()` still returns 10 — 120 is a process-exit artefact), so it gained the `assertIsNone(sys.stdout)` clause; re-run it fails verbatim `AssertionError: <tests.test_wizard.DeadTerminalTest._Stream object at 0x…> is not None`. |
+| **D** — FIX6 audit 2 | `main()`'s stashed-answer branch removed (back to the unconditional skip line + exit 0) | unit pin: `AssertionError: 0 != 10 : a dead terminal leaves the cancel code, not the skip code: wizard skipped (terminal unavailable: error: nocbreak() returned ERR)`; pty leg: `AssertionError: 120 != 10`. |
+
+The five-way exit-code measurement behind audit 3, on a real dead pty, child exiting 10 by construction:
+no print → **10**; print guarded by `except OSError: pass` → **120**; guarded + `sys.stdout = None` → **10**;
+guarded + `sys.stdout = open(os.devnull, "w")` → **10**; guarded + `sys.stdout.close()` → **120**.
+
+**Targeted verification.**
+
+Explicit `.venv/bin/python` (3.13.5); `command -v python3` verified to resolve to `/usr/bin/python3`,
+**3.13.5**, immediately before the installer ran; every command under
+`env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`. On the FINAL tree:
+
+- `tests.test_wizard` **Ran 137 tests in 5.950s — OK** (repeat runs 5.972 s, 5.890 s, 5.915 s, 5.895 s,
+  5.843 s, 5.814 s; baseline on this tree before the chunk: **114 OK** 4.509 s).
+- `TabJumpTest` alone **12 OK** 0.112 s; `DeadTerminalTest` alone **9 OK** 0.022 s; `FlowTest` alone
+  **8 OK** 0.014 s (count unchanged by the rename).
+- `WizardPtySmokeTest` alone **12 OK** 5.080 s (10 cases 3.813 s at W2-FIX4; +2 legs here).
+- `tests.test_installer` whole file **Ran 47 tests in 134.469s — OK** on the final file (repeat runs
+  135.359 s, 136.009 s; 132.544 s at W2-FIX4);
+  `test_installer.WizardHookTest` alone **8 OK** 20.900 s.
+
+**Zero failures and zero skips in every one of those runs**; no known flake fired, so no rerun pair is
+recorded.
+
+**Count reconciliation.**
+
+Measured collection on the W2-FIX4 tree was **2890**; measured collection on THIS tree is **2913**
+(loaded, not run: 2913 tests, 0 import errors) — exactly +23, all of it in `test_wizard.py`, nothing
+removed, one rename. **Predicted full-suite total 2913** (2810 certified IDE-AI-1 baseline + 41 W2
+`test_wizard` + 2 W2 `test_installer` + 21 W2-FIX `test_wizard` + 8 W2-FIX2 `test_wizard` + 7 W2-FIX3
+`test_wizard` + 1 W2-FIX4 `test_wizard` + 23 W2-FIX5+6 `test_wizard`), `OK (skipped=1)` — the same one
+conditional skip, in an untouched file. Nothing in this chunk adds a skip on this tree: `TabJumpTest`'s
+four loop cases and all of `DeadTerminalTest` are gated on `curses`, which is present, and the two new pty
+legs sit inside the existing `skipUnless(sys.platform.startswith("linux"))` class and the class's own
+`curses` gate (`WizardPtySmokeTest` is gated twice, `EditorCaretTest` carries only the `curses` guard).
+**SUITE-OF-RECORD LINE — MEASURED (owner's certifying run, 2026-12-27, final W2 tree):**
+`Ran 2913 tests in 5571.416s / OK (skipped=1)`, tmux, alone, idle, venv interpreter,
+under `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`.
+
+**Deviations from the brief (disclosed; none weakens a ruling or a guard).**
+
+1. **FIX6 needed two changes outside the four loops, and the brief's own audit clause is what authorises
+   them.** The brief fixes the loops and asks for an audit of `_session_body`/`main` for any other
+   dead-terminal path to "contain the same way and report". Measured: containing the loops alone leaves the
+   run exiting **120** (or 0, before the report guard) with the ledger skipped, because `curses.wrapper`'s
+   teardown raises and `print` raises. The three clauses are `Session.outcome` + `_session_body` recording
+   it, `main()`'s `if session.outcome == ABORT` branch, and the report block's `except OSError` that drops
+   the stream. Mutations C and D above are what show each one is load-bearing. No exit code changed
+   meaning: `exit_code()` is untouched, and ABORT still means 10.
+2. **The hint line is built per page instead of being one edited constant.** The brief says "derive from
+   the same constants". A single string cannot: on the ready screen Tab is Install, and on the welcome
+   screen Shift+Tab does nothing, so one line would either lie or be the vague `Tab/Shift+Tab` it replaces.
+   `hint_line(page)` reads the same `FORWARD_ACTIONS`/`BACKWARD_ACTIONS` lookup and the buttons' own
+   labels, which is the derivation the ruling asks for. Cost: the `HINT` constant is gone (its four call
+   sites now pass `hint_line(page)`); `REVIEW_HINT` is untouched.
+3. **Two shared fakes were added at module level** (`_KeyedWindow`, `_QuietCurses`,
+   `tests/test_wizard.py:1137-1225`) instead of a private copy per class, because both `TabJumpTest`'s
+   loop pins and `DeadTerminalTest` need one window that answers keys and then ERR. `EditorCaretTest`'s
+   own `_Window`/`_QuietCurses` are untouched — it records writes and cursor moves, which is a different
+   job. `_KeyedWindow`'s `ASK_LIMIT` is what converts a spin into a failed assertion rather than a hung
+   suite.
+4. **The `test_arrows_and_tab_move_focus_the_way_r3_says` rename** is the one rename in the chunk. The
+   brief pre-authorised it ("the old Tab-wraps-focus pins WILL retarget; list every one"); the case now
+   pins arrows only, and the count is unchanged.
+5. **`test_the_loop_installs_on_tab_then_enter_at_the_ready_screen`'s start cursor** was changed after
+   mutation A showed the pin did not bite from `[ Cancel ]` (R3's wrap happened to land on Install from
+   there). It now starts at the cursor the page really arrives with, which is both the honest state and the
+   discriminator. Recorded because it means the FIRST mutation run's 47 failures understate the final
+   file's by one.
+
+**Hand-verify (owner, live terminal).**
+
+Run the wizard on a real terminal. **Ruling A:** on the welcome screen press Tab — the highlight must jump
+onto `[ Next > ]` and Shift+Tab must do nothing at all; Enter then advances. On a knobs page press Tab —
+the highlight must land on `[ Next > ]` in ONE press, skipping every field; Shift+Tab must land on
+`[ < Back ]`; Enter must act accordingly (advance, and go back). On the door page Tab must skip the
+`[ ] Explore the advanced settings` toggle — reach it with Up or Left and Enter still toggles it. On the
+ready screen Tab must land on `[ Install ]`, so Tab+Enter installs (the consequence accepted with the
+ruling) — Cancel is now one Right press away, not one Tab. The bottom hint line must read
+`Tab→Next   Shift+Tab→Back` on a knobs page, `Tab→Next` with no Shift+Tab on the welcome page, and
+`Tab→Install` on the ready screen, with nothing cut off at the right border.
+**FIX6:** start the wizard in a second SSH tab and close that tab (or `kill -9` the ssh client); the
+process must be gone within a second — `ps -o pid,stat,time,cmd -p <pid>` should find nothing, and
+`~/.local/state/nhsd` must hold nothing the run did not confirm.
+
+**Noticed, not touched.**
+
+- `Session.move_focus`'s `wrap` parameter (`tools/wizard.py:1060`) and its branch (`:1072`) now have
+  no caller — Tab/Shift+Tab were the only ones. Kept, exactly as W2-FIX4 kept `pair()`'s dead `dim`
+  parameter: the brief's clause is "arrows keep their current behaviour exactly", and deleting the branch
+  is a second change nobody asked for. Its old pins are retargeted (listed above), so the dead branch is
+  deliberately unpinned.
+- `main()`'s earlier prints are not guarded: `wizard_skip`'s line, the `--print-path` line and
+  `_plain_choice`'s prompt all `print` before the loops run. On a terminal that was ALREADY dead at
+  startup, `_plain_choice` would raise `OSError` and leave a traceback — a pre-existing single-line crash
+  path (W-R8's nonzero containment in `install.sh` covers it), not a tight loop, and outside this chunk's
+  fix. Reported rather than widened into.
+- The hint line is 69 characters and `_dtxt` clips at the box it is given, so on a terminal at the 60x20
+  FLOOR (interior 58 → 54 usable columns) the tail of the NAV hint is cut. This is not a regression: the
+  line it replaces was 57 characters and was cut the same way. Fixing it means either a shorter hint or a
+  per-width hint, which is layout work this chunk does not own.
+- `curses.wrapper` is Python's own function and its teardown is unguarded; the containment here reads the
+  recorded answer instead of reimplementing the wrapper. A future chunk that replaces `wrapper` with an
+  explicit `initscr`/`safe_call` teardown could drop `Session.outcome` again.
+
+**Refused, by the brief's own non-goals.**
+
+No change to `exit_code()` or the seam numbers; no change to `cancel_cleanup()`/`cancel_notice()` or their
+one call site; no flow, page-order, tier or `SCHEMA` change; no overlay key change beyond the `-1` exit;
+no arrow-behaviour change; no colour, geometry, dialog-box or `_dtxt` change; no change under `nhsd/`,
+`install.sh`, `debian/`, `pyproject.toml`, the vendored wheels, the frozen records `00`–`23`, or
+`installer-plan.md`; no `git add`, commit or push.
