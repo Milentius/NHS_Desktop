@@ -13,7 +13,11 @@ Three jobs, none of them UI (§2: services construct no widgets):
   standard/8-colour terminal the service builds the ANSI variant (`Theme(ansi=True)`, values like
   ``ansi_blue``), so the downgrade is an explicit table in the theme file, not Rich guessing the
   nearest hue per cell. This preserves the project's existing 8-colour-safe presentation rather
-  than replacing it.
+  than replacing it. Since AI-4 the same split exists for **variables**: a file's `variables` are
+  the full-colour tier's CSS variables and its `ansi_variables` are the 8-colour tier's, merged
+  over `ANSI_VARIABLES_DARK`/`_LIGHT` on the ansi branch only — because a hex handed to an
+  8-colour terminal is a tier lie, and the built-in themes' `border-blurred` is exactly the
+  variable that showed what that costs (docs/ai-integration.md §0n).
 
 The semantic role names are deliberately Textual's own field names (`primary`, `surface`, `panel`,
 `foreground`, …): the repo's CSS already references them through `$variables` (§6: "UI code
@@ -50,7 +54,8 @@ DEFAULT_THEME_NAME = "nhsd-night"
 #: Subdirectory of the XDG config dir where user themes live (§6 "themes/ discovered by the service").
 USER_THEME_DIR_NAME = "themes"
 
-#: Roles accepted in the `colors` and `ansi` maps. `dark` and `variables` are separate fields.
+#: Roles accepted in the `colors` and `ansi` maps. `dark`, `variables` and `ansi_variables`
+#: are separate fields (AI-4 added the last; see `ThemeDefinition`).
 COLOR_ROLES: tuple[str, ...] = (
     "primary",
     "secondary",
@@ -71,6 +76,13 @@ ANSI_ALIASES: frozenset[str] = frozenset(
     | {f"bright_{name}" for name in ("black", "red", "green", "yellow", "blue", "magenta", "cyan", "white")}
 )
 
+#: Values an `ansi_variables` entry may legally hold that are NOT colours: Textual reads some
+#: variables as a style (`input-cursor-text-style`), and the floor tables above already ship
+#: `none` and `reverse`. Anything outside this set and `ANSI_ALIASES` is ignored with a warning.
+ANSI_STYLE_KEYWORDS: frozenset[str] = frozenset(
+    {"none", "reverse", "bold", "dim", "italic", "underline", "strike", "blink"}
+)
+
 #: The downgrade table itself: what each role becomes when the theme file says nothing (`ansi_default`
 #: hands the cell back to the terminal's own colours, which is the honest 8-colour answer).
 ANSI_FALLBACK: dict[str, str] = {
@@ -89,11 +101,23 @@ ANSI_FALLBACK: dict[str, str] = {
 
 #: ANSI themes must also answer the variables Textual's own stylesheets reference in ansi mode —
 #: the same set `BUILTIN_THEMES["ansi-dark"]`/`["ansi-light"]` carry (measured: a `Theme(ansi=True)`
-#: without them fails CSS resolution). A theme file's own `variables` override these.
+#: without them fails CSS resolution). A theme file's own `variables` override these, and its own
+#: `ansi_variables` override those (AI-4 — see `theme_for`).
+#:
+#: AI-4 (2026-12-30): `border-blurred` is **`ansi_bright_black`** (colour 8) in both tables, not
+#: the invisible end of the palette it was. It used to be `ansi_black` on the dark ground and
+#: `ansi_white` on the light one — measured on the live dock, that is what made every unfocused
+#: `TextArea`/scroll frame ("the text and borders turn black", the owner's words) go to colour 0
+#: on a `#1e1e1e` surface. Colour 8 is the one ANSI slot that reads as grey on BOTH grounds and
+#: stays distinct from the focused frame (`$border` is `ansi_magenta`/`ansi_blue`, `$primary` is
+#: `ansi_blue`), which is what §14's "colour is never the only cue" needs the focus change to be:
+#: legible, and never the only signal (the frame, its `border_title` words and the `:focus` rule
+#: all still carry the state). These tables stay the FLOOR for themes that say nothing, so a
+#: third-party theme cannot resurrect the black frame by silence.
 ANSI_VARIABLES_DARK: dict[str, str] = {
     "ansi-background": "ansi_black",
     "ansi-foreground": "ansi_white",
-    "border-blurred": "ansi_black",
+    "border-blurred": "ansi_bright_black",
     "block-cursor-foreground": "ansi_black",
     "block-cursor-background": "ansi_white",
     "input-cursor-background": "ansi_black",
@@ -108,7 +132,7 @@ ANSI_VARIABLES_LIGHT: dict[str, str] = {
     "ansi-background": "ansi_white",
     "ansi-foreground": "ansi_black",
     "border": "ansi_blue",
-    "border-blurred": "ansi_white",
+    "border-blurred": "ansi_bright_black",
     "block-cursor-foreground": "ansi_bright_white",
     "block-cursor-background": "ansi_blue",
     "input-cursor-background": "ansi_bright_white",
@@ -192,6 +216,10 @@ class ThemeDefinition:
     colors: dict[str, str] = field(default_factory=dict)
     ansi_map: dict[str, str] = field(default_factory=dict)
     variables: dict[str, str] = field(default_factory=dict)
+    #: AI-4: the ANSI-tier half of `variables` — CSS variables a theme wants BELOW 256 colours,
+    #: written in ANSI names. Merged over `ANSI_VARIABLES_DARK`/`_LIGHT` on the ansi branch only,
+    #: AFTER `variables`, so a full-colour hex can never be handed to an 8-colour terminal.
+    ansi_variables: dict[str, str] = field(default_factory=dict)
 
     def missing_primary(self) -> bool:
         return "primary" not in self.colors and "primary" not in self.ansi_map
@@ -207,6 +235,13 @@ class ThemeDefinition:
             variables = dict(ANSI_VARIABLES_LIGHT if not self.dark else ANSI_VARIABLES_DARK)
             # The file's own `variables` win: the table here is the floor, not a straitjacket.
             variables.update(self.variables)
+            # AI-4: `ansi_variables` is the same promise for the tier below 256 colours, and it
+            # wins last — a file's `variables` may hold a truecolour hex that would be a tier lie
+            # here (§6: "a truecolour-only palette will look broken"). Values are normalised to
+            # Textual's `ansi_*` spelling; a non-colour style keyword (`none`, `reverse`) passes
+            # through as written.
+            for key, value in self.ansi_variables.items():
+                variables[key] = normalise_ansi(value) or value.strip().lower()
             return Theme(
                 name=self.name,
                 dark=self.dark,
@@ -331,6 +366,9 @@ class ThemeService:
         ansi_map = _role_map(document.get("ansi"), "ansi", path, self._warnings)
         variables = document.get("variables")
         variables = variables if isinstance(variables, dict) else {}
+        ansi_variables = _ansi_variable_map(
+            document.get("ansi_variables"), path, self._warnings
+        )
         definition = ThemeDefinition(
             name=name,
             path=path,
@@ -338,6 +376,7 @@ class ThemeService:
             colors=colors,
             ansi_map=ansi_map,
             variables={key: str(value) for key, value in variables.items()},
+            ansi_variables=ansi_variables,
         )
         problems = validate_definition(definition)
         if problems:
@@ -423,6 +462,37 @@ def _role_map(raw: object, field_name: str, path: Path, warnings: list[str]) -> 
     return values
 
 
+def _ansi_variable_map(raw: object, path: Path, warnings: list[str]) -> dict[str, str]:
+    """The `ansi_variables` block (AI-4) as {variable: value}, one bad entry at a time.
+
+    The same posture as `_role_map` and the rest of this module's file reading: untrusted input
+    is checked once, a problem costs a warning and that ONE entry, never the theme and never the
+    desktop (§6's never-brick-the-only-UI rule). Variable NAMES are open-ended — Textual's own
+    stylesheet references more than colours — so only the VALUES are judged: an ANSI colour name
+    (bare or `ansi_`-prefixed) or a style keyword from `ANSI_STYLE_KEYWORDS`. A hex is refused
+    here on purpose: it is a tier lie below 256 colours, and the file has `variables` for that.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        warnings.append(f"{path}: ansi_variables must be an object — ignored")
+        return {}
+    values: dict[str, str] = {}
+    for key, value in raw.items():
+        if is_note_key(str(key)):
+            continue
+        if not isinstance(value, str):
+            warnings.append(f"{path}: ansi_variables.{key} must be a string — ignored")
+            continue
+        if normalise_ansi(value) is not None or value.strip().lower() in ANSI_STYLE_KEYWORDS:
+            values[str(key)] = value
+        else:
+            warnings.append(
+                f"{path}: ansi_variables.{key} {value!r} is not an ANSI colour name — ignored"
+            )
+    return values
+
+
 def builtin_themes_dir() -> Path:
     """The packaged theme files (§6). A real directory of JSON, not Python objects."""
     return Path(__file__).resolve().parent.parent / "themes"
@@ -436,6 +506,7 @@ def user_themes_dir() -> Path:
 __all__ = [
     "ANSI_ALIASES",
     "ANSI_FALLBACK",
+    "ANSI_STYLE_KEYWORDS",
     "ANSI_VARIABLES_DARK",
     "ANSI_VARIABLES_LIGHT",
     "COLOR_ROLES",

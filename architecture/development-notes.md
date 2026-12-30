@@ -6090,3 +6090,165 @@ one call site; no flow, page-order, tier or `SCHEMA` change; no overlay key chan
 no arrow-behaviour change; no colour, geometry, dialog-box or `_dtxt` change; no change under `nhsd/`,
 `install.sh`, `debian/`, `pyproject.toml`, the vendored wheels, the frozen records `00`–`23`, or
 `installer-plan.md`; no `git add`, commit or push.
+
+## 2026-12-30 — AI-4: the AI docks grow with the window, and the unfocused frame stops going black
+
+Baseline `4cce158` (branch `testing`, porcelain empty, re-verified before any edit). The AI record is
+`docs/ai-integration.md` §0n; this is the dated chunk note. The owner's brief ruled the scope:
+**two changes** — proportional dock width with the old figure kept as the floor, and a readable
+`$border-blurred` at every tier. Both claims were reproduced headlessly first, on this tree, with
+the reviewer's working harnesses (`~/team/probes/panel_probe{6,12,13,14}.py`) re-run for the
+before-tables, and re-run after for the after-tables.
+
+**What the owner saw, and what was measured.** (A) "the left adjusts, the right does not" — true and
+structural: `AiRegion` was `width: 40` (`widgets/ai_region.py:122`, `REGION_COLS = 40` at `:63`) and
+`IdeAiPanel` was `width: 30` (`apps/ide/view.py:576`, `IDE_PANEL_COLS = 30` at `:147`), while the
+`1fr` sibling absorbed everything. Measured at a 240-column window the editor dock was still 40
+(16.7 % of the window) and the IDE panel still 30 (12.5 %). (B) "when I click away, the text and
+borders turn black" — **not focus logic**. Cell-by-cell, same cells, keyboard moved from the
+composer to the document: the frame and the `border_title`/`border_subtitle` words riding it went
+`a5 → a0` at 8 colours (colour 0 = black) and `#0178d4 → #191919` at truecolour on a `#1e1e1e`
+ground. The panel's own identity frame (`border: round $primary`) stayed `a4`/`#0178d4`, and the
+typed text, `#region-inline-head`, `#region-status` and `#region-diff` never changed at all — so
+his "text turns black" is the labels on the border, which inherit the border colour.
+
+**Change 1, as built.** `width: 35%` + `min-width: <floor>` on both docks, no `max-width` (the
+owner asked for the bigger-the-window-the-bigger-the-panel and did not ask for a cap). Measured
+after: editor dock 41/55/69/83 at window 120/160/200/240 (34.2–34.6 %), IDE panel 41/55/69/83 at
+the same rungs, with the text area and the editor column growing beside them. Where 35 % computes
+narrower than the floor the **min wins** — measured, that is every window at ≤114 content columns
+for the editor and ≤85 for the IDE — so §0g's blank-control rule keeps the exact figure it was
+built on. The constants are renamed `REGION_MIN_COLS` and `IDE_PANEL_MIN_COLS` (the honest rename,
+no compatibility alias: a second name for one number is the drift the pins exist to catch);
+`AI_REGION_MIN_COLS` stays 72, `IDE_AI_MIN_COLS` stays 70, and every pre-existing floor pin passes
+with the same numbers.
+
+**The rounding, because the brief and the framework disagree.** The brief specified
+`dock == max(MIN, round(0.35 * content))`. Textual resolves a percentage to an exact `Fraction`
+(`css/scalar.py::_resolve_width`) and truncates it in the layout (`layouts/grid.py:346`, `int(...)`),
+so the product is `35 * content // 100`. Swept across content 102…124 on this tree the two disagree
+at 116, 117, 119 and 122, and the measured dock matched the truncation at all four. The tests pin
+the measured arithmetic and the reason, rather than a formula that would fail on a rung nobody
+thought to sweep.
+
+**The follow-on, because without it the change is a regression in disguise.** Width-derived
+literals that were really "40 minus padding":
+
+- `ai_region.py:258` `fit(strip_control(text), 38)`, and `show_proposal`'s head line with its
+  "38 usable columns" comment. Both now go through `AiRegion._line_cols()`, which reads the
+  widget's own `content_region.width` (guarded `> 0`; before the first layout the floor's 38 is the
+  honest answer), with the folded text stored on the region and `on_resize` re-painting — so the
+  clip is a property of the box, not of the moment the message arrived. Measured: a 69-column dock
+  paints a 67-cell status line where the old code painted 38. §9's discipline is unchanged — one
+  line, folded, clipped, never wrapped, never grown — and both halves are pinned (set-wide, and
+  set-narrow-then-grown).
+- `ai_chat.py:68` `AI_PANEL_MIN_COLS = 48`: exported and read by **nothing** (measured: only the
+  definition and `__all__`), and already false at the floor, where the panel's own box is 38
+  columns. Ruled **option (a)** — retarget to the measured figure and pin it — because option (b),
+  enforcing it as the panel's own width door, would have added a second decline path the owner did
+  not ask for. `AI_PANEL_MIN_COLS = 38`, pinned equal to `REGION_MIN_COLS - 2` **and** to the live
+  `panel.region.width`.
+
+**Change 2, as built — and why it is not a widget change.** The house guard
+`test_the_region_and_panel_css_use_only_theme_tokens` (regex `_HARDCODED_COLOUR`) forbids a hex or
+`rgb()` in widget CSS, and it still passes: **no widget CSS colour was touched.** Both legal seams
+were used, and the tiers separated honestly.
+
+1. **8-colour (the owner's real condition).** `ANSI_VARIABLES_DARK["border-blurred"]` was
+   `ansi_black` (`theme.py:96`) and `ANSI_VARIABLES_LIGHT` was `ansi_white` (`:111`) — the invisible
+   end of the palette on each ground. Both are now **`ansi_bright_black`** (colour 8), the one ANSI
+   slot that reads as grey on a dark ground *and* a light one, and distinct from the
+   `ansi_magenta`/`ansi_blue` that carry the focused frame. Measured after: blurred cells paint
+   `a8`, focused stays `a5`, identity frame stays `a4`.
+2. **Full colour.** Textual's own derivation is the defect (`design.py:416`
+   `colors["border-blurred"] = surface.darken(0.025)` → `#191919` on `#1e1e1e`, a 4-level delta).
+   Each built-in theme file now sets `variables.border-blurred` in its own palette's direction:
+   `nhsd-night #5a5a5a`, `monokai #6a6a5f`, `solarized-dark #586e75` (base01), `nhsd-day #a8a8a8`,
+   `solarized-light #93a1a1` (base1). The test asserts **contrast**, not these hexes: ≥ 0.15 of
+   Textual's perceptual brightness from that theme's own `surface`, and ≠ `border`/`primary`.
+3. **The schema amendment the brief predicted.** A file's `variables` merge over the *whole* ANSI
+   dict, so the hex in (2) would be handed to an 8-colour theme — a tier lie. `ThemeDefinition`
+   grew **`ansi_variables`**, parsed by `_ansi_variable_map` (mirroring `_role_map`: non-object →
+   one warning and the block ignored; non-string or unknown value → one warning and that entry
+   dropped; `_note` keys tolerated), merged **last, on the ansi branch only**, values normalised to
+   Textual's `ansi_*` spelling. `ANSI_STYLE_KEYWORDS` exists because the floor tables themselves
+   carry `none` and `reverse` for `*-text-style`: those are not colours, and refusing them would
+   make the seam unusable for half its variables. Every built-in states
+   `ansi_variables.border-blurred = ansi_bright_black` explicitly, so the intent is in the data, and
+   the two module-level tables stay the **floor** so a third-party theme cannot resurrect the black
+   frame by silence.
+4. **`COLOR_ROLES` did not grow.** That tuple feeds `Theme(...)` constructor kwargs and Textual has
+   no `border` field; a role there breaks `theme_for`. `border-blurred` is a variable.
+5. **§14.** Nothing was removed: the frame paints or it does not, the `border_title`/
+   `border_subtitle` words still paint on it, and the `:focus → $border` rule (`ai_chat.py:183`,
+   `apps/ide/view.py:610`) is untouched and now positively tested in both directions. Blurred ≠
+   focused in every theme, so the colour change survives as an *additional* cue, never the only one.
+
+**New pins (+29 tests).** `tests/test_ai_region.py` 58 → **72**: `RegionWidthTest` (7 — CSS↔constant
+literals, growth measured from `.region` with the sibling body and the row-sum, floor held at the
+smallest legal window, the 70-column refusal still a refusal, the status clip following the box,
+the resize re-clip, `AI_PANEL_MIN_COLS` measured), `RegionBlurredFrameStandardTest` (4) and
+`RegionBlurredFrameTruecolorTest` (3) — focused frame, blurred frame, the surface comparison, the
+`#ai-answer` `:focus` leg, the words and the typed text, and the ANSI floor table; plus
+`RegionLabelsTest.SWEEP`'s new 200-column rung (dock 69, every visible control still whole).
+`tests/test_theme.py` 29 → **40**: `BorderBlurredTest` (4), `AnsiVariablesFileTest` (6 — user
+precedence, bare-name normalisation, style keywords, the malformed trio ignored with warnings and
+never fatal, the non-object case, and says-nothing-gets-the-floor), and one new `DowngradeTest`
+leg; `test_both_terminals_produce_a_complete_registered_theme` was **extended**, not replaced.
+`tests/test_ide_ai.py` 35 → **39**: the panel's CSS↔constant pin (1) and `IdeAiPanelWidthTest` (3 —
+growth measured from `.region`, which also asserts the 68-column decline on the way in; floor-held
+with the row arithmetic; the blurred-transcript paint leg).
+
+**Test retargets (every one NAMED, none deleted, none weakened).** `tests/test_ai_region.py`:
+import + the two floor pins (`REGION_COLS` → `REGION_MIN_COLS`, same 40 and same 72) + the file's
+acceptance docstring; `RegionCaseBase` grew a `_make_app()` door and a `color_system` class
+attribute (default `""` = the environment's own detection) so every pre-AI-4 test builds exactly the
+app it built before; `RegionLabelsTest` grew `size = (240, 30)` (the existing rungs are explicit
+window sizes and the WM clamps, so a bigger area can only ever show more).
+`tests/test_menubar.py`: the geometry import, the `+32` pin, and
+`test_the_sheet_is_wide_enough_by_construction`'s docstring — "Fixed width" → "Width floor",
+because the sentence it leans on is now half-true. `tests/test_registry.py`: one docstring mention.
+`tests/test_ide_ai.py`: the import and the `IDE_AI_MIN_COLS == IDE_PANEL_MIN_COLS + 26 + 14` pin
+(same 70), and the desktop harness split into `IdeAiCaseBase` + `IdeAiDesktopTest` so the width legs
+reuse the setup **without inheriting the mode tests** — no assertion moved, `size = (110, 30)` kept.
+
+**Suite.** Baseline **2913 OK (skipped=1)**; this tree collects **2942** (+29 exactly: `test_ai_region`
+58 → 72, `test_theme` 29 → 40, `test_ide_ai` 35 → 39; nothing deleted, skipped or weakened). The
+certifying roster run — idle box, alone, inside tmux, `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`,
+venv interpreter, 11:50:23 → 13:14:41 UTC — reported **`Ran 2942 tests in 5059.374s` /
+`FAILED (failures=2, skipped=1)`**. Both failures are `tests/test_editor.py` wall-clock gates (661 ms
+and 540 ms against Textual's own 500 ms `SLOW_THRESHOLD`, on the 5 MB feed and replace paths — no
+dock, no width constant, no theme variable in either), and **both pass standalone**:
+`Ran 2 tests in 27.868s / OK`, exit 0, and `tests.test_editor` was green as a module inside the
+seven-module targeted run (`Ran 422 tests in 1116.348s / OK`). §0k records this roster flake class
+already ("one roster LargeFile miss with a standalone pass"). Both results are quoted verbatim in
+`~/team/reports/AI-4.md`; no threshold moved. Targeted runs on the final tree: `test_theme` 40 OK,
+`test_ai_region` 72 OK (incl. the five real-pty legs), `test_ide_ai` 39 OK, `test_menubar` +
+`test_registry` + `test_architecture` 130 OK.
+
+**Docs, same pass.** `docs/ai-integration.md` §0n (the measured before/after tables, the
+`$border-blurred` root cause with its `design.py:416` / `theme.py:96` citations, and the two-tier
+`variables`/`ansi_variables` decision), plus inline AI-4 amendments on the three sentences §0g, §0k
+and §0m wrote that are now true-but-incomplete — the §0l precedent, not a rewrite. `README.md`'s
+Phase-E dock sentence (which also still carried the pre-IDE-AI-1 "the later IDE port re-uses the
+same class" claim in the same clause — corrected in place, since the row that records it was already
+in the map). `CHANGELOG.md` one entry. `architecture/README.md`'s Later-rulings map grew two rows:
+the theme-schema amendment (`06-editor-settings-theme.md` §6/§0-P6 mirror claims) and the dock
+geometry amendment.
+
+**Refused, and why.** Height: `REGION_INLINE_MIN_ROWS`, the button row's three rows, both floors'
+arithmetic and every row constant — explicitly out of scope, and unchanged. No `max-width` on
+either dock. No widget CSS colour literal (the guard is the point). The dim/dark text styles and
+every `$text-muted`/`dim` Static line (`#region-status`, `#ai-note`, `#ide-ai-note`): measured,
+they do not change on blur, the owner did not report them, and no part of his complaint is left
+unattributed to `$border-blurred` — so no scope was widened. `services/ai.py`, `nhsd/app.py`, the
+schema, `tools/wizard.py` (its theme preview reads only `colors`/`ansi`, so the two new blocks are
+inert there — verified by reading `theme_document`/`theme_colours`/`theme_ansi`), the frozen records
+`00`–`23`, `docs/img/`, `debian/`, `pyproject.toml`, `start_nhsd.sh`, `install.sh`. No `git add`,
+commit or push, and no `nhs-*` helper.
+
+**Note on `AGENTS.md`.** The brief's §0 item 1 points at `AGENTS.md` in the repo root. It does not
+exist at HEAD `4cce158` (`find` at the repo root and in `$HOME` returns nothing; the tree has
+`.agents/skills/` and `.claude/skills/`, which are skill symlinks, not the standing rules). The
+rules were taken from `architecture.md` §1/§2/§14, `architecture/README.md`'s precedence note and
+this brief instead, and the absence is reported rather than guessed around.

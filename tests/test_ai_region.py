@@ -5,8 +5,18 @@ The acceptance list, by class:
 
 * `RegionFloorsTest` — the floor refusal at the desktop minimum (80x24 screen, window below
   the dock floor -> one notification, layout untouched), the height floor, and the floor's
-  arithmetic pinned against BOTH sources it derives from (`REGION_COLS`, `MINIMUM_SIZE`).
+  arithmetic pinned against BOTH sources it derives from (`REGION_MIN_COLS`, `MINIMUM_SIZE`).
   `test_opening_the_region_does_not_change_the_editor_rows` is the no-vertical-squeeze rule.
+* Chunk AI-4 (2026-12-30, docs/ai-integration.md §0n): `RegionWidthTest` — the dock is
+  proportional now (`width: 35%`, `min-width: REGION_MIN_COLS`): the CSS literal is pinned equal
+  to the constant, the measured `.region` width tracks 35 % of the window content above the
+  floor, the floor still holds at the smallest legal window, the sub-floor refusal is still a
+  refusal, the one-line status/head clip follows the box (it is no longer the literal 38), and
+  `AI_PANEL_MIN_COLS` is pinned to the honest figure it now states. `RegionLabelsTest` grew a
+  200-column rung: the blank-control rule survives growth. `RegionBlurredFrameTest` — the owner's
+  "the text and borders turn black": the unfocused frame paints the theme's `border-blurred` at
+  BOTH the 8-colour and the truecolour tier, the focused frame is unchanged, and the blurred
+  colour is not the surface.
 * `RegionModesTest` — f5/f9 open, switch, and toggle-close; a switch cancels the OTHER mode's
   in-flight worker by exact group; esc closes; closing drops the parked answer.
 * `RegionInlineFlowTest` — the send chord (`ctrl+g` since AI-2) in the instruction composer
@@ -57,6 +67,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Optional
 from unittest import mock
 
 from textual.containers import VerticalScroll
@@ -68,14 +79,14 @@ from nhsd.apps.editor import view as editor_view_module
 from nhsd.apps.editor.view import AI_REGION_MIN_COLS, AI_REGION_MIN_ROWS, EditorView
 from nhsd.services import ai
 from nhsd.services.ai import AiService
-from nhsd.widgets.ai_chat import AiAnswerScroll, AiChatPanel
+from nhsd.widgets.ai_chat import AI_PANEL_MIN_COLS, AiAnswerScroll, AiChatPanel
 from nhsd.widgets.ai_composer import AiComposer
 from nhsd.widgets.ai_region import (
     AiRegion,
     MODE_CHAT,
     MODE_INLINE,
-    REGION_COLS,
     REGION_INLINE_MIN_ROWS,
+    REGION_MIN_COLS,
 )
 from tests.helpers import (
     CANARY_BLOCK,
@@ -93,6 +104,18 @@ class RegionCaseBase(unittest.IsolatedAsyncioTestCase):
 
     size = (100, 30)
 
+    #: AI-4: the colour tier a test wants, `""` = the environment's own detection (every test
+    #: that predates AI-4 leaves this alone, so their behaviour is bit-identical).
+    color_system = ""
+
+    def _make_app(self) -> "NhsdApp":
+        """One door to the app, so a tier-forcing subclass does not re-implement the harness."""
+        if self.color_system:
+            from nhsd.settings import Config, ThemeSettings
+
+            return NhsdApp(config=Config(theme=ThemeSettings(color_system=self.color_system)))
+        return NhsdApp()
+
     async def asyncSetUp(self) -> None:
         close_nhsd_handlers()
         self.addCleanup(close_nhsd_handlers)
@@ -102,7 +125,7 @@ class RegionCaseBase(unittest.IsolatedAsyncioTestCase):
         self.patches = mock.patch.dict(os.environ, desktop_env(self.root), clear=False)
         self.patches.start()
         self.addCleanup(self.patches.stop)
-        self.app = NhsdApp()
+        self.app = self._make_app()
         self._session = self.app.run_test(size=self.size)
         self.pilot = await self._session.__aenter__()
         await self.pilot.pause()
@@ -216,7 +239,7 @@ class RegionCaseBase(unittest.IsolatedAsyncioTestCase):
 class RegionFloorsTest(RegionCaseBase):
 
     def test_the_floor_arithmetic_matches_its_two_sources(self) -> None:
-        """AI_REGION_MIN_COLS is REGION_COLS + the WM's window minimum, not folklore: pinned
+        """AI_REGION_MIN_COLS is REGION_MIN_COLS + the WM's window minimum, not folklore: pinned
         against BOTH sources (the shell.layout/geometry discipline, third application).
         MENU BAR CHUNK retarget, by name: the ROW floor was 14 (inline body 12 + status +
         hint); the menu strip adds ONE body row, so the pinned number is
@@ -229,15 +252,18 @@ class RegionFloorsTest(RegionCaseBase):
         subject of `test_the_default_editor_window_meets_the_floor_exactly`, pinned not
         documented (owner ruling 2026-12-19). The width floor is unchanged (the strip spans
         the width, the composer takes no columns), and the WM constants it all rests on are
-        re-pinned here: `CHROME_ROWS` was NOT touched, `MINIMUM_SIZE` still (32, 8)."""
+        re-pinned here: `CHROME_ROWS` was NOT touched, `MINIMUM_SIZE` still (32, 8).
+        AI-4 RETARGET (named, strength kept): `REGION_COLS` became `REGION_MIN_COLS` because
+        the number stopped being the dock's width and became its FLOOR — the same 40, the same
+        72, the same promise, now with `width: 35%` growing above it (`RegionWidthTest`)."""
         from nhsd.wm.geometry import CHROME_ROWS, MINIMUM_SIZE
         from nhsd.widgets.menubar import MENUBAR_ROWS
         self.assertEqual(MINIMUM_SIZE, (32, 8), "the §14 floor moved — revisit the dock")
         self.assertEqual(CHROME_ROWS, 3, "the WM chrome row budget is global — untouched")
         self.assertEqual(MENUBAR_ROWS, 1, "the menu strip costs one body row, not more")
-        self.assertEqual(REGION_COLS, 40)
+        self.assertEqual(REGION_MIN_COLS, 40)
         self.assertEqual(REGION_INLINE_MIN_ROWS, 13, "AI-2's composer cost: +1 row, named")
-        self.assertEqual(AI_REGION_MIN_COLS, REGION_COLS + MINIMUM_SIZE[0])  # 72
+        self.assertEqual(AI_REGION_MIN_COLS, REGION_MIN_COLS + MINIMUM_SIZE[0])  # 72
         self.assertEqual(AI_REGION_MIN_ROWS, REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS)  # 16
 
     async def test_the_default_editor_window_meets_the_floor_exactly(self) -> None:
@@ -349,6 +375,398 @@ class RegionFloorsTest(RegionCaseBase):
         self.assertTrue(any("too small" in (view._note or "").lower()
                             or "small" in n.lower() for n in view.notes)
                         or "too small" in (view._note or ""))
+
+
+# -- AI-4: the dock grows with the window ----------------------------------------------------------
+
+
+#: The share of the window content the dock takes above its floor (chunk AI-4's `width: 35%`).
+#: The CSS literal and this number are pinned equal below — the same house rule as `min-width`.
+DOCK_SHARE_PERCENT = 35
+
+
+def _dock_expect(content_cols: int) -> int:
+    """What the box model answers for a dock of `DOCK_SHARE_PERCENT`% with a `REGION_MIN_COLS`
+    floor. Textual resolves a percentage to an exact `Fraction` and truncates it with `int()`
+    (`layouts/grid.py:346` over `_resolve_width`), so the honest arithmetic is integer floor.
+    The brief wrote `round(0.35 * content)`: swept across content 98…124 on this tree, the two
+    disagree at 116/117/119/122 and the measured dock matched the TRUNCATION at every one of
+    them (recorded as a deviation, with the rungs)."""
+    return max(REGION_MIN_COLS, DOCK_SHARE_PERCENT * content_cols // 100)
+
+
+def _css_declaration(css: str, selector: str, property_name: str) -> Optional[str]:
+    """One declaration from one CSS block, or None. The CSS↔constant pin reads the stylesheet
+    that is actually shipped; every behavioural test in this file measures `.region` instead."""
+    block = re.search(rf"(?m)^\s*{re.escape(selector)}\s*\{{(.*?)\}}", css, re.S)
+    if block is None:
+        return None
+    found = re.search(rf"(?m)^\s*{re.escape(property_name)}\s*:\s*([^;]+);", block.group(1))
+    return found.group(1).strip() if found else None
+
+
+class RegionWidthTest(RegionCaseBase):
+    """AI-4 defect A, measured: the dock never grew with the window. It keeps 40 as its FLOOR and
+    now takes 35 % of the window content above it, and the body beside it keeps growing too."""
+
+    #: The widest harness this file needs: the brief's 200-column window, plus room to clamp.
+    size = (240, 30)
+
+    async def _dock_at(self, view, cols: int, rows: int = 26, mode: str = MODE_INLINE) -> None:
+        """Resize the window and make sure the dock is open in `mode` at that size."""
+        record = self.workspace.window_manager.record_for_app("editor")
+        self._size_window(record, cols, rows)
+        await self.pilot.pause()
+        if view._region.mode != mode:
+            await self.pilot.press("f5" if mode == MODE_INLINE else "f9")
+            for _ in range(20):
+                await self.pilot.pause()
+                if view._region.mode == mode:
+                    break
+
+    async def test_the_css_literals_equal_the_constants_they_promise(self) -> None:
+        """`min-width` in the shipped CSS IS `REGION_MIN_COLS`, and the width IS the 35 % this
+        file's arithmetic uses (the `_WM_MIN_COLS` anti-drift pattern: CSS is static text, so a
+        drift there changes the product silently while every behavioural pin still passes)."""
+        css = AiRegion.DEFAULT_CSS
+        self.assertEqual(_css_declaration(css, "AiRegion", "min-width"), str(REGION_MIN_COLS),
+                         f"AiRegion min-width drifted from REGION_MIN_COLS={REGION_MIN_COLS}")
+        self.assertEqual(_css_declaration(css, "AiRegion", "width"), f"{DOCK_SHARE_PERCENT}%")
+        # and the floor arithmetic the whole refusal story rests on did not move
+        self.assertEqual(AI_REGION_MIN_COLS, REGION_MIN_COLS + 32)
+
+    async def test_the_dock_grows_with_the_window_and_the_body_grows_too(self) -> None:
+        """From `.region`, never from a CSS string: at each legal width above the floor the dock
+        is 35 % of the window content (or the floor, whichever is larger), the text area beside it
+        is wider than it was at the floor, and the two still fill the row exactly."""
+        from nhsd.wm.geometry import CHROME_COLS
+        view = await self._open_editor(name="width.txt")
+        await self._dock_at(view, AI_REGION_MIN_COLS + CHROME_COLS)   # the smallest legal one
+        self.assertEqual(view._region.mode, MODE_INLINE)
+        self.assertEqual(view._region.region.width, REGION_MIN_COLS,
+                         "the floor itself moved — the blank-control rule's basis is gone")
+        floor_body = view.area.region.width
+        self.assertGreater(floor_body, 0)
+        for cols in (AI_REGION_MIN_COLS + 40, AI_REGION_MIN_COLS + 80,
+                     AI_REGION_MIN_COLS + 120, 240):
+            with self.subTest(window_cols=cols):
+                await self._dock_at(view, cols)
+                self.assertEqual(view._region.mode, MODE_INLINE, "the dock closed on a GROW")
+                content = cols - CHROME_COLS
+                width = view._region.region.width
+                self.assertEqual(width, _dock_expect(content),
+                                 "the dock is neither 35 % of the content nor at its floor")
+                self.assertGreaterEqual(width, REGION_MIN_COLS)
+                self.assertGreater(view.area.region.width, floor_body,
+                                   "the text area stopped growing when the dock did")
+                self.assertEqual(width + view.area.region.width, content,
+                                 "the row is not exactly dock + body")
+
+    async def test_the_floor_holds_at_the_smallest_window_that_opens_the_dock(self) -> None:
+        """The smallest legal dock window (view content == `AI_REGION_MIN_COLS`): the dock is
+        EXACTLY `REGION_MIN_COLS` — 35 % of 72 is 25, so the min wins — and the editor keeps its
+        documented minimum (`_WM_MIN_COLS`, §14's 32×8)."""
+        from nhsd.apps.editor.view import _WM_MIN_COLS
+        from nhsd.wm.geometry import CHROME_COLS
+        view = await self._open_editor(name="floor.txt")
+        await self._dock_at(view, AI_REGION_MIN_COLS + CHROME_COLS)
+        self.assertEqual(view._region.mode, MODE_INLINE)
+        self.assertEqual(view._region.region.width, REGION_MIN_COLS)
+        self.assertEqual(view.area.region.width, _WM_MIN_COLS)
+
+    async def test_the_seventy_column_run_still_refuses(self) -> None:
+        """`panel_probe6`'s 70-column content run CLOSED the dock, and AI-4 must not have turned
+        a refusal into a squeeze: content 70 < 72 still means no dock, one notification, and not
+        one cell of the layout that moved."""
+        from nhsd.wm.geometry import CHROME_COLS
+        view = await self._open_editor(name="refuse.txt")
+        record = self.workspace.window_manager.record_for_app("editor")
+        self._size_window(record, AI_REGION_MIN_COLS - 2 + CHROME_COLS, 26)  # content 70
+        await self.pilot.pause()
+        area_before = view.area.region
+        notes = len(view.notes)
+        await self.pilot.press("f5")
+        await self.pilot.pause()
+        self.assertIsNone(view._region.mode, "the floor stopped refusing")
+        self.assertFalse(view._region.display)
+        self.assertEqual(view.area.region, area_before, "the layout moved on a refusal")
+        self.assertEqual(len(view.notes), notes + 1, "one notification, one line")
+        self.assertTrue(any("widen" in n.lower() for n in view.notes), view.notes)
+
+    async def test_the_status_line_clips_to_the_box_not_the_constant(self) -> None:
+        """The follow-on defect: `fit(..., 38)` was "40 minus padding", and a 69-column dock was
+        still cut at 38. The clip now reads the widget's own box."""
+        from nhsd.wm.geometry import CHROME_COLS
+        message = ("the quick brown fox jumped over the lazy dog and kept on typing "
+                   "well past thirty-eight columns")
+        view = await self._open_editor(name="clip.txt")
+        await self._dock_at(view, AI_REGION_MIN_COLS + CHROME_COLS)
+        region = view._region
+        region.set_status(message)
+        await self.pilot.pause()
+        line = region.query_one("#region-status", Static)
+        at_floor = _painted_text(line)
+        self.assertEqual(len(at_floor), REGION_MIN_COLS - 2,
+                         f"the floor's usable width moved: {at_floor!r}")
+        self.assertTrue(at_floor.endswith("…"), at_floor)
+        # grow the dock: the SAME message must paint longer than the old constant
+        await self._dock_at(view, 200)
+        region.set_status(message)
+        await self.pilot.pause()
+        at_wide = _painted_text(line)
+        self.assertGreater(len(at_wide), 38,
+                           f"the clip followed the constant, not the box: {at_wide!r}")
+        self.assertLessEqual(len(at_wide), line.content_region.width)
+        self.assertEqual(at_wide, message[: len(at_wide) - 1] + "…",
+                         "one line, folded, clipped — never wrapped, never grown (§9)")
+
+    async def test_the_resize_reclips_a_line_set_while_the_dock_was_narrow(self) -> None:
+        """The `on_resize` half: set the line while the dock is at its floor, THEN grow it. The
+        painted strip must follow the new box — the clip is a property of the box, not of the
+        moment the message arrived."""
+        from nhsd.wm.geometry import CHROME_COLS
+        view = await self._open_editor(name="reclip.txt")
+        await self._dock_at(view, AI_REGION_MIN_COLS + CHROME_COLS)
+        region = view._region
+        region.set_status("status line set while the dock was at its floor and long enough to clip")
+        await self.pilot.pause()
+        line = region.query_one("#region-status", Static)
+        self.assertEqual(len(_painted_text(line)), REGION_MIN_COLS - 2)
+        await self._dock_at(view, 200)
+        self.assertGreater(len(_painted_text(line)), REGION_MIN_COLS - 2,
+                           "on_resize did not re-clip: the wide dock still shows the old cut")
+
+    async def test_the_chat_panel_floor_is_the_dock_floor_it_lives_in(self) -> None:
+        """AI-4 resolved the exported-but-unread `AI_PANEL_MIN_COLS` (brief option (a)): it now
+        STATES the box the panel actually gets inside the dock — `REGION_MIN_COLS` minus the
+        region's `padding: 0 1` — and the measurement agrees with it, which the old 48 never did."""
+        from nhsd.wm.geometry import CHROME_COLS
+        self.assertEqual(AI_PANEL_MIN_COLS, REGION_MIN_COLS - 2,
+                         "the panel's box is the dock's floor minus the region's padding")
+        view = await self._open_editor(name="panel.txt")
+        await self._dock_at(view, AI_REGION_MIN_COLS + CHROME_COLS, mode=MODE_CHAT)
+        panel = view._region.query_one(AiChatPanel)
+        self.assertEqual(panel.region.width, AI_PANEL_MIN_COLS)
+        self.assertLess(panel.query_one("#ai-answer").content_region.width, AI_PANEL_MIN_COLS,
+                        "the panel's own content is narrower than its box: not 48, not 40")
+
+
+# -- AI-4: the blurred frame stops going black ------------------------------------------------------
+
+
+def _painted_text(widget) -> str:
+    """Row 0 of what the widget actually paints, trailing blanks removed — `render_lines`, the
+    same strip the compositor consumes and the one `_visible_text` above reads for labels."""
+    from textual.geometry import Region as Rect
+    rect = widget.region
+    lines = widget.render_lines(Rect(0, 0, rect.width, rect.height))
+    return "".join(seg.text for seg in lines[0]).rstrip()
+
+
+def _cell_colour(widget, row: int = 0) -> str:
+    """One canonical spelling of the colour painted at the first styled cell of a widget-local
+    row: `ansiN` on the 8-colour tier, `#rrggbb` on the full-colour one. `render_lines` — the
+    §0 P6/P18 class of evidence, never a stylesheet string. `"unpainted"` when the widget has no
+    box at all (a hidden subtree): that is a fact a colour assertion must not silently read."""
+    from textual.geometry import Region as Rect
+    rect = widget.region
+    if rect.width <= 0 or rect.height <= 0:
+        return "unpainted"
+    lines = widget.render_lines(Rect(0, 0, rect.width, rect.height))
+    if len(lines) <= row:
+        return "unpainted"
+    for seg in lines[row]:
+        style = seg.style
+        colour = None if style is None else style.color
+        if colour is None:
+            continue
+        if colour.type.name == "STANDARD":
+            return f"ansi{colour.number}"
+        if colour.type.name == "TRUECOLOR":
+            return colour.get_truecolor().hex.lower()
+        return colour.type.name.lower()
+    return "uncoloured"
+
+
+def _theme_colour(value: str) -> str:
+    """A theme's generated variable in the same canonical spelling `_cell_colour` returns."""
+    from textual.color import Color
+
+    colour = Color.parse(value)
+    if colour.ansi is not None:
+        return f"ansi{colour.ansi}"
+    return colour.hex.lower()
+
+
+class RegionBlurredFrameCase(RegionCaseBase):
+    """The owner's "when I click away, the text and borders turn black", pinned at the paint.
+
+    The dock's inner frames are `TextArea`/scroll boxes whose CSS resolves to `$border-blurred`
+    when they do not hold the keyboard. That variable used to be the invisible end of the palette:
+    `ansi_black` (colour 0) on the 8-colour tier, and `surface.darken(0.025)` = `#191919` on a
+    `#1e1e1e` ground on the truecolour one. These legs open the dock, focus the composer, move the
+    keyboard to the document, and read the CELLS: the blurred frame must be the theme's
+    `border-blurred`, must not be the surface, and the focused frame must be exactly what it was
+    (`$border`) — the focus signal IS the change, so both ends stay readable.
+
+    Deliberately no `test_` method on this base: the two tier subclasses own the legs, so the
+    tier is decided by the harness that built the app, never by a mid-test mutation.
+    """
+
+    size = (140, 30)
+
+    async def _open_inline(self, name: str):
+        view = await self._open_editor(name=name)
+        record = self.workspace.window_manager.record_for_app("editor")
+        self._size_window(record, 140, 26)
+        await self.pilot.pause()
+        await self.pilot.press("f5")
+        for _ in range(20):
+            await self.pilot.pause()
+            if view._region.mode == MODE_INLINE:
+                break
+        self.assertEqual(view._region.mode, MODE_INLINE, "the dock did not open")
+        return view, view._region
+
+    async def _check_blur(self) -> None:
+        """The INLINE door: the composer's own frame, focused then blurred."""
+        view, region = await self._open_inline("blur.txt")
+        ask = region.query_one("#region-ask", AiComposer)
+        generated = self.app.current_theme.to_color_system().generate()
+        blurred = _theme_colour(generated["border-blurred"])
+        focused = _theme_colour(generated["border"])
+        surface = _theme_colour(generated["surface"])
+        self.assertNotEqual(blurred, focused,
+                            "blurred == focused: the focus state would have no colour cue at all")
+        self.assertNotEqual(blurred, surface,
+                            "the blurred colour equals the surface: invisible, which is the defect")
+
+        # 1. keyboard IN the composer: its frame is the theme's focused colour.
+        ask.load_text("uppercase it")
+        ask.focus()
+        for _ in range(10):
+            await self.pilot.pause()
+        self.assertEqual(_cell_colour(ask), focused,
+                         "the focused composer frame is no longer $border — the focus signal moved")
+
+        # 2. keyboard MOVED to the document: the frame goes to the theme's blurred colour —
+        # readable, and not the surface. This is the owner's exact repro.
+        view.area.focus()
+        for _ in range(12):
+            await self.pilot.pause()
+        self.assertEqual(_cell_colour(ask), blurred,
+                         f"the blurred composer frame is {_cell_colour(ask)}, not the theme's "
+                         f"{blurred} — the black-frame defect is back")
+        self.assertNotEqual(_cell_colour(ask), surface)
+        self.assertNotEqual(_cell_colour(ask), focused)
+
+    async def _check_the_chat_answer_frame(self) -> None:
+        """The CHAT door: `#ai-answer` carries the same `border: tall $border-blurred` → `:focus`
+        `$border` pair (chunk AI-2's visible-focus affordance, `ai_chat.py:183`), and AI-4 had to
+        leave that rule working while making the blurred end readable."""
+        view = await self._open_editor(name="blur3.txt")
+        record = self.workspace.window_manager.record_for_app("editor")
+        self._size_window(record, 140, 26)
+        await self.pilot.pause()
+        await self.pilot.press("f9")
+        for _ in range(20):
+            await self.pilot.pause()
+            if view._region.mode == MODE_CHAT:
+                break
+        self.assertEqual(view._region.mode, MODE_CHAT, "the chat door did not open")
+        panel = view._ai_panel
+        answer = panel.query_one("#ai-answer", AiAnswerScroll)
+        prompt = panel.query_one("#ai-prompt", AiComposer)
+        generated = self.app.current_theme.to_color_system().generate()
+        blurred = _theme_colour(generated["border-blurred"])
+        focused = _theme_colour(generated["border"])
+
+        prompt.focus()
+        for _ in range(10):
+            await self.pilot.pause()
+        self.assertEqual(_cell_colour(prompt), focused, "the focused chat composer lost $border")
+        self.assertEqual(_cell_colour(answer), blurred,
+                         "the unfocused answer pane is not the theme's blurred colour")
+        answer.focus()
+        for _ in range(10):
+            await self.pilot.pause()
+        self.assertEqual(_cell_colour(answer), focused,
+                         "the :focus rule on #ai-answer stopped lighting it — AI-4 touched the "
+                         "blurred colour, not the focus state")
+        self.assertEqual(_cell_colour(prompt), blurred)
+
+    async def _check_the_non_colour_cues(self) -> None:
+        """§14: colour is never the only cue. On the BLURRED frame the box still paints, its
+        `border_title`/`border_subtitle` words still paint, and the typed text survives — the
+        three signals that carry the state with no hue at all."""
+        from textual.geometry import Region as Rect
+        view, region = await self._open_inline("blur2.txt")
+        ask = region.query_one("#region-ask", AiComposer)
+        ask.load_text("uppercase it")
+        ask.focus()
+        for _ in range(10):
+            await self.pilot.pause()
+        view.area.focus()
+        for _ in range(12):
+            await self.pilot.pause()
+        width, painted = _visible_text(ask)
+        self.assertGreater(width, 0, "the blurred frame stopped painting at all")
+        self.assertIn("Describethechange", painted.replace(" ", ""),
+                      f"the blurred frame lost its title: {painted!r}")
+        self.assertIn("ctrl+gsends", painted.replace(" ", ""),
+                      f"the blurred frame lost its subtitle: {painted!r}")
+        rect = ask.region
+        body = "".join(seg.text for seg in
+                       ask.render_lines(Rect(0, 0, rect.width, rect.height))[1])
+        self.assertIn("uppercase it", body,
+                      "the typed text went with the border colour — the owner's other half")
+
+
+class RegionBlurredFrameStandardTest(RegionBlurredFrameCase):
+    """The tier the owner actually lives in — 8 colours (`TERM=xterm`, docs §0n). His complaint,
+    leg by leg: `border-blurred` is colour 8 here, not colour 0."""
+
+    color_system = "standard"
+
+    async def test_the_blurred_frame_paints_the_theme_colour(self) -> None:
+        await self._check_blur()
+
+    async def test_the_chat_answer_frame_blurs_and_focuses_too(self) -> None:
+        await self._check_the_chat_answer_frame()
+
+    async def test_the_blurred_frame_keeps_its_words(self) -> None:
+        await self._check_the_non_colour_cues()
+
+    async def test_the_ansi_floor_is_not_the_invisible_end(self) -> None:
+        """The FLOOR a theme that says nothing inherits: colour 8 both grounds, never the palette
+        end that made the frame vanish. A third-party theme cannot resurrect the black frame by
+        silence, because the table it falls back on is this one."""
+        from nhsd.services.theme import ANSI_VARIABLES_DARK, ANSI_VARIABLES_LIGHT
+
+        for table, ground in ((ANSI_VARIABLES_DARK, "dark"), (ANSI_VARIABLES_LIGHT, "light")):
+            with self.subTest(ground=ground):
+                self.assertEqual(table["border-blurred"], "ansi_bright_black")
+                self.assertNotIn(table["border-blurred"],
+                                 ("ansi_black", "ansi_white", "ansi_bright_white"))
+                # and it stays distinct from the focused frame's colour on the same ground
+                self.assertNotEqual(table.get("border", "ansi_magenta"),
+                                    table["border-blurred"])
+
+
+class RegionBlurredFrameTruecolorTest(RegionBlurredFrameCase):
+    """The full-colour tier, where the same variable came from `surface.darken(0.025)` — not
+    literally black, and just as unreadable (a 4-level delta from the ground)."""
+
+    color_system = "truecolor"
+
+    async def test_the_blurred_frame_paints_the_theme_colour(self) -> None:
+        await self._check_blur()
+
+    async def test_the_chat_answer_frame_blurs_and_focuses_too(self) -> None:
+        await self._check_the_chat_answer_frame()
+
+    async def test_the_blurred_frame_keeps_its_words(self) -> None:
+        await self._check_the_non_colour_cues()
 
 
 # -- modes ----------------------------------------------------------------------------------------
@@ -1027,12 +1445,20 @@ class RegionLabelsTest(RegionCaseBase):
     """Every visible control paints a readable label at every supported width — and the
     structural cause of the owner's screenshot (Button boxes in height-1 rows) stays dead."""
 
-    #: The window shapes the floors admit: bare minimum, comfortable, generous.
+    #: AI-4: the sweep now has to reach the widths the proportional dock makes reachable, so the
+    #: harness screen grows to 240 columns. Every existing rung is unchanged (they are explicit
+    #: window sizes, and the WM clamps to the area — a bigger area can only ever show MORE).
+    size = (240, 30)
+
+    #: The window shapes the floors admit: bare minimum, comfortable, generous — and since AI-4,
+    #: WIDE: the 200-column rung lands the dock at 69 columns, which is the rung that would let a
+    #: silently re-clipped control back in (the brief's blank-control-rule-survives-growth leg).
     #: AI-2 retarget (named, strength kept): the first rung follows the floor — the inline
     #: body grew 12 → 13 rows with the multi-line composer, so the bare-minimum window is
     #: (AI_REGION_MIN_ROWS 16 + CHROME_ROWS 3) = 19 outer rows, the same relationship the
     #: 15 + 3 = 18 rung carried before. The sweep still starts AT the floor.
-    SWEEP = ((AI_REGION_MIN_COLS + 4, 19), (AI_REGION_MIN_COLS + 4, 22), (96, 22), (130, 26))
+    SWEEP = ((AI_REGION_MIN_COLS + 4, 19), (AI_REGION_MIN_COLS + 4, 22), (96, 22), (130, 26),
+             (200, 26))
 
     async def _sweep(self, mode: str) -> None:
         for i, (cols, rows) in enumerate(self.SWEEP, start=1):

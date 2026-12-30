@@ -136,21 +136,26 @@ FEED_CHUNK_BYTES = 128 * 1024
 # (§11 E's posture, restated here). The floors are derived, not hand-set, and pinned by
 # `tests/test_ide_ai.py`:
 #   * width: the dock column PLUS the body it shares the row with. The body is the 26-cell tree
-#     beside an editor column that must stay usable; the dock is sized by what it must show whole —
+#     beside an editor column that must stay usable; the dock's FLOOR is what it must show whole —
 #     the split button (`[ Plan Mode ][~]` ≈ 17 cells) and the two one-row Accept/Reject chips, all
-#     `BarChip`s (the IDE owns no 16-column framed Buttons), so 30 columns is roomy.
+#     `BarChip`s (the IDE owns no 16-column framed Buttons), so 30 columns is roomy. AI-4
+#     (2026-12-30) restates that honestly: 30 was written as the width and is now the
+#     `min-width`; the panel wears `width: 35%`, so a wider window gives a wider panel and the
+#     arithmetic below is the FLOOR of the window the panel can open in, not its size.
 #   * height: the composer's 4-row border-box + the note row + a transcript/diff viewport ≥ 3 +
 #     the header row + the actions row + margins. The IDE's default 76×22 window gives 74×19
 #     content and a 16-row body, so the panel opens there; a 40-column tile (content 38) declines.
 
-#: The docked panel's fixed width, in columns (the controls it must always show whole).
-IDE_PANEL_COLS = 30
+#: The docked panel's width FLOOR, in columns (the controls it must always show whole). Since
+#: AI-4 the panel is `width: 35%` with this as its `min-width`; the CSS literal and this
+#: constant are pinned equal by `tests/test_ide_ai.py`.
+IDE_PANEL_MIN_COLS = 30
 #: The body column the panel shares the row with: the tree's 26 cells plus a usable editor floor.
 _IDE_TREE_COLS = 26
 _IDE_EDIT_MIN_COLS = 14
 _IDE_BODY_MIN_COLS = _IDE_TREE_COLS + _IDE_EDIT_MIN_COLS  # 40
 #: Minimum VIEW content columns/rows for the panel to open. The arithmetic test pins both halves.
-IDE_AI_MIN_COLS = IDE_PANEL_COLS + _IDE_BODY_MIN_COLS  # 70
+IDE_AI_MIN_COLS = IDE_PANEL_MIN_COLS + _IDE_BODY_MIN_COLS  # 70
 IDE_AI_MIN_ROWS = 11
 
 #: The panel's own widget ids (one spelling shared by the widget and the tests).
@@ -573,7 +578,8 @@ class IdeAiPanel(Vertical):
 
     DEFAULT_CSS = """
     IdeAiPanel {
-        width: 30;
+        width: 35%;        /* AI-4: proportional — the panel grows with the window */
+        min-width: 30;     /* == IDE_PANEL_MIN_COLS, pinned by test (its BarChips are the floor) */
         height: 1fr;
         padding: 0 1;
         background: $surface;
@@ -2884,7 +2890,7 @@ __all__ = [
     "FEED_CHUNK_BYTES",
     "IDE_AI_MIN_COLS",
     "IDE_AI_MIN_ROWS",
-    "IDE_PANEL_COLS",
+    "IDE_PANEL_MIN_COLS",
     "SHORTCUTS",
     "Buffer",
     "IdeAiPanel",

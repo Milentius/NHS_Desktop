@@ -178,12 +178,12 @@ class MenuBarGeometryTest(MenuCaseBase):
         the WM constants the floor rests on are re-pinned here precisely because this chunk
         was NOT allowed to move them."""
         from nhsd.wm.geometry import CHROME_COLS, CHROME_ROWS, DEFAULT_SIZE, MINIMUM_SIZE
-        from nhsd.widgets.ai_region import REGION_COLS, REGION_INLINE_MIN_ROWS
+        from nhsd.widgets.ai_region import REGION_INLINE_MIN_ROWS, REGION_MIN_COLS
         self.assertEqual((MINIMUM_SIZE, CHROME_ROWS, CHROME_COLS), ((32, 8), 3, 2),
                          "the WM geometry constants are global — the strip stayed out of them")
         self.assertEqual(DEFAULT_SIZE, (48, 12), "the WM default belongs to geometry.py")
         self.assertEqual(MENUBAR_ROWS, 1)
-        self.assertEqual(AI_REGION_MIN_COLS, REGION_COLS + 32)   # 72, unchanged
+        self.assertEqual(AI_REGION_MIN_COLS, REGION_MIN_COLS + 32)   # 72, unchanged
         self.assertEqual(AI_REGION_MIN_ROWS, REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS)  # 16
 
     async def test_the_strip_paints_exactly_one_row_at_the_default(self) -> None:
@@ -319,8 +319,9 @@ class MenuBarLabelsSweepTest(MenuCaseBase):
         await self.pilot.pause()
 
     async def test_the_sheet_is_wide_enough_by_construction(self) -> None:
-        """Fixed width from the whole table — the REGION_COLS argument restated for the
-        sheet: no row of any menu can be wider than the box it paints into."""
+        """Width floor from the whole table — the `REGION_MIN_COLS` argument restated for
+        the sheet (AI-4 wording: that figure is the dock's FLOOR, and the sheet's box is a
+        different fixed width): no row of any menu can be wider than the box it paints into."""
         from rich.cells import cell_len
         tables = menu_tables()
         widest = max(cell_len(label) + 1 + cell_len(chord)

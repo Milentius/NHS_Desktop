@@ -27,6 +27,7 @@ import asyncio
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -55,7 +56,7 @@ from nhsd.apps.ide.editing import (
 from nhsd.apps.ide.view import (
     IDE_AI_MIN_COLS,
     IDE_AI_MIN_ROWS,
-    IDE_PANEL_COLS,
+    IDE_PANEL_MIN_COLS,
     IdeAiPanel,
     IdeView,
 )
@@ -115,6 +116,18 @@ class _Spy:
         return io.BytesIO(b"{}")
 
 
+#: The share of the window content the AI panel takes above its floor (chunk AI-4's `width: 35%`
+#: — the same share the editor's dock uses, so the two doors grow alike). Pinned to the CSS above.
+IDE_PANEL_SHARE_PERCENT = 35
+
+
+def _panel_expect(content_cols: int) -> int:
+    """The box model's answer for `IDE_PANEL_SHARE_PERCENT`% with an `IDE_PANEL_MIN_COLS` floor.
+    Textual resolves a percentage to an exact `Fraction` and truncates with `int()`, so this is
+    integer floor — the same measured fact `tests/test_ai_region.py::_dock_expect` records."""
+    return max(IDE_PANEL_MIN_COLS, IDE_PANEL_SHARE_PERCENT * content_cols // 100)
+
+
 # -- the copied composer / floors: pinned equal, not restated ---------------------------------
 
 
@@ -133,13 +146,29 @@ class ComposerCopyTest(unittest.TestCase):
 
     def test_the_panel_floors_are_derived_not_hand_set(self):
         """Both floors are arithmetic over their sources, so a drift in either is caught (the
-        editor's `test_the_floor_arithmetic_matches_its_two_sources` discipline, §0m)."""
-        self.assertEqual(IDE_AI_MIN_COLS, IDE_PANEL_COLS + 26 + 14)  # dock + tree + editor floor
+        editor's `test_the_floor_arithmetic_matches_its_two_sources` discipline, §0m). AI-4
+        RETARGET (named, strength kept): `IDE_PANEL_COLS` became `IDE_PANEL_MIN_COLS` because the
+        figure stopped being the panel's width and became its FLOOR — the same 30, the same 70,
+        the same promise, with `width: 35%` growing above it."""
+        self.assertEqual(IDE_AI_MIN_COLS, IDE_PANEL_MIN_COLS + 26 + 14)  # dock + tree + editor floor
         self.assertGreaterEqual(IDE_AI_MIN_ROWS, 11)
         # The default IDE window (76×22) has content 74×19 — it must clear the floor so the panel
         # opens on first use, and a 40-column tile (content 38) must NOT.
         self.assertGreaterEqual(74, IDE_AI_MIN_COLS)
         self.assertLess(38, IDE_AI_MIN_COLS)
+
+    def test_the_css_min_width_literal_equals_the_panel_floor(self):
+        """AI-4's anti-drift pin (the house `_WM_MIN_COLS` pattern): the `min-width` shipped in
+        `IdeAiPanel`'s CSS IS `IDE_PANEL_MIN_COLS`, and the width IS the 35 % the desktop tests
+        below measure against. CSS is static text — a drift here changes the product while every
+        behavioural pin still passes."""
+        block = re.search(r"(?m)^\s*IdeAiPanel\s*\{(.*?)\}", IdeAiPanel.DEFAULT_CSS, re.S)
+        self.assertIsNotNone(block, "the panel's CSS block vanished")
+        declared = dict(re.findall(r"(?m)^\s*([a-z-]+)\s*:\s*([^;]+);", block.group(1)))
+        self.assertEqual(declared.get("min-width"), str(IDE_PANEL_MIN_COLS))
+        self.assertEqual(declared.get("width"), f"{IDE_PANEL_SHARE_PERCENT}%")
+        self.assertEqual(IDE_AI_MIN_COLS, IDE_PANEL_MIN_COLS + 26 + 14,
+                         "and the derived floor still derives from the same number")
 
     def test_the_mode_label_is_words_and_the_glyph_is_the_toggle(self):
         """The current state is a WORD (§14 non-colour signal); the glyph half is the toggle."""
@@ -305,8 +334,13 @@ class ConfigKeysTest(unittest.TestCase):
 # -- the desktop: the real window, the real keys, the real edit door ----------------------------
 
 
-class IdeAiDesktopTest(unittest.IsolatedAsyncioTestCase):
-    """The panel in the live IDE window: modes, apply, drift, paste, network gate, f9."""
+class IdeAiCaseBase(unittest.IsolatedAsyncioTestCase):
+    """The live-IDE-window harness (setup, sizing, the injected opener). No `test_` method lives
+    here: the concrete classes below own the legs, so a wider-screen test can reuse the harness
+    without inheriting every assertion in the suite.
+
+    AI-4 note: `size` is a class attribute the harness reads, and `_size_window` is the one door
+    to `apply_desired` — the width tests below resize the SAME window the mode tests use."""
 
     size = (110, 30)
 
@@ -337,6 +371,9 @@ class IdeAiDesktopTest(unittest.IsolatedAsyncioTestCase):
             await self._session.__aexit__(None, None, None)
         except Exception:  # pragma: no cover
             pass
+
+    def _size_window(self, record, cols: int, rows: int) -> None:
+        self.workspace.window_manager.apply_desired(record, record.x, record.y, cols, rows)
 
     async def _open_ide(self, text: str = "alpha\nbeta\ngamma\n", name: str = "demo.py") -> IdeView:
         path = self.root / name
@@ -397,6 +434,12 @@ class IdeAiDesktopTest(unittest.IsolatedAsyncioTestCase):
         ask.load_text(text)
         ask.post_message(IdeAiComposer.SendRequested(ask))
         await self.pilot.pause()
+
+
+class IdeAiDesktopTest(IdeAiCaseBase):
+    """The panel in the live IDE window: modes, apply, drift, paste, network gate, f9. Every
+    assertion here is IDE-AI-1's, unchanged; only the harness moved to `IdeAiCaseBase` (AI-4,
+    so the width legs can reuse the setup without inheriting this class's tests)."""
 
     # -- open/close + the mode label from the first open ------------------------------------
 
@@ -698,6 +741,110 @@ class IdeAiDesktopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(view.notes), before_notes + 1, "one notification, one line")
         self.assertTrue(any("widen" in n.lower() for n in view.notes),
                         f"the note names the fix: {view.notes}")
+
+
+class IdeAiPanelWidthTest(IdeAiCaseBase):
+    """AI-4 defect A, IDE half: the panel keeps 30 as its FLOOR and now takes 35 % of the window
+    content above it, and the body beside it (tree + editor) keeps growing too. Measured from
+    `.region`, never from a CSS string."""
+
+    #: The widest harness the IDE needs: the brief's 200-column window, plus room to clamp.
+    size = (240, 30)
+
+    async def _panel_at(self, view: IdeView, cols: int, rows: int = 26) -> None:
+        record = self.workspace.window_manager.record_for_app("ide")
+        self._size_window(record, cols, rows)
+        await self.pilot.pause()
+        if not view.ai_open:
+            await self.pilot.press("f5")
+            for _ in range(20):
+                await self.pilot.pause()
+                if view.ai_open:
+                    break
+
+    async def test_the_panel_grows_with_the_window_and_the_body_grows_too(self) -> None:
+        from nhsd.wm.geometry import CHROME_COLS
+        view = await self._open_ide()
+        await self._panel_at(view, IDE_AI_MIN_COLS)        # content 68 → refuses; own the floor
+        self.assertFalse(view.ai_open, "content 68 < 70 must still decline")
+        await self._panel_at(view, IDE_AI_MIN_COLS + CHROME_COLS)   # content 70: the smallest legal
+        self.assertTrue(view.ai_open, "the smallest legal window must open the panel")
+        self.assertEqual(view.ai_panel.region.width, IDE_PANEL_MIN_COLS,
+                         "the panel is not at its own floor at the floor window")
+        floor_editor = view.area.region.width
+        for cols in (IDE_AI_MIN_COLS + 40, IDE_AI_MIN_COLS + 80, IDE_AI_MIN_COLS + 120, 240):
+            with self.subTest(window_cols=cols):
+                await self._panel_at(view, cols)
+                self.assertTrue(view.ai_open, "the panel closed on a GROW")
+                content = cols - CHROME_COLS
+                width = view.ai_panel.region.width
+                self.assertEqual(width, _panel_expect(content),
+                                 "the panel is neither 35 % of the content nor at its floor")
+                self.assertGreaterEqual(width, IDE_PANEL_MIN_COLS)
+                self.assertGreater(view.area.region.width, floor_editor,
+                                   "the editor column stopped growing when the panel did")
+
+    async def test_the_panel_floor_holds_at_the_smallest_window_that_opens_it(self) -> None:
+        """At the derived floor (content 70 = 30 + 26 + 14) the panel is EXACTLY 30 columns —
+        35 % of 70 is 24, so the min wins — and the three columns of the row add up to the window
+        content, with the editor column keeping its documented 14 (`_IDE_EDIT_MIN_COLS`; the
+        `TextArea` inside it is narrower still, because the column carries the frame)."""
+        from nhsd.wm.geometry import CHROME_COLS
+        view = await self._open_ide()
+        await self._panel_at(view, IDE_AI_MIN_COLS + CHROME_COLS)
+        self.assertTrue(view.ai_open)
+        self.assertEqual(view.ai_panel.region.width, IDE_PANEL_MIN_COLS)
+        self.assertEqual(IDE_AI_MIN_COLS, IDE_PANEL_MIN_COLS + 26 + 14)
+        columns = view.ai_panel.region.width + view.edit.region.width
+        if view.file_tree is not None:
+            columns += view.file_tree.region.width
+        self.assertEqual(columns, IDE_AI_MIN_COLS,
+                         "the row is not exactly panel + tree + editor at the floor")
+        self.assertGreaterEqual(view.edit.region.width, 14,
+                                "the editor column lost its documented floor")
+
+    async def test_the_blurred_transcript_frame_paints_the_theme_colour(self) -> None:
+        """AI-4 defect B, IDE half (the same evidence class as the editor's
+        `RegionBlurredFrameTest`, on this window's own frame): the transcript's `border: tall
+        $border-blurred` used to paint colour 0 on an 8-colour terminal. Focused = `$border`,
+        blurred = the theme's `border-blurred`, never the surface."""
+        from tests.test_ai_region import _cell_colour, _theme_colour
+        view = await self._open_ide()
+        await self._panel_at(view, 160)
+        self.assertTrue(view.ai_open)
+        ask = view.ai_panel.query_one("#ide-ai-ask", IdeAiComposer)
+        transcript = view.ai_panel.query_one("#ide-ai-transcript")
+        generated = self.app.current_theme.to_color_system().generate()
+        blurred = _theme_colour(generated["border-blurred"])
+        focused = _theme_colour(generated["border"])
+        self.assertNotEqual(blurred, focused)
+        ask.focus()
+        for _ in range(10):
+            await self.pilot.pause()
+        self.assertEqual(_cell_colour(ask), focused,
+                         "the focused IDE composer frame is no longer $border")
+        self.assertEqual(_cell_colour(transcript), blurred)
+        view.area.focus()
+        for _ in range(12):
+            await self.pilot.pause()
+        self.assertEqual(_cell_colour(ask), blurred,
+                         f"the IDE composer frame went to {_cell_colour(ask)}, not {blurred}")
+        self.assertEqual(_cell_colour(transcript), blurred)
+        self.assertNotEqual(blurred, _theme_colour(generated["surface"]))
+        # §14: the frame and its words still paint with the keyboard gone. Row 0 is the border
+        # row: the box glyph paints, and the `border_title` words ride it (truncated to the box,
+        # which is the house rule — never a blank control).
+        row0 = _visible_line(ask)
+        self.assertIn("▊", row0, "the blurred frame stopped painting at all")
+        self.assertTrue(ask.border_title, "the composer lost its border_title")
+        self.assertIn("Ask,", row0.replace(" ", ""),
+                      f"the blurred frame lost its title words: {row0!r}")
+
+
+def _visible_line(widget) -> str:
+    """Row 0 of a widget's own painted strip, blanks kept (the title rides the border row)."""
+    lines = widget.render_lines(Region(0, 0, widget.region.width, widget.region.height))
+    return "".join(seg.text for seg in lines[0])
 
 
 if __name__ == "__main__":

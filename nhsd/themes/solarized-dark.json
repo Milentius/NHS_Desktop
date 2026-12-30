@@ -1,5 +1,5 @@
 {
-  "_note": "Solarized dark (§6 themes-as-files): the canonical base03 ground with base1 ink, accents on the official hue assignments. ANSI downgrade keeps the terminal's own palette, as the house themes do.",
+  "_note": "Solarized dark (§6 themes-as-files): the canonical base03 ground with base1 ink, accents on the official hue assignments. ANSI downgrade keeps the terminal's own palette, as the house themes do. AI-4 added the two variable maps: `border-blurred` (the unfocused frame) was Textual's `surface.darken(0.025)` — unreadably close to #073642 — and is now base01, the palette's own muted-border step, distinct from `$primary` (#268BD2, the focused frame).",
   "name": "solarized-dark",
   "dark": true,
   "colors": {
@@ -25,5 +25,12 @@
     "background": "default",
     "surface": "default",
     "panel": "default"
+  },
+  "variables": {
+    "border-blurred": "#586e75"
+  },
+  "ansi_variables": {
+    "_note": "AI-4: stated in the data rather than buried in a table — colour 8 reads as grey on this ground too, and it is neither ansi_blue ($primary) nor ansi_magenta ($border).",
+    "border-blurred": "ansi_bright_black"
   }
 }

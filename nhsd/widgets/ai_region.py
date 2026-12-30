@@ -3,8 +3,10 @@
 One column docked right of the text, hosting BOTH AI modes — inline edit (`f5`) and chat
 (`f9`) — replacing the chunk-B2 presentation (fullscreen `PromptScreen` + `AiReviewScreen`
 modal + a panel squeezed below the text). The owner's measured direction: the editor keeps
-every row it had (the dock steals COLUMNS, never rows) and the region's fixed width is what
-keeps every control's label whole.
+every row it had (the dock steals COLUMNS, never rows) and the region's width FLOOR is what
+keeps every control's label whole. Since AI-4 the dock also GROWS: it holds `REGION_MIN_COLS`
+as its minimum and takes ≈35 % of the window content above it, so a wider window is a wider
+dock — the floor is what the label rule rests on, not the width.
 
 Why here, in `widgets/`: §2's three-file cap on `apps/editor/` (unchanged since B1 moved
 `AiChatPanel` out), and the future IDE port consumes the SAME class. This widget presents
@@ -17,11 +19,12 @@ The blank-control rule, learned from the E investigation (development-notes 2026
 Textual's `Button` is a THREE-row box — tall border rows above and below a centred label —
 and B1's below-dock placed those boxes in a `height: 1` row: whether the label ever painted
 was layout luck, and the owner's screenshot caught the unlabeled-highlight case. Here:
-the button row owns its full three rows, the width is fixed at `REGION_COLS` (every label
-fits with room to spare: two 16-column buttons plus a margin is 33 ≤ 38), and nothing in
-the region paints a control whose label cannot fit — a control that cannot show its name is
-`display: none`, never a blank. `tests/test_ai_region.py` sweeps the whole supported width
-range and pins exactly that sentence.
+the button row owns its full three rows, the width has a FLOOR (`REGION_MIN_COLS`: every label
+fits with room to spare: two 16-column buttons plus a margin is 33 ≤ 38 usable at the floor,
+and a wider dock only makes more room), and nothing in the region paints a control whose label
+cannot fit — a control that cannot show its name is `display: none`, never a blank.
+`tests/test_ai_region.py` sweeps the whole supported width range and pins exactly that sentence,
+at the floor AND at the wide rungs AI-4's proportional growth makes reachable.
 
 Display honesty is the `ai_chat.py` discipline restated: model text enters as `Text` (no
 markup parsing), controls are stripped per line, and a TAB survives in the diff because a
@@ -55,12 +58,16 @@ from nhsd.util.i18n import _
 from nhsd.util.text import fit, strip_control
 from nhsd.widgets.ai_composer import AiComposer
 
-#: The region's fixed dock width, in columns. Derived from the controls it must always
-#: display whole, not from taste: two `Button`s (min-width 16 each) plus the row margin is
-#: 33 columns, plus the container's `padding: 0 1` = 35 — rounded up to 40 so the unified
-#: diff's `+`/`-` lines and the instruction placeholder read like text, not a ransom note.
+#: The region's dock width FLOOR, in columns — the minimum, not the width (AI-4). Derived from
+#: the controls it must always display whole, not from taste: two `Button`s (min-width 16 each)
+#: plus the row margin is 33 columns, plus the container's `padding: 0 1` = 35 — rounded up to
+#: 40 so the unified diff's `+`/`-` lines and the instruction placeholder read like text, not a
+#: ransom note. The dock now wears `width: 35%` beside this `min-width`, so a window wider than
+#: the floor gets a wider dock (§0n); the blank-control rule rides the FLOOR, which is why the
+#: number itself did not move. The literal in the CSS and this constant are pinned equal by
+#: `tests/test_ai_region.py` (the `_WM_MIN_COLS` house pattern for CSS↔constant drift).
 #: The opening FLOOR lives on the view (width budget + height budget, `apps/editor/view.py`).
-REGION_COLS = 40
+REGION_MIN_COLS = 40
 
 #: Rows the inline body needs at minimum (title 1 + instruction 4 + status 1 + diff ≥3 +
 #: the button row's FULL 3 + margins 1 = 13) — the number the view checks before opening
@@ -119,7 +126,8 @@ class AiRegion(Vertical):
 
     DEFAULT_CSS = """
     AiRegion {
-        width: 40;
+        width: 35%;        /* AI-4: proportional — the dock grows with the window */
+        min-width: 40;     /* == REGION_MIN_COLS, pinned by test (the floor is the blank-control rule's basis) */
         height: 1fr;
         padding: 0 1;
         background: $surface;
@@ -168,6 +176,10 @@ class AiRegion(Vertical):
         self._proposal = False
         self._busy_inline = False
         self._status_is_busy = False
+        # AI-4: the one-line notes are kept UNCLIPPED here and clipped to the widget's real box
+        # at paint time, so a resize re-clips them instead of freezing the old 38-column cut.
+        self._status_line = ""
+        self._head_line = self._head_text()
 
     # -- structure ------------------------------------------------------------------------
 
@@ -253,9 +265,48 @@ class AiRegion(Vertical):
         to one line by construction (§9's one-line note discipline, same shape as the panel)."""
         text = " ".join(message.split())
         self._status_is_busy = text in (_("thinking…"), "thinking…")
+        self._status_line = strip_control(text)
+        self._paint_status()
+
+    def _paint_status(self) -> None:
+        """Paint the stored status line clipped to the box it is painted in (AI-4)."""
         line = self.query_one_optional("#region-status", Static)
-        if line is not None:
-            line.update(Text(fit(strip_control(text), 38) if text else "", style="dim"))
+        if line is None:
+            return
+        line.update(Text(fit(self._status_line, self._line_cols(line))
+                         if self._status_line else "", style="dim"))
+
+    def _paint_head(self) -> None:
+        """Paint the mode head clipped to the box it is painted in (AI-4, same rule as the
+        status line: one line, folded, clipped — never wrapped, never grown)."""
+        head = self.query_one_optional("#region-inline-head", Static)
+        if head is None:
+            return
+        source = self._head_line
+        text = source.copy() if isinstance(source, Text) else Text.from_markup(source)
+        # Rich's `Text.truncate` is in-place (it returns None) and cuts by DISPLAY CELLS.
+        text.truncate(self._line_cols(head), overflow="ellipsis")
+        head.update(text)
+
+    def _line_cols(self, line: Static) -> int:
+        """Columns a one-line note may paint: the widget's own usable width, read at paint time.
+
+        AI-4 replaced the literal 38 here. 38 was "40 minus `padding: 0 1`" — true only while
+        the dock was fixed at 40 columns; with the dock at 55–83 the same literal would clip a
+        line the box has room for. Before the first layout there is no box to read, and the
+        floor's usable width (`REGION_MIN_COLS - 2`) is the honest answer; `on_resize` refines it.
+        """
+        width = line.content_region.width
+        return width if width > 0 else REGION_MIN_COLS - 2
+
+    def on_resize(self, event) -> None:
+        # AI-4: the clip follows the box, so a wider dock re-paints the two one-line notes at
+        # their new width instead of keeping a cut made when the dock was narrow. (Every widget's
+        # region is updated by `Screen._refresh_layout` before any of these messages is handled,
+        # so `content_region` here is the NEW width. The `widgets/menubar.py:422` precedent for
+        # the handler shape: re-paint, never re-layout, no super() call — `Widget` has none.)
+        self._paint_status()
+        self._paint_head()
 
     def show_proposal(self, start: tuple[int, int], end: tuple[int, int],
                       old_text: str, new_text: str, instruction: str) -> None:
@@ -264,11 +315,12 @@ class AiRegion(Vertical):
         self._proposal = True
         first, last = start[0] + 1, end[0] + 1
         span = f"{first}" if first == last else f"{first}–{last}"
-        head = self.query_one_optional("#region-inline-head", Static)
-        if head is not None:
-            # short on purpose (38 usable columns): a clipped caption is the very defect this
-            # chunk fixed — every line here is whole or absent.
-            head.update(Text(_("AI review · lines {span}").format(span=span)))
+        # AI-4: the caption is short ON PURPOSE still (a clipped caption is the very defect this
+        # region exists to prevent), but the clip now follows the box: `show_proposal` stores the
+        # line and `_paint_head` cuts it at the region's real usable width, which is 38 columns
+        # at the floor and wider on a wider dock. Every line here is whole or absent.
+        self._head_line = Text(_("AI review · lines {span}").format(span=span))
+        self._paint_head()
         self.set_status(_("a apply · r reject · esc close"))
         diff = self.query_one_optional("#region-diff-lines", Static)
         if diff is not None:
@@ -289,9 +341,8 @@ class AiRegion(Vertical):
 
     def clear_proposal(self) -> None:
         self._proposal = False
-        head = self.query_one_optional("#region-inline-head", Static)
-        if head is not None:
-            head.update(self._head_text())
+        self._head_line = self._head_text()
+        self._paint_head()
         diff = self.query_one_optional("#region-diff-lines", Static)
         if diff is not None:
             diff.update("")
@@ -402,5 +453,5 @@ class AiRegion(Vertical):
         return self._proposal
 
 
-__all__ = ["DIFF_VIEW_ROWS", "MODE_CHAT", "MODE_INLINE", "REGION_COLS",
-           "REGION_INLINE_MIN_ROWS", "AiRegion"]
+__all__ = ["DIFF_VIEW_ROWS", "MODE_CHAT", "MODE_INLINE", "REGION_INLINE_MIN_ROWS",
+           "REGION_MIN_COLS", "AiRegion"]

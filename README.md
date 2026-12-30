@@ -402,9 +402,11 @@ it probes; an offline or empty endpoint falls back to free text with the reason 
 this change, so a first-time clone opens without red underlines.
 
 And §11 Phase B2 opened the **inline edit** door and Phase E gave it its right home: `f5`
-docks one AI region to the RIGHT of the text (`widgets/ai_region.py`, one column of
-`REGION_COLS`, outside the app package like the chat panel so the later IDE port re-uses the
-same class) with two modes — `f5` inline, `f9` chat, same key closes, `esc` closes. The
+docks one AI region to the RIGHT of the text (`widgets/ai_region.py`, a column whose FLOOR is
+`REGION_MIN_COLS` = 40 and whose width is 35 % of the window above it — chunk AI-4, 2026-12-30:
+the bigger the window, the bigger the dock, and the text area beside it still grows too; outside
+the app package like the chat panel, and the IDE ships its own copy rather than importing it —
+owner ruling IDE-AI-1) with two modes — `f5` inline, `f9` chat, same key closes, `esc` closes. The
 instruction composer sends on `ctrl+g` (chunk AI-2, 2026-12-19: `enter` inserts a newline and a
 pasted multiline instruction keeps every line — the old single-line field cut it at the first
 one, silently); the request runs on its own worker through the unchanged

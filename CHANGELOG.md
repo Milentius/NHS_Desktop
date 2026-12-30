@@ -7,6 +7,58 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## AI-4 — the AI docks grow with the window, and the unfocused frame stops going black (2026-12-30)
+
+* **What this is.** Two owner-reported defects, both reproduced headlessly first, both fixed at
+  their source. Full record: `docs/ai-integration.md` §0n and the 2026-12-30 development-notes entry.
+* **Defect A — the dock was fixed-width.** The editor's AI region was `width: 40` and the IDE's AI
+  panel `width: 30`, while the body beside each is `1fr` and absorbed every extra column — the
+  owner's "the left adjusts, the right does not". Both docks are now `width: 35%` with the old
+  figure as `min-width`, and no `max-width`: measured at window 120/160/200/240 the editor dock is
+  41/55/69/83 columns (34.2–34.6 %) and the IDE panel 41/55/69/83, with the text area and the
+  editor column growing too. Where 35 % is narrower than the floor **the min wins** (every window
+  at ≤114 content columns for the editor, ≤85 for the IDE), so the blank-control rule — a control
+  either paints its label whole or does not appear — rests on the same 40/30 it always did, and
+  `RegionLabelsTest`'s sweep grew a 200-column rung to prove it survives growth. The constants are
+  renamed `REGION_MIN_COLS` / `IDE_PANEL_MIN_COLS` (no alias kept); `AI_REGION_MIN_COLS` is still
+  72, `IDE_AI_MIN_COLS` still 70, and every existing floor pin passes with the same numbers.
+* **The follow-on, fixed in the same pass.** Two literals derived from a 40-wide dock would have
+  made the change a regression in disguise: the region's status/head lines clipped at a hardcoded
+  38 ("40 minus padding") and now read the widget's own `content_region.width` and re-clip on
+  resize (a 69-column dock paints a 67-cell line where it painted 38), and `AI_PANEL_MIN_COLS`
+  — exported, read by nothing, claiming 48 columns where the panel's box is 38 — was retargeted to
+  the measured 38 and pinned, rather than enforced as a second decline door.
+* **Defect B — "when I click away, the text and borders turn black".** Root cause is
+  `$border-blurred`, not focus logic: the unfocused `TextArea`/scroll frame AND the
+  `border_title`/`border_subtitle` words riding it went to colour 0 at 8 colours (`theme.py:96`
+  hardcoded `ansi_black`, `:111` `ansi_white` — the invisible end of the palette) and to
+  `#191919` on a `#1e1e1e` ground at truecolour (Textual's own `design.py:416`
+  `surface.darken(0.025)` — a 4-level delta, i.e. invisible). The body text never changed. No
+  widget CSS colour was added (the no-hardcoded-colour guard still passes): the two floor tables
+  now say **`ansi_bright_black`** (colour 8 — grey on both grounds, distinct from the
+  `ansi_magenta`/`ansi_blue` focused frame), and each of the five built-in theme files gained a
+  `variables.border-blurred` in its own palette's direction (`#5a5a5a`, `#6a6a5f`, `#586e75`,
+  `#a8a8a8`, `#93a1a1`).
+* **The theme schema grew one field.** A file's `variables` merge over the whole ANSI dict, so a
+  hex would be a tier lie below 256 colours; `ThemeDefinition` therefore gained **`ansi_variables`**
+  — parsed with `_role_map`'s "malformed → warn, drop that entry, never fatal" posture plus `_note`
+  tolerance, merged last on the ANSI branch only, values restricted to ANSI colour names and style
+  keywords. The module-level tables stay the floor, so a third-party theme cannot resurrect the
+  black frame by silence, and `border-blurred` was deliberately NOT added to `COLOR_ROLES` (it is a
+  variable; that tuple feeds `Theme(...)` kwargs Textual has no field for). §14 holds: the frame,
+  its words and the `:focus` rule still carry the state without hue, and blurred ≠ focused in every
+  theme.
+* **Measured.** Before/after width tables for both apps and focused/blurred cell colours at both
+  tiers are in §0n, all read from `.region`/`render_lines`. Suite: **`Ran 2942 tests in 5059.374s`
+  / `FAILED (failures=2, skipped=1)`** on the roster, and the two failures are `tests/test_editor.py`
+  wall-clock gates (661 ms and 540 ms against Textual's own 500 ms `SLOW_THRESHOLD` on the 5 MB
+  feed) that touch neither a dock nor a theme variable — both **pass standalone** (`Ran 2 tests in
+  27.868s / OK`), and `tests.test_editor` passed as a whole module in a targeted run; the roster
+  already has a recorded `LargeFile` flake of this class (§0k). Baseline was 2913, so the count is
+  **+29** exactly (`test_ai_region` 58 → 72, `test_theme` 29 → 40, `test_ide_ai` 35 → 39), with no
+  test deleted, skipped or weakened. Full receipts, both results verbatim:
+  `~/team/reports/AI-4.md`.
+
 ## W2 — the installer wizard becomes the setup front-end (2026-12-27)
 
 * **What this is.** The pre-install wizard (`tools/wizard.py`) is now a Win98-style centred curses

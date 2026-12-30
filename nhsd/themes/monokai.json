@@ -1,5 +1,5 @@
 {
-  "_note": "Monokai — the familiar editor palette, mapped onto nhsd's semantic roles (§6). The colors map is for 256-colour and truecolour terminals; the ansi map is the explicit 8-colour downgrade, keeping the terminal's own palette like the house themes do.",
+  "_note": "Monokai — the familiar editor palette, mapped onto nhsd's semantic roles (§6). The colors map is for 256-colour and truecolour terminals; the ansi map is the explicit 8-colour downgrade, keeping the terminal's own palette like the house themes do. AI-4 added the two variable maps: `border-blurred` (the unfocused frame) was Textual's `surface.darken(0.025)` — a 4-level delta from #2E2F30, i.e. invisible — and is now a warm mid-grey from this palette's own family, distinct from `$primary` (#66D9EF, the focused frame) and from the ground.",
   "name": "monokai",
   "dark": true,
   "colors": {
@@ -25,5 +25,12 @@
     "background": "default",
     "surface": "default",
     "panel": "default"
+  },
+  "variables": {
+    "border-blurred": "#6a6a5f"
+  },
+  "ansi_variables": {
+    "_note": "AI-4: the same intent as the built-in floor table, stated in the data — colour 8, grey on both grounds, never the invisible end (§14: the frame, its border_title and the :focus rule still carry the state without hue).",
+    "border-blurred": "ansi_bright_black"
   }
 }

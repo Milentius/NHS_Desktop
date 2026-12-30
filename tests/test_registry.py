@@ -164,7 +164,7 @@ class RegistryShapeTest(unittest.TestCase):
         `(72, 20)` — wide enough for `ls -l`/`git status` output not to wrap and tall enough to
         keep a prompt above the scrollback — and §11 Phase B1 sized `editor` for its AI panel,
         which §11 Phase E re-audited for the right-dock: the floor is
-        `AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS` = 72×16 (`REGION_COLS` 40 + §14's 32-wide
+        `AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS` = 72×16 (`REGION_MIN_COLS` 40, the dock's floor, + §14's 32-wide
         window minimum, and the inline body's whole-button-box 13 — AI-2's multiline composer
         +1 — + status/hint + the MENU BAR
         CHUNK's one strip row), and the default meets it EXACTLY — 76×18 pre-strip,

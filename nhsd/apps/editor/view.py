@@ -73,14 +73,15 @@ timeouts land as notifications, never as crashes, and the timeout line names the
 local cause ("model did not respond in time — it may be loading; try again").
 
 §11 Phase E is the region itself: `widgets/ai_region.py` docks RIGHT of the text, ONE column
-(`REGION_COLS`) hosting both modes — f5 inline, f9 chat, same key closes, the other's worker
-cancelled by exact group on a switch. The dock steals COLUMNS, never rows: the text area keeps
-its exact height whatever the region does (the below-dock squeeze this chunk retires), and
-below the floors (`AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS`, §14's 80×24 desktop can always
-dock) opening refuses with one notification and the layout never moves. The blank-control
-rule the E investigation earned: every visible control of the region keeps a readable label
-at every width it can appear at — the button row owns the FULL three-row Button box, and a
-control that cannot show its name is hidden, never clipped (`tests/test_ai_region.py`).
+(`REGION_MIN_COLS` is its FLOOR; since AI-4 the dock is `width: 35%` above that floor, so a
+wider window is a wider dock) hosting both modes — f5 inline, f9 chat, same key closes, the
+other's worker cancelled by exact group on a switch. The dock steals COLUMNS, never rows: the
+text area keeps its exact height whatever the region does (the below-dock squeeze this chunk
+retires), and below the floors (`AI_REGION_MIN_COLS × AI_REGION_MIN_ROWS`, §14's 80×24 desktop
+can always dock) opening refuses with one notification and the layout never moves. The
+blank-control rule the E investigation earned: every visible control of the region keeps a
+readable label at every width it can appear at — the button row owns the FULL three-row Button
+box, and a control that cannot show its name is hidden, never clipped (`tests/test_ai_region.py`).
 
 The MENU BAR CHUNK (2026-12-06) adds the window's one-row strip — `widgets/menubar.py`, the
 shared-widget seat `ai_region.py` established — with `File / Edit / View / AI` as
@@ -172,8 +173,8 @@ from nhsd.widgets.ai_chat import AiChatPanel
 from nhsd.widgets.ai_region import (
     MODE_CHAT,
     MODE_INLINE,
-    REGION_COLS,
     REGION_INLINE_MIN_ROWS,
+    REGION_MIN_COLS,
     AiRegion,
 )
 from nhsd.widgets.dialog import ChoiceScreen, PromptScreen
@@ -258,11 +259,14 @@ CLEAN_MARK = "[green]○ " + _("saved") + "[/green]"
 #
 # The region docks RIGHT of the text: it takes COLUMNS from the editor, never rows (the
 # vertical-squeeze defect this chunk exists to retire). Two floors, both derived, both tested:
-#   * width: `REGION_COLS` (40 — the docked column, sized by the controls it must always show
-#     whole: two 16-column Buttons + margin = 33 ≤ 38 usable) for the region PLUS the window
-#     layer's own content minimum (32, `wm/geometry.MINIMUM_SIZE` — §14's 32×8, imported HERE
-#     as an arithmetic constant by the same no-cycle rule `shell.layout` follows) for the
-#     editor that remains. Below the sum, opening refuses and the layout never moves.
+#   * width: `REGION_MIN_COLS` (40 — the docked column's FLOOR, sized by the controls it must
+#     always show whole: two 16-column Buttons + margin = 33 ≤ 38 usable at the floor) for the
+#     region PLUS the window layer's own content minimum (32, `wm/geometry.MINIMUM_SIZE` — §14's
+#     32×8, imported HERE as an arithmetic constant by the same no-cycle rule `shell.layout`
+#     follows) for the editor that remains. Below the sum, opening refuses and the layout never
+#     moves. AI-4 (2026-12-30) made the dock proportional — `width: 35%` with this figure as its
+#     `min-width` — so the sum is the FLOOR of the window the dock can open in, not its width:
+#     a wider window gets a wider dock and a wider remaining editor.
 #   * height: `REGION_INLINE_MIN_ROWS` (13 since AI-2 — the inline body, including the button
 #     row's FULL three rows: clipping a Button into a one-row band is the blank-control defect,
 #     measured in the E investigation; AI-2's multi-line composer cost +1, named in
@@ -286,7 +290,7 @@ _WM_MIN_COLS = 32
 #: forbids redesigning the geometry system around a new number; this is the editor's own
 #: accounting of its own body rows, and `MENUBAR_ROWS` is imported from the widget that
 #: paints the row, so the promise and the paint cannot drift apart.
-AI_REGION_MIN_COLS = REGION_COLS + _WM_MIN_COLS
+AI_REGION_MIN_COLS = REGION_MIN_COLS + _WM_MIN_COLS
 AI_REGION_MIN_ROWS = REGION_INLINE_MIN_ROWS + 2 + MENUBAR_ROWS
 
 def parse_position(text: str) -> Optional[tuple[int, Optional[int]]]:

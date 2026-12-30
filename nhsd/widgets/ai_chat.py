@@ -56,16 +56,22 @@ from nhsd.widgets.ai_composer import SCROLL_KEY, AiComposer
 
 #: The panel's own usability floor — **its** minimum, separate from the app's (§2: the panel
 #: must decline to appear rather than squeeze or overlay anything already in the window).
-#: 48 columns is the width at which the composer still shows a readable stretch of question
-#: *and* the two labelled buttons plus a one-line note clear their labels; **13 rows** is
-#: every part once, border-box included (identity border 2 + note 1 + composer 4 + answer 3
-#: — its own `border: tall` rows INSIDE the box, viewport ≥1 — + the three-row button row).
-#: AI-2 grew this from 8 (E's blank-control fix, itself 7 → 8): the multi-line composer's +1
-#: and the identity/answer frames' +4, each step documented in docs/ai-integration.md §0k.
-#: The consumer since E is the region's floor check in `apps/editor/view.py`
-#: (`AI_REGION_MIN_ROWS` 16 ≥ 13, the inline body's 13 governing): below it the dock refuses
-#: to open and says *widen or raise the window*.
-AI_PANEL_MIN_COLS = 48
+#: **AI-4 retarget (named, option (a) of the brief): 48 → 38, the measured figure.** 48 was
+#: exported and read by NOTHING (measured at HEAD `4cce158`: only this definition and `__all__`),
+#: and it lied about reality even then: the panel's only consumer since Phase E is `AiRegion`,
+#: whose `REGION_MIN_COLS` (40) carries `padding: 0 1`, so the panel's own box at the dock's floor
+#: is **38 columns** — measured, `panel.region.width == 38` at a 40-column dock. This constant now
+#: states that fact (`REGION_MIN_COLS - 2`) and `tests/test_ai_region.py` pins both the arithmetic
+#: and the measurement (the `_WM_MIN_COLS` CSS↔constant discipline). It is a DOCUMENTED floor, not
+#: an enforced one: the panel has no width door of its own, and the region's floor check is what
+#: declines. **13 rows** is every part once, border-box included (identity border 2 + note 1 +
+#: composer 4 + answer 3 — its own `border: tall` rows INSIDE the box, viewport ≥1 — + the
+#: three-row button row). AI-2 grew the row figure from 8 (E's blank-control fix, itself 7 → 8):
+#: the multi-line composer's +1 and the identity/answer frames' +4, each step documented in
+#: docs/ai-integration.md §0k. The row consumer since E is the region's floor check in
+#: `apps/editor/view.py` (`AI_REGION_MIN_ROWS` 16 ≥ 13, the inline body's 13 governing): below it
+#: the dock refuses to open and says *widen or raise the window*.
+AI_PANEL_MIN_COLS = 38
 AI_PANEL_MIN_ROWS = 13
 
 #: Rows the mounted panel occupies inside the editor's vertical flow — since E this is the

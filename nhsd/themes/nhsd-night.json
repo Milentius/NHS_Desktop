@@ -1,5 +1,5 @@
 {
-  "_note": "nhsd's default. The colors map is what 256-colour and truecolour terminals get; the ansi map is the explicit 8-colour downgrade (§6).",
+  "_note": "nhsd's default. The colors map is what 256-colour and truecolour terminals get; the ansi map is the explicit 8-colour downgrade (§6). AI-4 added the two variable maps: `variables` is the full-colour tier's CSS variables and `ansi_variables` the 8-colour tier's, and both now carry `border-blurred` — the unfocused-frame colour, which was unreadable (colour 0 on this surface, and `surface.darken(0.025)` = #191919 on #1e1e1e above). A mid-grey, clearly off the ground, clearly not `$primary`/`$border` (the focused frame), so the focus change stays visible without hue being the only cue (§14).",
   "name": "nhsd-night",
   "dark": true,
   "colors": {
@@ -25,5 +25,12 @@
     "background": "default",
     "surface": "default",
     "panel": "default"
+  },
+  "variables": {
+    "border-blurred": "#5a5a5a"
+  },
+  "ansi_variables": {
+    "_note": "AI-4: colour 8 is the one ANSI slot that reads as grey on a dark ground AND on a light one, and it is neither ansi_blue ($primary) nor ansi_magenta ($border) — the focused frame stays a colour change, not a disappearance.",
+    "border-blurred": "ansi_bright_black"
   }
 }

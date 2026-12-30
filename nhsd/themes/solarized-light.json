@@ -1,5 +1,5 @@
 {
-  "_note": "Solarized light: base3 ground, base01 ink, the official accents — a light theme that keeps the same role vocabulary as the dark pair (§14: colour never the only cue still holds, the ANSI map marks by the terminal's own names).",
+  "_note": "Solarized light: base3 ground, base01 ink, the official accents — a light theme that keeps the same role vocabulary as the dark pair (§14: colour never the only cue still holds, the ANSI map marks by the terminal's own names). AI-4 added the two variable maps: `border-blurred` (the unfocused frame) was Textual's `surface.darken(0.025)` — a shade off #EEE8D5 nobody can see — and is now base1, the palette's own muted step, distinct from `$primary` (#268BD2, the focused frame).",
   "name": "solarized-light",
   "dark": false,
   "colors": {
@@ -25,5 +25,12 @@
     "background": "default",
     "surface": "default",
     "panel": "default"
+  },
+  "variables": {
+    "border-blurred": "#93a1a1"
+  },
+  "ansi_variables": {
+    "_note": "AI-4: the light tier's old value was ansi_white — the invisible end of the palette on a light ground. Colour 8 is the grey that reads on both grounds, and it is not ansi_blue, which is both $primary and $border here.",
+    "border-blurred": "ansi_bright_black"
   }
 }
