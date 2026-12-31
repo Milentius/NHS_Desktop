@@ -1735,6 +1735,25 @@ the roster flake class §0k already records ("one roster LargeFile miss with a s
 Both results are quoted verbatim, with the commands, in `~/team/reports/AI-4.md` §4 and §6d; no
 threshold was moved to make either one pass.
 
+**Amendment (2026-12-31, BM4) — §0n's renderer discipline has a second consumer, outside the AI
+surfaces.** The BashRC Manager's new pending-changes pane (`apps/bashrc/view.py::_diff_body`) is
+built on the four rules this section established for the in-region diff: no markup string anywhere
+near file content, control-strip per line with **TAB preserved** (`_diff_line` mirrors `_safe_line`
+for exactly the reason §0g recorded — indentation on screen must match the indentation that will be
+applied), a row cap whose tail is counted and named rather than dropped, and the AI-4 clip rule: a
+line is cut to the widget's own box, never to a hard-coded column count, and a resize re-cuts it.
+Nothing was imported (`AiRegion._diff_body` is a method of a specific dock, and `apps/bashrc/` sits
+at §2's three-file cap), so this is a pattern carried across, and the record of it is the
+`architecture/README.md` Later-rulings row plus the 2026-12-31 development-notes entry. Three facts
+the AI case never needed, learned here: **prose wraps and diff lines do not** (a wrapped diff row
+would misrepresent one file line as two), a line inside a `VerticalScroll` must reserve the
+scrollbar's columns **before the bar exists** (measured on 8.2.8: `scrollbar_size_vertical` is 2,
+and a child laid out while its content still fits reports the full width — clipping to that paints
+a line the box then cuts without a marker), and the pre-layout fallback for a clip is the column's
+own CSS `min-width`, pinned equal to the constant (`CHANGES_MIN_COLS`). `widgets/ai_region.py` was
+not modified; no colour literal entered either stylesheet, so the `_HARDCODED_COLOUR` guard still
+passes for both files.
+
 ---
 
 ## 1. What was verified on the box *(historical: pre-install audit, 2026-11-29 morning)*

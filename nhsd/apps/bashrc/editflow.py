@@ -80,10 +80,13 @@ REFUSAL_WRITE = _("The write failed — your file is unchanged.")
 REFUSAL_ABSENT = _("There is no nhsd block in this file — nothing to remove.")
 # BM2's new refusals, same discipline: each names itself and ends in "nothing was changed"
 # where it is true (these all fire BEFORE any write, so it is).
-REFUSAL_BAD_RANGE = _("Select lines in the source view first — nothing was changed.")
+REFUSAL_BAD_RANGE = _(
+    "nhsd edits whole lines only when you direct it to, and no lines were named — hand-edit "
+    "them with Editor, which opens this file for exactly that. Nothing was changed."
+)
 REFUSAL_INSIDE_MANAGED = _(
-    "The nhsd block edits through its own doors (pick a preset, apply, or remove). Select "
-    "your own lines instead. Nothing was changed."
+    "The nhsd block edits through its own doors (pick a preset, apply, or remove). Your own "
+    "lines are edited with Editor, not here. Nothing was changed."
 )
 REFUSAL_FOREIGN = _(
     "Those lines sit inside a foreign NHSD marker block (a TAKEOVER or NHSD-* region), which "
@@ -92,10 +95,6 @@ REFUSAL_FOREIGN = _(
 REFUSAL_UNSAFE_TEMPLATE = _(
     "The prompt template was refused (it carries a shape nhsd never writes: $(), a backtick "
     "or an apostrophe). Nothing was changed."
-)
-REFUSAL_NO_SOURCE = _(
-    "The source view is folded away at this window size — widen the window, or the lines "
-    "cannot be selected. Nothing was changed."
 )
 
 #: Service reason token → the sentence the user gets. Every refusal ends in the same clause on
@@ -134,16 +133,16 @@ STATUS_LABELS = {
 class ScrollReviewScreen(ModalScreen[bool]):
     """The explicit-apply door: the unified diff, the check result, y/enter or n/esc.
 
-    One class answers apply, remove, restore, comment, uncomment and insert because all of
-    them are the same act: candidate text that already passed `bash -n`, shown verbatim
-    against the current file. BM2 ruling C makes this modal the single diff-confirm gate for
-    the USER-line doors too — never skipped in either direction — and `warning_lines` is how
-    the dangerous ones speak: the uncomment warning (re-activating commands) and the
-    last-wins warning (a later PS1 below an insertion) each arrive as an explicit extra line
-    the user must see before `y` means anything. `confirm=False` turns the screen into a
-    read-only viewer (the `Details` door) whose only answer is close — the folded source
-    pane's replacement. Diff lines carry the user's own file text, so every line is
-    control-stripped and markup-escaped before it reaches the screen (§9).
+    One class answers apply, remove and restore because all of them are the same act:
+    candidate text that already passed `bash -n`, shown verbatim against the current file.
+    BM2 ruling C put the user-line doors (comment/uncomment/insert) through this same gate
+    too, and BM4 retired those doors by owner ruling Q1 — the modal keeps the `warning_lines`
+    seam they used, because a direction that must warn before it can be confirmed is a
+    standing feature of the family, not one door's property. `confirm=False` turns the screen
+    into a read-only viewer (the `Details` door) whose only answer is close — since BM4 the
+    ONLY in-app whole-file view, the successor to the deleted source pane. Diff lines carry
+    the user's own file text, so every line is control-stripped and markup-escaped before it
+    reaches the screen (§9).
     """
 
     DEFAULT_CSS = """

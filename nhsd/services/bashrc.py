@@ -94,7 +94,10 @@ AGENT = "nhsd"
 
 #: The namespace of every block id this feature writes. The grammar is generic over
 #: `<block-id>` (a later chunk could manage `nhsd:bashrc:aliases` in the same file); BM1
-#: ships exactly one block.
+#: ships exactly one block. BM4 (2026-12-30) changed nothing about this grammar and shipped
+#: nothing new — it only closed the writer's door on ids the PARSER cannot read (see
+#: `block_lines`), so the generic shape is now one a later chunk can actually rely on. The
+#: aliases/user-section chunk is BM5, booked in `architecture/future-improvements.md` 1.4b.
 BLOCK_NAMESPACE = "nhsd:bashrc:"
 PROMPT_BLOCK = "prompt"
 
@@ -147,6 +150,11 @@ REASON_UNSAFE_TEMPLATE = "unsafe-template"
 # written by `block_lines` — the two shapes separate a block nhsd owns from a block a user
 # copied in, which is exactly the "detectable, never corrected" rule.
 _BLOCK_ID = r"([a-z][a-z0-9._-]{0,31})"
+#: The SAME `_BLOCK_ID` string, anchored whole (BM4 owner ruling, 2026-12-30: the silent-corruption
+#: door in `block_lines` closes structurally). Deliberately built FROM `_BLOCK_ID` rather than
+#: retyped: one spelling of the grammar, so the validator and the parser cannot drift apart (the
+#: BM3 "spelled twice, drift-pinned" lesson — here it is not spelled twice at all).
+_BLOCK_ID_EXACT = re.compile("^" + _BLOCK_ID + "$")
 _MANAGED_HEAD = re.compile(
     "^# BEGIN NHSD MANAGED \\(" + re.escape(BLOCK_NAMESPACE) + _BLOCK_ID
     + r"(?:; managed-by=([A-Za-z0-9._-]{1,32}); sha256=([0-9a-f]{64}))?\)$"
@@ -256,7 +264,23 @@ def compute_hash(lines: Sequence[str]) -> str:
 
 
 def block_lines(block_id: str, body: Sequence[str]) -> list[str]:
-    """The full MANAGED block for a body: header (agent + fresh hash), body, footer."""
+    """The full MANAGED block for a body: header (agent + fresh hash), body, footer.
+
+    BM4 (owner ruling 2026-12-30, the one free fix outside the rulings list): the id is
+    validated against the parser's OWN grammar before a line is built, and an id outside it
+    raises. Until now this formatter wrote any string it was handed, so an illegal name
+    (`My Aliases`, `UPPER`, 33 chars) produced a header `_MANAGED_HEAD` cannot match: the block
+    was invisible to `parse_file`, reported `absent` by `plan_status`, and named in no finding —
+    a silent-corruption door, not a refusal. Refusing HERE (the single writer, not a caller) is
+    what closes it for the next chunk: no caller can produce a block the parser cannot see. The
+    legal character class is UNCHANGED — this refuses only what the parser already could not read.
+    """
+    if not _BLOCK_ID_EXACT.match(block_id):
+        raise ValueError(
+            f"illegal MANAGED block id {block_id!r}: an id is 1-32 characters, opening with "
+            f"[a-z] and continuing with [a-z0-9._-] — nhsd would otherwise write a block marker "
+            f"its own parser cannot read"
+        )
     header = (
         f"# BEGIN NHSD MANAGED ({BLOCK_NAMESPACE}{block_id};"
         f" managed-by={AGENT}; sha256={compute_hash(body)})"
@@ -488,7 +512,13 @@ class Preset:
 
 
 #: The whole v1 style set — five, fixed, compiled in (a preset is a reviewable decision, not
-#: configuration; §13 owns any future "custom prompt" feature).
+#: configuration). BM4 citation fix (2026-12-30, the recon's "Unverified" item): this line used to
+#: point at "§13", but `architecture/future-expansion.md` — §13's verbatim mirror, which the
+#: split-file rule forbids editing — carries no prompt entry at all. The living register for
+#: post-release proposals is `architecture/future-improvements.md`; item 1.4 (the shell-config
+#: editor door) is DELIVERED by BM4 and item 1.4b (user-defined managed sections and aliases, the
+#: "custom prompt" half) is recorded there as BM5 pending, which is where any future work on this
+#: table is booked.
 PRESETS: tuple[Preset, ...] = (
     Preset("plain", "Plain path", r"\w \$ "),
     Preset("userhost", "user@host and path", r"\u@\h:\w \$ "),

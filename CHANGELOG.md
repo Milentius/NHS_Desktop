@@ -7,6 +7,87 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## BM4 — the BashRC Manager loses its file pane (2026-12-31)
+
+* **What this is.** Owner-directed redesign of the BashRC Manager window, chunk BM4 of the
+  BM4/BM5 split (owner rulings Q1/Q2/Q3, 2026-12-30). Full record:
+  `architecture/development-notes.md` 2026-12-31 BM4 entry; briefing recon
+  `~/team/reports/BM4-RECON.md`; builder report `~/team/reports/BM4.md`.
+* **The source pane is gone.** BM2 put a read-only `TextArea` of `~/.bashrc` in the right column
+  so the user could select lines, and three doors existed only to edit that selection. Owner
+  ruling Q1, verbatim: *"let them die, they are not needed, this is what the open in editor is
+  for."* Deleted with it: `action_toggle_comment`, `action_insert_before`, `action_insert_after`,
+  `_insert_anchored`, `_selected_span`, `_source_folded`, `_selection_is_commented`,
+  `_render_source` and its snapshot guard, `on_text_area_selection_changed`, the dynamic
+  Comment/Uncomment label, the `REFUSAL_NO_SOURCE` sentence, the chords `ctrl+g`/`ctrl+f`/`ctrl+o`
+  (the binding table is **six**, not nine), and the `narrow` fold rung that existed to hide the
+  pane. `Details` is now the only in-app whole-file view; the two refusal sentences that told the
+  user to "select lines in the source view" now name `Editor` instead. The service kept its
+  planners and their tokens — the doors went, not the contract.
+* **The Editor door arrived** (future-improvements item 1.4, delivered). `Edit ▸ Open in Editor`,
+  its `Editor` button twin, and the same row in the desktop palette: Files' chain copied verbatim —
+  `open_path_targets()` → the registry's first path-opener → `open_with(id, path)` on a worker —
+  so **no app names another app** (§2): the editor is the target because the registry says so.
+  The dirty-buffer question stays the Editor's own door, measured rather than assumed, and the
+  BashRC window reports only what its own channel told it. **§9 decision: the write boundary is
+  not widened.** `~/.bashrc` is inside it while `files.root` is unset or `$HOME`; point
+  `files.root` elsewhere and the file still *opens* (reads are not confined) but the Editor will
+  refuse to *save* it — so the door names that consequence itself, through `FileService.guard`,
+  instead of letting the user find out later.
+* **The freed column became a pending-changes pane.** "Changes to be applied": a verdict word
+  (`pending` / `nothing pending` / `refused` / `not readable` — a WORD, not a colour, §14), one
+  plain sentence per managed section, and the live unified diff of exactly what Apply would
+  write, built from the same `plan_apply` + `diff_lines` the confirm modal uses and memoised on
+  the facts it reads (measured: 0.03 ms for a real-shaped file, ~15 ms at the service's 256 KiB
+  cap). A refusal paints its named sentence, never a diff. The empty state teaches the flow in
+  four sentences instead of showing a square. The renderer carries `widgets/ai_region.py` §0n's
+  discipline across — no markup near file content, control-strip with **TAB preserved**, a row
+  cap that counts and names its tail, and a clip that reads the widget's own box and re-clips on
+  resize (measured here: a scroll child is laid out at full width until its 2-column scrollbar
+  appears, so the gutter is reserved up front). **Apply is still an explicit step** (owner: *"we
+  should stick with hitting apply as we want to be able to show the changes as we do"*) — the pane
+  previews, it never writes.
+* **The layout got room, and the ladder got shorter.** The tree now reserves **seven** fixed
+  content rows where BM2 reserved fourteen, so the two columns get **11 rows at the (80, 20)
+  floor** (was 4) and **18 at the default (92, 28)** (was 11); the widen banner still exists as
+  the below-floor statement ruling A demands, but at the floor it paints nothing and the presets
+  frame plus both button rows are whole without scrolling. The fold ladder is **two rungs**
+  (`compact`, `tiny`) where BM2 had three. The left column keeps the sections as collapsible
+  `Section` frames (`►`/`▼` — a glyph carries the state, §14; Textual's `Collapsible` with its
+  four chrome rows taken back), the preset list and the builder, and the freed rows went to
+  explanations. A folded frame is a real state, so a highlighted row inside a closed Backups
+  frame is no longer a chosen row — `ctrl+y` opens its chooser instead of acting blind.
+  **Ruling Q2 honoured:** no `[up]`/`[down]` reorder was built and none is promised — there is no
+  ordering concept in the file or the parser, placement is line-anchored, and two adjacent blocks
+  refuse every anchor.
+* **The silent-corruption door closed** (the owner's one free fix). `block_lines` now validates
+  the id against the parser's own grammar before it formats a line, and an id outside it raises
+  naming the id — previously `My Aliases` or a 33-character name wrote a header `parse_file`
+  cannot match, so the block was invisible, reported `absent`, and named in no finding. The
+  validator is compiled **from** `_BLOCK_ID`, so there is one spelling of the grammar and the
+  legal character class is unchanged (BM5 needs it). No view-side name field: that is BM5's door,
+  booked at `future-improvements.md` 1.4b.
+* **Tests.** 63 → **68** view tests, 108 → **114** service tests; the roster came back **Ran 2953
+  tests in 6230.249s / OK (skipped=1)** (idle box, alone, inside tmux,
+  `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`, venv interpreter, 20:58:47 → 22:42:40; zero
+  failures, so neither 5 MB roster timing gate needed a standalone rerun and no threshold was
+  moved). Six tests were
+  deleted by ruling and are each named in the development-notes entry with the clause that killed
+  them; ten were retargeted (each named, none weakened); the equality pins moved by name — the
+  nine-key set → six, the nine-button grid → seven, the nine-label dict → seven, the chordless-row
+  equality +`open_in_editor`, the row-budget rungs. The pane-dependent *behavioural* legs did not
+  simply vanish: the syntax gate is now proven through **Restore** (a surviving door) and pins the
+  documented order — `bash -n` refuses before any diff modal and before any second backup; the
+  foreign-region blacklist is proven through Apply-through-Overwrite and service-side; the
+  "nothing here is an editor" promise is proven structurally (the window mounts no `TextArea` and
+  no `Input`). Both real-pty legs were retargeted: the readiness needle moved from the source pane
+  to the pending diff's own context row, which carries the same off-disk guarantee.
+* **Docs.** `architecture/future-improvements.md` item 1.4 marked delivered and new item 1.4b
+  booked as BM5; two stale `§13` citations in `services/bashrc.py` fixed against the living
+  register; `architecture/README.md`'s Later-rulings map +2 rows (the retired doors, the §0n
+  renderer's second consumer); `docs/ai-integration.md` §0n amended in place, no new section;
+  `README.md` needed nothing (verified: it does not mention this app).
+
 ## AI-4 — the AI docks grow with the window, and the unfocused frame stops going black (2026-12-30)
 
 * **What this is.** Two owner-reported defects, both reproduced headlessly first, both fixed at

@@ -6252,3 +6252,267 @@ exist at HEAD `4cce158` (`find` at the repo root and in `$HOME` returns nothing;
 `.agents/skills/` and `.claude/skills/`, which are skill symlinks, not the standing rules). The
 rules were taken from `architecture.md` §1/§2/§14, `architecture/README.md`'s precedence note and
 this brief instead, and the absence is reported rather than guessed around.
+
+## 2026-12-31 — BM4: the BashRC Manager loses its file pane
+
+Baseline `9026d2a` (branch `testing`, porcelain empty, re-verified before any edit and after the
+last). Briefing authority `~/team/reports/BM4-RECON.md`; owner rulings Q1/Q2/Q3 of 2026-12-30
+arrived with the brief and are quoted verbatim below where they kill something. Chunk BM4 of the
+two BM4/BM5 split (ruling Q3). Desktop-only: `nhsd/app.py` untouched (still exactly 210 lines,
+the guard's cap), no new dependency, **no new file** (§2's `apps/bashrc/` cap stays at three:
+`__init__.py` 105, `view.py` 1963, `editflow.py` 263 lines), no settings field, no schema change,
+no `bashrc.overrides` change, frozen records `00`–`23` untouched, no `git add`/commit/push and no
+`nhs-*` helper. The real `~/.bashrc` is never read or written: every flow runs in a throwaway
+`$HOME`/XDG sandbox, and the two real-`bash`/real-pty legs spawn only through `LauncherService`.
+
+**What the owner saw.** BM2's window spent its right column on a read-only `TextArea` whose only
+job was to be a line-range picker for three doors — Comment/Uncomment, Insert before, Insert after
+— and spent another seven rows on a bottom band holding the presets list beside the builder. The
+arithmetic of that tree reserved **fourteen** fixed content rows, so at the (80, 20) floor the two
+columns got **four**: the widen banner existed to explain the squeeze, and `test_bashrcview.py`
+pinned `floor["main"] == 4` as a fact. The owner's reading, 2026-12-30: the app's point is managed
+sections applied safely, hand-editing arbitrary lines is the Editor's job, and nothing in the
+window shows you what Apply is about to do until you have already pressed it.
+
+**Measured before any edit** (recon re-verified, then re-measured at this HEAD):
+
+- The recon's `file:line` cites were re-checked line by line. **All of them held at `9026d2a`** —
+  `#source` at `view.py:443`, its CSS at `:290` and the fold rule at `:326`, `layout_budget` at
+  `:255`, `initial_focus` at `:554`, `_selected_span` at `:814`, `_render_source` at `:1627`,
+  `Plan` at `bashrc.py:813-834`, `block_lines` at `:258-265`, `default_file()` at `:1185-1187`,
+  `self._path` at `view.py:372`, Files' chain at `files/view.py:830-853`. One drift is mine, not
+  the recon's: `bashrc.py:491` (the `PRESETS` note) is at **`:490-491`** in the recon's numbering
+  and at **`:511-512`** on this tree after BM4's own edits above it — the citation is quoted by
+  text, not by number, everywhere it is used.
+- `TextArea.BINDINGS` on this box's 8.2.8 owns **f6** and **f7**, plus the compound rows
+  `delete,ctrl+d` and `ctrl+y,super+y` — **not f5**, confirming the recon's correction to
+  `view.py:330`'s claim. The f5 `select_word` row is commented out in the framework
+  (`textual/widgets/_text_area.py:336`).
+- **The key situation after the pane is gone was re-derived, not assumed.** Every class the
+  redesigned window mounts was read off its own `BINDINGS` — `Button`, `Checkbox`, `Switch`,
+  `Select`, `OptionList`, `Static`, `Input`, `Vertical`, `Horizontal`, `VerticalScroll`,
+  `Collapsible`, `CollapsibleTitle`, `Screen`, `MenuBar`, `MenuSheet`, `MenuRow`, `MenuChip`,
+  `MenuOverlay`, `ConfirmScreen`, `ChoiceScreen`, `NhsdApp`, `WorkspaceScreen` — with compound
+  rows split on `,`. **None of the six surviving keys (`f7`, `ctrl+d`, `ctrl+l`, `ctrl+y`, `f12`,
+  `ctrl+s`) is bound by any of them.** `ctrl+d` appears in `Input`'s table and no `Input` is
+  mounted here (pinned: `test_nothing_in_the_main_layout_edits_the_file` asserts the window mounts
+  no `TextArea` and no `Input`). So `priority=True` stopped being a necessity; it is kept as the
+  door-answer guarantee, and the pin that asserts it stays exactly as strong (retargeted reason,
+  not relaxed assertion).
+- **The pending-plan cost, measured on this tree** (`plan_apply` + `diff_lines`, in memory, no
+  disk): **0.03 ms** for a real-shaped `~/.bashrc`, **6.3 ms** plan + **8.9 ms** diff = ~15 ms
+  against a 160 KiB fixture, bounded by the service's own 256 KiB read cap. That is the same
+  inline cost `widgets/ai_region.py` already accepts when it builds its review diff, so the pane
+  computes inline and **memoises on the facts the plan reads** (snapshot, load reason, effective
+  preset id+template+label): a note repaint or a highlight that does not move the selection costs
+  nothing. `tests/test_bashrcview.py` pins the memo by behaviour (the pane answers a preset change
+  without a reload).
+- **The dirty-buffer hand-off, measured rather than read** (`~/team/scratch/bm4/probe_measure.py`
+  M1): the first press opens the Editor and hands it the path; with the buffer dirty, the second
+  press raises **the Editor's own** `ChoiceScreen` ("Unsaved changes") in that window's tree, and
+  the BashRC window's note still says only what its own channel reported
+  (`Opening .bashrc in Editor.` / `last_op == "editor"`). Nothing in `apps/bashrc/` duplicates,
+  predicts or re-asks it — the bashrc window neither claims success beyond the dispatch nor
+  invents a failure it cannot see.
+- **The §9 boundary, measured** (same probe, M2): with `files.root` unset the boundary is `$HOME`,
+  `FileService.guard(~/.bashrc)` answers **allowed**, and the door says nothing. With
+  `files.root` pointed elsewhere the verdict is **`outside`** — and the Editor window still opens
+  (reads are not confined, §9 confines *changes*), so the BashRC window writes its own named
+  warning into the notification route at the moment the door is used.
+
+**Built (three surfaces + the owner's one free fix).**
+
+- **2a — the pane dies.** Deleted: `TextArea(id="source")` and its CSS (`#source`,
+  `.narrow #source`, `.narrow #presets`), `_render_source` and its `_shown_snapshot` guard, the
+  no-truncation rule written for it, `on_text_area_selection_changed`, `_refresh_comment_label`,
+  `_selected_span`, `_source_folded`, `_selection_is_commented`, `COMMENT_LABEL`/`UNCOMMENT_LABEL`,
+  `REFUSAL_NO_SOURCE`, and the whole `narrow` rung. Ruling Q1 took the doors with it:
+  `action_toggle_comment`, `action_insert_before`, `action_insert_after`, `_insert_anchored`,
+  `_user_comment`, `_insert`, and the chords `ctrl+g`/`ctrl+f`/`ctrl+o`. **Ruling Q1 verbatim:**
+  *"let them die, they are not needed, this is what the open in editor is for."* `initial_focus`
+  now lands on the preset list (the pane was its only reason). `Details` is kept and is now the
+  only in-app whole-file view; the two sentences that pointed a user at the pane were re-pointed
+  at `Details` and `Editor` — `REFUSAL_BAD_RANGE` and `REFUSAL_INSIDE_MANAGED` in `editflow.py`
+  (named below), and the widen banner's fold list. **No scrolling file view was re-added to the
+  main layout.** The service was NOT trimmed: `plan_user_comment`/`plan_insert_block` keep their
+  shipped contract with their only callers gone (the brief retired the doors, not the planners,
+  and "do not remove things that look unused" governs).
+- **2b — the Editor door.** `action_open_in_editor` is Files' chain copied, not reinvented:
+  `open_path_targets()` → `targets[0][0]` (the registry's answer — **no `"editor"` string anywhere
+  in `apps/bashrc/`**) → `_open_with(app_id, target)` → `run_worker(..., exclusive=False)` →
+  `await self._desktop.open_with(app_id, target)`, the worker rule being P4's (an action may run
+  while the window is going away). Empty targets get the honest note Files already writes
+  (`no registered app opens files yet`); no desktop gets its own named refusal. The door arrives as
+  a button (`#editor`), a menu row (`Edit ▸ Open in Editor`) and a palette row (C3's
+  `palette_actions()` hook, derived from the same menu table — one source, no second list). It was
+  given **no chord**: none was ruled, and a button + menu row + palette row is the window's own
+  three-route rule. The Edit menu survives with exactly this one row, which is also why the menu
+  bar still paints three chips at the floor.
+- **2c — the pending-changes pane.** The right column is now `Changes to be applied`: a verdict
+  WORD (`pending` / `nothing pending` / `refused` / `not readable` / `no preset selected` — §14,
+  a word rather than a colour), one plain sentence per managed section built from the plan the
+  confirm modal will use, and the live unified diff from `bashrc.diff_lines` — the same planner,
+  the same diff, the same `--- current`/`+++ proposed` shape the user confirms. A refusal paints
+  its own named sentence instead of a diff, so the pane never shows a change that Apply would
+  refuse. The empty state teaches the flow in four sentences (pick/build, what appears here, the
+  backup → `bash -n` → confirm → atomic-swap order, and where the file can actually be read or
+  hand-edited). The renderer carries the §0n discipline across: `_diff_line` keeps TAB (the
+  `ai_region` lesson — indentation on screen must match the indentation that will be applied), no
+  markup string ever touches file content, `CHANGES_DIFF_ROWS = 200` caps the tail and **names**
+  what it dropped, and every line clips to the widget's own box (`_cols_of`, re-cut on resize) —
+  including the fact that a `VerticalScroll` child is laid out at the full width until its
+  scrollbar appears, measured at `scrollbar_size_vertical = 2` on 8.2.8, so the reserve is applied
+  before the bar exists. The left column keeps the sections as collapsible `Section` frames
+  (Textual's `Collapsible` with its four chrome rows taken back: `►`/`▼` title, `enter` and click,
+  contents folded by `display: none`), the preset list and the builder, and the freed rows went to
+  explanations rather than to more controls. A folded frame is a real state, so `_shown()` walks
+  the display chain: with the Backups frame closed a highlighted row is **not** a chosen row and
+  `ctrl+y` opens its chooser — the guard BM2 got from a CSS class now comes from the widget tree.
+  **Ruling Q2 verbatim, honoured:** `[up]`/`[down]` reorder is **out** — no ordering concept
+  exists in the file or the parser, placement is line-anchored, two adjacent blocks refuse every
+  anchor, so no reorder control is built and none is promised; sections keep presentation order.
+  **Apply stays explicit** (owner: *"we should stick with hitting apply as we want to be able to
+  show the changes as we do"*) — the pane PREVIEWs, it never writes, and the pipeline is unchanged.
+- **The free fix (owner-approved outside the rulings list).** `block_lines` now validates the id
+  against the parser's own grammar before it formats a line: `_BLOCK_ID_EXACT` is compiled **from
+  the same `_BLOCK_ID` string** (one spelling, so validator and parser cannot drift — the BM3
+  "spelled twice" lesson avoided rather than pinned), and an id outside it raises `ValueError`
+  **naming the id**, in the service, at the single writer. The silent-corruption door is shut:
+  an illegal name can no longer produce a block `parse_file` cannot see. The legal character class
+  is **unchanged** — `aliases`, `my.section`, `my_section`, `my-section` and a 32-char id all still
+  write and read back `intact`, which is what BM5 will need. No view-side name field was built
+  (ruling Q3: that is BM5's).
+
+**Layout, measured before → after** (`layout_budget`, content cells; `test_bashrcview.py` pins
+every rung by equality and `test_the_ladder_folds_before_it_clips` walks the real tree):
+
+| window | content | BM2 fixed rows | BM2 `main` | BM4 fixed rows | BM4 `main` |
+|---|---|---|---|---|---|
+| 80×20 (floor) | 78×17 | 13 (compact) | **4** | 6 | **11** |
+| 92×28 (default) | 90×25 | 14 | **11** | 7 | **18** |
+| 72×16 | 70×14 | 14 | 3 (floor) | 6 | **8** |
+| 42×14 | 40×12 | 14 | 3 (floor) | 6 | **6** |
+
+Columns at the floor: 39 + 39 (BM2: controls 27 + source 51). At the default: 45 + 45. The widen
+banner **still exists and is still correct** — it is the below-floor statement ruling A demanded —
+but the claim it was made for is gone: at the (80, 20) floor it paints **nothing** (`tiny` is
+False, `widen` is absent from the budget), the presets frame and both button rows are whole
+without scrolling, and the fold list it names below the floor shrank to one item (the hint strip)
+from BM2's two, because the builder now folds when the user folds it, not when the window does.
+The ladder is **two rungs where BM2 had three**: `compact` (output echo 2→1) and `tiny` (banner +
+hint strip); `narrow` is deleted, not repurposed.
+
+**Equality pins moved, each by name** (all retargeted, none deleted, none weakened):
+
+- `test_bashrcview.py:139-143` — the exact key set: nine → **six** (`f7`, `ctrl+d`, `ctrl+l`,
+  `ctrl+y`, `f12`, `ctrl+s`). Justification: ruling Q1 deleted three doors; the Editor door was
+  ruled keyless. The `priority` clause in the same test is KEPT and re-reasoned (measured above).
+- `:1001` — `assertEqual(len(buttons), 9)` → **7**. Justification: `#comment`, `#before`, `#after`
+  died with their doors; `#editor` arrived. `Section` titles are `CollapsibleTitle`s, not Buttons,
+  so folding a frame still cannot move this number.
+- `:1029-1035` — the nine-label dict → the **seven**-label dict (`editor: "Editor"` in, the three
+  dead ones out), and the keyed/twin maps retargeted to the six-row table.
+- `:810-811` — the chordless-row equality `{"show_details"} | sheet_only` →
+  `{"show_details", "open_in_editor"} | sheet_only`. Justification: the new row is chordless by
+  ruling and has a button twin, so it joins `twins`, not `SHEET_ONLY`; the guard's actual promise
+  (no affordance is mouse-only) still bites, and the test now also asserts the three Q1 actions are
+  absent from the tables and that the palette rows are exactly these rows.
+- `:1116-1134` — the budget rungs retargeted to the table above, plus new clauses: `lower` is
+  absent from the budget, the floor needs no banner, and 40/46/77 columns budget identically (the
+  proof that no width-only rung survives).
+- `:775-811`'s twins map, `:927`'s ladder, `:1175`'s pty needle set, `:1558`'s widget inventory,
+  `:1636`'s focus source: retargeted as listed below.
+
+**Tests deleted by ruling, each named** (6 of the 63; the rest of the pane-dependent set was
+retargeted, and every underlying promise kept through a surviving door):
+
+| deleted test | ruling that killed it | where its promise lives now |
+|---|---|---|
+| `test_comment_round_trip_and_the_activates_warning` | Q1 (the comment door) | the whole-line comment round trip and the CR-preserving bytes are pinned service-side (`test_bashrc.py::UserLineCommentPlanTest`); the "uncomment ACTIVATES" sentence was the door's own literal and died with it |
+| `test_insert_before_lands_and_warns_about_last_wins` | Q1 (the insert doors) | `plan_insert_block`'s move/anchor/last-wins warnings stay pinned service-side (`test_bashrc.py::InsertPlanTest`) |
+| `test_desynced_pane_refuses_instead_of_misaiming` | Q1 + 2a (no pane, no line-indexed door) | stale-plan safety is pinned by `test_changed_on_disk_refuses_the_write_after_confirming` and `test_bashrc.py::WritePipelineTest` |
+| `test_the_source_view_survives_typing_attempts` | 2a (the widget is gone) | retargeted as `test_nothing_in_the_main_layout_edits_the_file` — structurally stronger: the window mounts no `TextArea`/`Input` at all |
+| `test_keys_answer_while_the_source_view_has_focus` | 2a | retargeted as `test_keys_answer_while_any_child_holds_focus` over the three stops that DO exist |
+| `test_ctrl_s_inserts_nothing_into_the_source_pane` | 2a | retargeted as `test_ctrl_s_is_a_door_and_inserts_nothing_wherever_the_keyboard_is` |
+
+Retargeted, not deleted (10): `test_every_capability_key_is_classic_wire_safe`,
+`test_a_binding_removed_from_the_class_leaves_the_strip`, `test_the_menu_bar_items_are_existing_doors`,
+`test_the_ladder_folds_before_it_clips`, `test_action_buttons_keep_a_readable_label_at_every_size`,
+`test_the_button_labels_are_the_bound_short_keys`, `test_the_changes_pane_and_preview_show_the_truth`
+(was `test_the_source_pane_and_preview_show_the_truth`),
+`test_enter_starts_no_flow_in_app_or_modal` (was `…_never_fires_the_insert_door…`),
+`test_the_bash_gate_still_refuses_a_broken_candidate_before_backup` (was
+`test_uncomment_still_passes_the_bash_gate`; the gate is now proven through **Restore**, which is a
+surviving door — and the leg pins the documented order: `bash -n` refuses **before** any diff
+modal, so no modal appears and no second backup is taken),
+`test_f7_f12_ctrl_d_and_ctrl_l_arrive_on_the_classic_wire` (was `…ctrl_g_and_ctrl_f…`; the readiness
+needle moved from "the seed line in the source pane" to "the seed line as a `diff_lines` CONTEXT
+row", which carries the same off-disk guarantee), and
+`test_the_classic_decoder_names_ctrl_s_for_the_raw_byte` (the mounted-class inventory re-derived).
+Two sentences in `editflow.py` were re-pointed off the dead widget: `REFUSAL_BAD_RANGE` ("Select
+lines in the source view first") and `REFUSAL_INSIDE_MANAGED` ("Select your own lines instead")
+now name `Editor`; both keep the "Nothing was changed" clause the coverage pin requires, and both
+tokens stay in `_REFUSALS` because the service still emits them (`test_every_service_refusal_token_
+has_a_sentence` passes unchanged, which is the point of keeping them).
+
+**New pins (+16 tests).** `test_bashrcview.py` 63 → **68**: the Editor door reaching the registry's
+own opener with this window's path on a real desktop, and refusing by name with no desktop; the
+folded-frame guard; the ►/▼ paint and the two-way fold; the changes pane painting the plan's real
+diff and nothing else; the landed/noop state; the box clip and its resize re-clip; the
+CSS↔`CHANGES_MIN_COLS` drift pin; the Q1 doors' structural absence. `test_bashrc.py` 108 → **114**:
+`BlockIdValidationTest` (6) — every legal spelling still round-trips `intact`, the 1/32-character
+and lead-character boundaries unmoved, the refusal names the id, `render_block` inherits it, the
+planners refuse **before any file write** (bytes and backup dir proven untouched), and a legal
+second id still coexists.
+
+**Suite.** **2953 tests** collected and run on this tree (of-record baseline **2942** at
+`9026d2a`; the delta is **+11 exactly** — `test_bashrc` 108 → 114, `test_bashrcview` 63 → 68, which
+is 16 added against 11 deleted-by-ruling-or-retargeted; nothing left the count without a named
+ruling). The certifying roster run — idle box, alone, inside tmux,
+`env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`, venv interpreter, 20:58:47 → 22:42:40 — came back
+**`Ran 2953 tests in 6230.249s` / `OK (skipped=1)`**, exit 0. The single skip is the of-record one
+(`test_packaging`: "nhsd runs from source here; metadata is not the runtime truth"). **Zero
+failures**, so neither 5 MB roster timing gate needed a standalone rerun and no threshold was
+touched. Targeted runs on the final tree: `tests.test_bashrc` **Ran 114 tests in 0.229s / OK**,
+`tests.test_bashrcview` **Ran 68 tests in 476.805s / OK** (both real-pty
+legs included, run alone), and the guard set `test_architecture` + `test_i18n` + `test_registry` +
+`test_help` + `test_palette` + `test_settings_app` + `test_apps` **Ran 358 tests in 1635.029s / OK**.
+
+**Docs, same chunk.** `architecture/future-improvements.md`: item **1.4 is delivered** (the door,
+its shape, and the settled §9 answer), and the alias/user-section half is booked as new item
+**1.4b — BM5 pending**, with the five writer-contract facts that make it a contract change rather
+than a UI change, so the `bashrc.py:96` promise has a home. Two stale citations in
+`nhsd/services/bashrc.py` were fixed rather than left pointing at a §13 mirror that has no such
+entry (`future-expansion.md` is verbatim and unedited, per the split-file rule): the `PRESETS`
+note's "§13 owns any future custom prompt feature" and the `BLOCK_NAMESPACE` note.
+`architecture/README.md`'s Later-rulings map grew two rows: the BM2 ruling-C doors retired (with
+Q1/Q2/Q3 and the pane), and the §0n diff-renderer pattern's second consumer. `docs/ai-integration.md`
+got **no new section** — one dated amendment at the end of §0n recording that its renderer and clip
+rules now have a consumer outside the AI surfaces, and the three facts BM4 added to them.
+`CHANGELOG.md` one entry. `README.md`: **nothing to change** — verified by grep, the file does not
+mention this app at all (case-insensitive `bashrc` returns zero hits), so there is no sentence
+describing its source view or its doors.
+
+**Refused, and why.** Everything under ruling Q3's boundary: no "Add section" door, no
+`block_body`/`template_is_safe` change, no `bashrc.overrides` schema change, no alias quoting
+story, no view-side name field — BM5's, all of it, and `future-improvements.md` 1.4b now says so
+with the reasons. No reorder control and no ordering promise (Q2). No drag gesture (owner ruling).
+No live/auto-apply (owner ruling). **No fourth file** in `apps/bashrc/` (§2's cap is at 3/3): the
+`Section` widget, the changes pane and the diff renderer all live in `view.py`, and no shared
+diff-renderer module was extracted for two call sites. No new service, no interval, no poll, no
+watcher — the pane recomputes on paint, memoised. `nhsd/app.py` untouched at its 210-line cap.
+The §9 write boundary was **not** widened and no dotfile exception was invented for it.
+`services/files.py`, `apps/editor/`, `apps/files/`, `shell/context.py`, `widgets/ai_region.py`,
+`widgets/menubar.py`, `settings.py`, `tools/wizard.py`, `debian/`, `pyproject.toml`, `install.sh`,
+`start_nhsd.sh`, `docs/img/` and the frozen records `00`–`23` are all untouched.
+
+**Recorded, not worked around.** Three things the brief asserted that this tree does not do:
+(1) the brief's §2b "if it costs nothing, the palette row family" — the window had **no**
+`palette_actions()` hook before BM4, so adding one is not free; it was built anyway (six lines,
+derived from the existing menu table) and is pinned, and the Start-menu/palette *app* row for
+"open my shell config" that item 1.4 also names was **not** built — it is a second door to the
+same act, outside the three surfaces the brief listed, and it is recorded here rather than
+invented. (2) The brief's §2a hint that deleting the pane might free the keys outright: measured,
+it does not *require* dropping `priority`, and the existing pin against dropping it was kept.
+(3) The recon's `apps/files/view.py:1210` cite is not an open-with site at this HEAD (it is the
+copy/move prompt); the live chain is `:830-853`, which is what was copied.

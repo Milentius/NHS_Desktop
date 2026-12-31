@@ -528,6 +528,111 @@ class WritePipelineTest(XDGTestCase):
         self.assertEqual(path.read_text(), "live\n")
 
 
+class BlockIdValidationTest(XDGTestCase):
+    """BM4's one free fix (owner ruling 2026-12-30): the writer refuses an unparseable block id.
+
+    `block_lines` used to format ANY string it was handed, so an out-of-grammar name wrote a
+    header `parse_file` cannot match: the block was invisible, `plan_status` answered `absent`,
+    no finding was raised, and the next Apply appended a second orphan-looking region. Silence
+    is the one answer this service is not allowed. The refusal lives in the single writer, so no
+    caller — including the section-naming door BM5 will add — can reopen the hole.
+
+    The character class is UNCHANGED by this: the validator is built from the parser's own
+    `_BLOCK_ID`, so what was legal stays legal and only what the parser already could not read
+    is now refused out loud (widening or narrowing it would be a different ruling).
+    """
+
+    def file(self) -> Path:
+        return self.home / ".bashrc"
+
+    # -- the legal class, exactly as the grammar spells it ------------------------------------------
+
+    def test_every_legal_spelling_still_writes_and_reads_back(self):
+        legal = ("prompt", "a", "aliases", "my.section", "my_section", "my-section",
+                 "z" * 32, "a0", "x.-")
+        for block_id in legal:
+            with self.subTest(block_id=block_id):
+                block = bashrc.block_lines(block_id, ["PS1='x'"])
+                parsed = bashrc.parse_file("\n".join(block) + "\n")
+                self.assertEqual(parsed.findings, ())
+                self.assertIsNotNone(parsed.block(block_id))
+                self.assertTrue(parsed.block(block_id).intact)
+                self.assertEqual(bashrc.plan_status("\n".join(block) + "\n", block_id), "intact")
+
+    def test_the_single_character_class_boundaries_are_untouched(self):
+        """1 and 32 characters in, 33 out; lowercase lead only; the punctuation set exactly."""
+        self.assertTrue(bashrc.block_lines("a", ["x"]))
+        self.assertTrue(bashrc.block_lines("z" * 32, ["x"]))
+        for too_long in ("z" * 33,):
+            with self.assertRaises(ValueError):
+                bashrc.block_lines(too_long, ["x"])
+        for lead in ("9lives", "-lead", ".lead", "_lead"):
+            with self.subTest(lead=lead):
+                with self.assertRaises(ValueError):
+                    bashrc.block_lines(lead, ["x"])
+        for body in ("a1._-",):
+            self.assertTrue(bashrc.block_lines(body, ["x"]))
+        for bad in ("a b", "a/b", "a;b", "a=b", "A", "Abc", "UPPER", "", "nhsd:bashrc:prompt"):
+            with self.subTest(block_id=bad):
+                with self.assertRaises(ValueError):
+                    bashrc.block_lines(bad, ["x"])
+
+    # -- the refusal names the id, and nothing is written -------------------------------------------
+
+    def test_the_refusal_names_the_id(self):
+        with self.assertRaises(ValueError) as caught:
+            bashrc.block_lines("My Aliases", ["PS1='x'"])
+        message = str(caught.exception)
+        self.assertIn("My Aliases", message, f"the refusal does not name the id: {message!r}")
+        self.assertIn("block id", message)
+
+    def test_render_block_inherits_the_refusal_from_the_single_writer(self):
+        """`render_block` is the single writer of blocks; it must not bypass the door."""
+        with self.assertRaises(ValueError) as caught:
+            bashrc.render_block("UPPER", bashrc.PRESETS[0])
+        self.assertIn("UPPER", str(caught.exception))
+
+    def test_an_illegal_id_is_refused_before_any_file_write(self):
+        """The owner's condition, proven on the filesystem: raise first, bytes and backups after.
+
+        The planner reaches the writer while building its candidate, so an illegal id never even
+        returns a Plan — and the point of this test is that the file it would have written is
+        byte-identical and the backup directory was never created.
+        """
+        path = self.file()
+        path.write_text("original\n", encoding="utf-8")
+        before = path.read_bytes()
+        backups = self.env_root / "backups"
+        for call in (
+            lambda: bashrc.plan_apply("original\n", "plain", "My Aliases"),
+            lambda: bashrc.plan_apply(None, "plain", "My Aliases"),  # the create path too
+            lambda: bashrc.plan_insert_block("original\n", 0, preset_id="plain",
+                                             block_id="My Aliases"),
+            lambda: bashrc.render_block("My Aliases", bashrc.PRESETS[0]),
+        ):
+            with self.assertRaises(ValueError):
+                call()
+            self.assertEqual(path.read_bytes(), before, "an illegal id reached the file")
+            self.assertFalse(backups.exists(), "an illegal id reached the backup dir")
+
+    def test_a_legal_second_id_still_coexists(self):
+        """Not a widening: the grammar always allowed this, and the refusal must not eat it."""
+        first = bashrc.render_block("prompt", bashrc.PRESETS[0])
+        second = bashrc.render_block("aliases", bashrc.PRESETS[1])
+        text = "\n".join(first) + "\n" + "\n".join(second) + "\n"
+        parsed = bashrc.parse_file(text)
+        self.assertEqual(parsed.findings, ())
+        self.assertFalse(parsed.blocked)
+        self.assertTrue(parsed.block("prompt").intact)
+        self.assertTrue(parsed.block("aliases").intact)
+        plan = bashrc.plan_apply(text, "color", "prompt")
+        self.assertTrue(plan.ok)
+        self.assertEqual(plan.action, "replace")
+        self.assertIn("prompt preset: color", plan.candidate)      # prompt replaced
+        self.assertIn("prompt preset: userhost", plan.candidate)   # aliases untouched, verbatim
+        self.assertIn("\n".join(second), plan.candidate)
+
+
 class CommentRewordMigrationTest(unittest.TestCase):
     """BM2 ruling C: the promise text changed; BM1-era blocks must survive that honestly.
 

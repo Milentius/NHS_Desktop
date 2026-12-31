@@ -75,7 +75,7 @@ down/restart actions.
 desktop's own privilege can actually do — refusals print the command (P17 precedent), no
 elevation is invented.
 
-### 1.4 bashrc editor — PROPOSED
+### 1.4 bashrc editor — **DELIVERED 2026-12-31 by BM4** (captured 2026-12-03)
 **What.** An editor route to the shell config: open `~/.bashrc` (and family), plus an
 **"open my shell config"** shortcut (palette line and/or Start-menu row).
 **Why it matters for an SBC desktop.** Owner explicitly enthusiastic — in his words, *"the kind
@@ -87,6 +87,65 @@ at one known file.
 (P14's open-with door).
 **Constraints.** Design question to settle when scheduled, not now: a dotfile at `$HOME` root
 against the file-boundary/save rules (§9 confinement — `save_document` is atomic and confined).
+
+**2026-12-31 — delivered by BM4, and the settled answer to the open question is recorded here.**
+The door ships **inside the BashRC Manager window**, not as a Start-menu row: `Edit ▸ Open in
+Editor`, its button twin `Editor`, and the same row in the desktop palette (C3's context hook).
+It is Files' chain verbatim — `DesktopContext.open_path_targets()` → the registry's first
+`accepts_path` entry → `open_with(app_id, path)` on a worker (`apps/bashrc/view.py`,
+`action_open_in_editor`) — so **no app names another app** (§2): today the registry answers
+`editor`, and a future re-ordering changes the target without touching this code. The path is
+`bashrc.default_file()`, which the window already holds. The owner ruled the door
+**keyless** — BM4 deleted three chords (`ctrl+g`, `ctrl+f`, `ctrl+o`) with the user-line doors
+ruling Q1 retired, and said *"this is what the open in editor is for"*, so the door inherits
+those jobs rather than a key.
+
+**The §9 confinement question, decided: the boundary is NOT widened.** `~/.bashrc` sits inside
+the desktop's write boundary while `files.root` is unset or `$HOME` (the shipped default), so the
+Editor can open *and* save it. A user who points `files.root` elsewhere gets the asymmetric
+truth: reads are not confined (§9 confines *changes*), so the file **opens**, and the Editor's own
+`save_document` then **refuses** it. BM4 does not special-case a dotfile, does not add a
+bashrc-shaped hole in `paths.confine`, and does not pretend the door is a save door: the window
+states the consequence as its own named warning at the moment the door is used (`_boundary_warning`,
+measured through `FileService.guard` — one boundary implementation, never a second copy). The
+record is `architecture/development-notes.md` 2026-12-31 BM4; the dirty-buffer half of the
+hand-off stays the Editor's own door (its "Unsaved changes" `ChoiceScreen`), which the BashRC
+window neither duplicates nor predicts. Item retired per §4's marking convention; the entry above
+stays as the proposal it was.
+
+### 1.4b BashRC user-defined managed sections and aliases — **PROPOSED, BM5 pending** (owner ruling Q3, 2026-12-30)
+**What.** Let the user name a managed section (`aliases`, `profile-extra`) and have nhsd write a
+second hash-tracked MANAGED block for it — the aliases case the service grammar has advertised
+since BM1 (`nhsd/services/bashrc.py`'s `BLOCK_NAMESPACE` note: *"a later chunk could manage
+`nhsd:bashrc:aliases` in the same file"*).
+**Why it matters.** The owner's stated direction: the app's point is managed sections applied
+safely, and `~/.bash_aliases`-style content is the obvious second family. BM4 redesigned the
+window (file pane → pending-changes pane, the Editor door) and explicitly deferred this.
+**Size.** Medium, and **not** a UI chunk. The owner ruled it out of BM4 because it needs a
+**writer-contract change** — what "managed" means when the body is not a prompt:
+- `render_block` is the single writer and always calls `block_body(preset)`, whose only content
+  line is `PS1='<template>'` under a header that literally says `prompt preset:`; there is no
+  renderer that emits a non-`PS1=` line and no body parameter anywhere.
+- `template_is_safe` refuses the apostrophe `alias name='command'` requires, and the double-quoted
+  spelling passes the gate but still lands as a `PS1=` assignment — so alias quoting needs a
+  decided story, not a workaround.
+- `bashrc.overrides` is `dict[str, str]` keyed by the **five shipped preset ids** with a seven-pair
+  value grammar; it cannot carry a section name, a block id or a row list, and both consumers
+  refuse foreign keys by name (`settings._bashrc_overrides`, `BashrcView._load_saved_overrides`).
+  A new field moves `test_settings_app.py`'s equality pin and the wizard schema mirror.
+- Presentation assumes one block: the status line, `STATUS_LABELS`, `_active_preset_index` and the
+  refusal suffix all read `PROMPT_BLOCK`. BM4 left the section LIST as a tuple
+  (`view.MANAGED_SECTIONS`) so BM5 adds a row instead of rewriting the pane.
+**Already true, so BM5 does not need to ask.** The marker grammar is generic (a character class,
+not a whitelist), two distinct ids coexist and each acts alone, and — since BM4's one free fix —
+`block_lines` **refuses an id the parser cannot read**, naming it, before any write. That door
+was the precondition for letting a user type a name; it is closed and pinned
+(`tests/test_bashrc.py::BlockIdValidationTest`).
+**Constraints.** No reorder control and no ordering promise (owner ruling Q2, 2026-12-30: there is
+no ordering concept in the file or the parser — placement is line-anchored, and two adjacent
+blocks refuse every anchor). Sections keep a stable presentation order. No drag gestures (owner
+ruling, BM4 and BM5 alike). **NEEDS-OWNER-INPUT**: the section-body vocabulary (which generated
+lines nhsd may write), the quoting story for alias values, and the config schema for sections.
 
 ### 1.5 Package manager: make it *do* things — PROPOSED
 **What.** P17 exists and is read-mostly; the gap is action: **`update`/`upgrade` with streamed
