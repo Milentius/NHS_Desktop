@@ -7,6 +7,52 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## BM4-FIX — the BashRC Manager's button rows stop inflating, and the stray rule above each frame goes (2026-12-31)
+
+* **What this is.** The correction of BM4's layout section, from the owner's screenshots of
+  2026-12-31. Full record: `architecture/development-notes.md` 2026-12-31 BM4-FIX entry; builder
+  report `~/team/reports/BM4-FIX.md`; the section it fixes is `~/team/reports/BM4.md` §6.
+* **D1 — the action rows were eating the column.** `#row-ops1` and `#row-ops2` had no height rule, so
+  they carried Textual's container default `height: 1fr` and absorbed every spare row: measured in the
+  real desktop at window heights 28/40/46 they were **1+1, 5+5 and 8+8 rows tall** while the frames
+  stayed at their natural height, with the buttons anchored to the top of their own inflated boxes —
+  the owner's "flapping in the ether". Both rows are now `height: auto`, and the rest of the column
+  was audited rather than assumed: all six direct children of `#controls` state `height: auto`, pinned
+  so the next group added there without a height rule fails a test instead of inflating.
+* **D2 — the stray rule, and the separation it stood for.** `Collapsible` ships
+  `border-top: hkey $background` plus an `&:ansi` variant, and BM4's `Section { border: none; }`
+  outranked only the first: at the 8-colour tier — what `$TERM=xterm` detects on this box, and the tier
+  in the screenshots — the rule painted a line of ▔ above every frame and charged it a row.
+  `!important` is what kills it, BM1a's cure for the same fight with the same `:ansi` rules, because a
+  pseudo-class cannot be out-argued by specificity. The separation it accidentally provided is replaced
+  by a deliberate one: exactly one blank row above every frame except the first. Margin, not a painted
+  edge, so no colour, token or theme branch is involved.
+* **The lesson, pinned.** BM4's ladder legs asserted at the FLOOR and asked PRESENCE; a `1fr` defect is
+  invisible there, because an over-full column has no slack to absorb. **Height pins belong at the
+  large end.** The new legs measure at 120 columns and window heights 28/40/46, in a bare mount and in
+  the real desktop through the WM's own resize door, and seven of the eight were run against the
+  unfixed tree first — **32 failures**, quoted verbatim in the development-notes entry — before passing
+  on the fixed one.
+* **Nothing else moved.** No door, no key, no widget, no service, no row-budget change: three CSS
+  declarations plus the two docstring sentences they made stale. The six-key set, the seven-button
+  grid, the label dict, the chordless rows and the budget rungs pass UNCHANGED (`git diff` on the test
+  module shows zero deleted lines), and the Editor key stays unbound by owner ruling. One cost is
+  stated rather than hidden: the gap gives the column back one row of what the frames' rule rows used
+  to take, and re-measuring the floor surfaced that BM4's "`Update` on screen at the (80, 20) floor"
+  held only for a bare mount at the non-ANSI tier — in the real desktop `Update` was already two rows
+  below the edge before this chunk and is one after. `view.py`'s own docs say so; the delivered BM4
+  report stays as history and the correction lives here.
+* **Tests.** `test_bashrcview.py` 68 → **76** (+8; no existing test edited, renamed, deleted or
+  relaxed). Targeted alone: `test_bashrc` **114 OK** (0.230 s), `test_bashrcview` **76 OK**
+  (567.923 s, both real-pty legs included), guard set **358 OK** (1589.413 s — BM4's number unchanged).
+  Roster: the first certifying run came back **`Ran 2961 tests in 7737.616s` / `FAILED (failures=2,
+  skipped=1)`** — two `wait_until(…, timeout=8)` timing gates in `test_ai_region.py::RegionModesTest`,
+  a module that runs 4th in discovery (before this chunk's 11th) and never touches bashrc, both of
+  which pass standalone (**`Ran 6 tests in 38.877s / OK`**, whole module **`Ran 72 tests in 640.158s /
+  OK`**) and neither of which is one of the two known 5 MB gates; the same settled tree re-run alone
+  then came back **`Ran 2961 tests in 6302.137s` / `OK (skipped=1)`**, exit 0, idle box, inside tmux,
+  env trio stripped, zero failures and no threshold moved. Both runs are recorded.
+
 ## BM4 — the BashRC Manager loses its file pane (2026-12-31)
 
 * **What this is.** Owner-directed redesign of the BashRC Manager window, chunk BM4 of the

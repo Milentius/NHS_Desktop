@@ -6516,3 +6516,217 @@ invented. (2) The brief's §2a hint that deleting the pane might free the keys o
 it does not *require* dropping `priority`, and the existing pin against dropping it was kept.
 (3) The recon's `apps/files/view.py:1210` cite is not an open-with site at this HEAD (it is the
 copy/move prompt); the live chain is `:830-853`, which is what was copied.
+
+## 2026-12-31 — BM4-FIX: the BashRC Manager's button rows stop inflating, and the stray rule above each frame goes
+
+Baseline `9bb1e8f5` (branch `testing`, porcelain EMPTY before the first edit and re-verified after the
+last; `9bb1e8f` is the landed BM4 commit, the one this chunk corrects). Suite of record at this commit:
+**2953 OK (skipped=1), 6230.249 s** (BM4's own certifying run). Chunk **BM4-FIX** — owner screenshots
+2026-12-31 plus the coordinator's measurements; it corrects `~/team/reports/BM4.md` §6, the layout
+section BM4 shipped. Desktop-only: `nhsd/app.py` untouched (still exactly 210 lines), no new
+dependency, **no new file** (§2's `apps/bashrc/` cap stays at three: `__init__.py` 106, `view.py`
+**2008**, `editflow.py` 263), no settings field, no schema change, no service change, **no new binding**
+(the owner ruled the Editor key stays unbound — booked for a later chunk, no chord invented here),
+frozen records `00`–`23` untouched, no `git add`/commit/push and no `nhs-*` helper. Two repo files
+carry the change: `nhsd/apps/bashrc/view.py` (three CSS declarations + the two docstring sentences
+they made stale) and `tests/test_bashrcview.py` (new pins only — `git diff` on that file shows
+**zero deleted lines**, so nothing existing was edited, renamed, deleted or relaxed).
+
+**What the owner saw.** Two things, both in the left column. (1) The two action rows — Apply/Remove/
+Reload and Restore/Details/Editor — *"flapping in the ether"*: as the window grew the rows grew with
+it, and the buttons, anchored to the top of their own boxes, drifted further apart. (2) A stray
+coloured rule above every frame, read as clutter — and also the only thing separating the frames,
+though nobody had decided it.
+
+**Measured before any edit, from live `.region`/`.styles` values (not read off the CSS).**
+
+- **D1 — the button rows absorb all the slack.** `Horizontal` ships `height: 1fr`
+  (`textual/containers.py:163-168`, read on this box's 8.2.8), and `#row-ops1`/`#row-ops2` were the
+  ONLY direct children of `#controls` with no height rule of their own — every `Section` states
+  `height: auto` in its own `DEFAULT_CSS`. Real desktop, theme `nhsd-night` (`ansi=True`), window 120
+  columns: at heights **28 / 40 / 46** the two rows measured **1+1, 5+5 and 8+8 rows tall** — the
+  brief's figures exactly — while the four frames stayed at their natural 8/8/2/2. `#apply` sat at
+  y=15 inside a row spanning 15..19, i.e. pinned to the top of its own inflated box.
+- **The same claim has different numbers in a bare mount**, and that matters: bare `App` screens of
+  120×28/40/46 inflate to **2+3, 8+9, 11+12**, because there the frames cost no rule row and the WM
+  charges no chrome. Both harnesses are pinned so neither figure can be quoted without its environment.
+- **D2 — the stray rule survives, and only at the tier the owner lives on.** `Collapsible` ships
+  `border-top: hkey $background` (`_collapsible.py:111`) and `&:ansi { border-top: hkey ansi_blue }`
+  (`:123`). On the unfixed tree BM4's `Section { border: none; }` beat the FIRST and lost the SECOND:
+
+  | tier | how reached | computed `border_top` | spacing | region/content | rule painted |
+  |---|---|---|---|---|---|
+  | full colour | `NhsdApp` + `color_system="truecolor"` | `('', Color(0, 255, 0))` | 0 | 7/7 | none |
+  | 8 colour | `NhsdApp` + `color_system="standard"` | `('hkey', Color(0, 0, 128, ansi=4))` | **1** | 8/7 | **row 0, all four frames** |
+  | bare `App` | Textual default theme | `('', Color(0, 255, 0))` | 0 | 7/7 | none |
+
+  `hkey` draws U+2594 ▔ (`_border.py` `BORDER_CHARS["hkey"]`), so the "yellow line" is a row of half
+  blocks in the theme's blue, one row above each title, and it charges that row to the layout. The
+  `CollapsibleTitle` itself carried no border at any tier — the line was drawn by the **`Section`**.
+  So the brief's "does NOT beat it" is true at the ANSI tier, which is what `$TERM=xterm` detects on
+  this box and the tier in the screenshots; a bare mount cannot see the defect at all, which is why
+  BM4's own probes never caught it and why the new pins run on the real desktop with the tier forced.
+- **Why specificity could never have won.** `Collapsible:ansi` is a type selector plus a pseudo-class;
+  `Section` is a bare type selector, and even `BashrcView Section` is only two type selectors. A
+  pseudo-class outranks those outright, so stylesheet order never gets a vote. This is BM1a's exact
+  finding for the `Button:ansi` borders (`~/team/reports/BM1a-report.md`, deviation 3: "an unimportant
+  ID rule cannot outrank them"), and it is why the cure is weight.
+
+**Fixed — three CSS declarations, nothing else.**
+
+- `BashrcView #row-ops1, BashrcView #row-ops2 { height: auto; }` (`view.py:412`). One row of buttons is
+  one row tall; the leftover goes back to the scroll, which is what a `VerticalScroll` is for.
+- `Section { border: none !important; }` (`:361`) — BM1a's cure, applied to the same disease.
+- `Section { margin-top: 1; }` + `Section:first-child { margin-top: 0; }` (`:362-366`) — the deliberate,
+  even replacement for the accidental rule: exactly one blank row above every frame except the first,
+  which is the top of the scroll and gets nothing. Margin rather than a painted edge, so the gap
+  introduces no colour, no token and no theme branch (the brief's "theme-token colours only" is
+  satisfied by not introducing a colour at all), and because it sits outside the box,
+  `region.height == content_region.height` stays checkable as proof no row is charged.
+
+**The D1 audit, done rather than assumed.** Every direct child of `#controls` was enumerated live:
+`#section-presets`, `#row-ops1`, `#row-ops2`, `#section-builder`, `#section-blocks`,
+`#section-backups`. Four `Section`s already stated `height: auto`; the two `Horizontal`s carried
+`Unit.FRACTION`. Nothing else in the column inherits the default — `#builder` and its four rows,
+`#presets`, `#backups`, `Section > Contents` and the Statics each state a height or are `Static`
+(`height: auto` by default). The audit is now a permanent pin, so the next group added there without a
+height rule fails a test instead of inflating.
+
+**Layout, measured before → after** (real desktop, `nhsd-night`, ANSI tier, window 120 columns;
+every number read from `.region`):
+
+| window | `#controls` rows | ops1 / ops2 before | after | pitch before | after | frame region/content before | after | rule rows before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| 120×28 | 18 | 1 / 1 | **1 / 1** | 1 | **1** | 8/7 · 8/7 · 2/1 · 2/1 | **7/7 · 7/7 · 1/1 · 1/1** | **[0] ×4** | **none** |
+| 120×40 | 30 | 5 / 5 | **1 / 1** | 5 | **1** | same | same | **[0] ×4** | **none** |
+| 120×46 | 36 | 8 / 8 | **1 / 1** | 8 | **1** | same | same | **[0] ×4** | **none** |
+| 80×20 (floor) | 11 | 1 / 1 | **1 / 1** | 1 | **1** | same | same | **[0] ×4** | **none** |
+
+Bare mounts at 120×28/40/46: rows **2/3, 8/9, 11/12 → 1/1 at every size**, pitch 2/8/11 → **1**, all
+six direct children reporting `Unit.AUTO`. The gap between adjacent groups of `#controls` is now
+exactly 1 row above each frame and 0 above each button row, at every height and at both tiers.
+
+**One deliberate cost, stated rather than hidden.** The gap spends rows and killing the rule gives
+some back, so the column's content height moved — and re-measuring the floor is what surfaced that
+BM4 §6's on-screen claim was already half-wrong:
+
+| harness | viewport | column content before → after | max_scroll_y before → after | `Update` at the floor |
+|---|---|---|---|---|
+| real desktop, window 80×20 | y=7..17 (11 rows) | 22 → **21** | 11 → **10** | **two** rows below the edge before, **one** after |
+| bare mount (78, 17) | y=3..13 (11 rows) | 18 → **21** | 7 → **10** | whole before, **one** row below after |
+
+In the desktop the fix is net-positive: four rule rows deleted, three margin rows added, the column
+shrinks by a row and `Update` comes one row closer. In the bare non-ANSI mount the frames never had
+rule rows, so the gap is pure cost. BM4's "`Update` on screen at the (80, 20) floor" held only for
+that bare mount, and `view.py` said it in two places (the module docstring's row-budget paragraph and
+the `#presets` CSS comment); **both are corrected on this landing**, and the delivered
+`~/team/reports/BM4.md` §6 on-screen table is left as history with the correction carried here, per
+the dated-journal rule. BM4's §6 **table** in this file needed no amendment: it is `layout_budget`
+arithmetic (`main` 11 at the floor, 18 at the default), and this chunk moved no fixed row, so every
+number in it still holds.
+
+**Pinned (+8 tests; nothing edited, renamed, deleted or relaxed).** `tests/test_bashrcview.py`
+68 → **76**.
+
+- `BareMountTest.test_the_button_rows_never_absorb_the_slack` — acceptance 1: at (120, 28/40/46) each
+  row `region.height == 1`, `styles.height.unit is AUTO`, the rows adjacent, the pitch the same number
+  at all three sizes, every button one row inside its own row.
+- `BareMountTest.test_no_direct_child_of_the_controls_column_is_flexible` — the audit as a gate: six
+  children, each `Unit.AUTO`, at the floor and above, with the child count pinned so a new group
+  forces the audit to be re-run.
+- `BareMountTest.test_the_controls_column_fits_or_reports_its_overflow` — acceptance 3: at (78, 17),
+  (80, 20) and (120, 28), either every direct child is whole inside the viewport, or the column shows
+  its bar, has `max_scroll_y > 0`, its `virtual_size` agrees, and scrolling to the end brings the LAST
+  group whole while the top position keeps the FIRST whole. Nothing cut with no way to reach it.
+- `SectionChromeStandardTest` / `SectionChromeTruecolorTest` — acceptance 2, on the **real desktop**
+  with `theme.color_system` forced (the `tests/test_ai_region.py::RegionCaseBase` shape), because the
+  surviving rule is an `:ansi` rule a bare `App` never matches. Each asserts the computed edge,
+  `assertFalse(styles.border)`, zero border spacing, `region.height == content_region.height`, and the
+  PAINT of the frame's own box **and** its `CollapsibleTitle`. Plus the even-gap legs at window heights
+  28/40/46, and `test_the_button_rows_stay_one_row_as_the_window_grows` driving the same D1 claims
+  through the WM's own `apply_desired`. Two module-level helpers came with them: `RULE_GLYPHS` (the
+  only two glyphs `hkey` can draw) and `rule_lines(widget)` (which rows of a widget's own box carry one).
+- **The paint pin is on the frame, not only the title, and that is the point.** The surviving rule was
+  drawn by the `Section` one row ABOVE its title, so a title-only render — the shape the brief
+  suggests — passes on the unfixed tree while the line is still on screen. Both renders are pinned.
+- **The pins discriminate.** Seven of the eight legs were run against the UNFIXED `view.py` (`git
+  stash push -- nhsd/apps/bashrc/view.py`, then `stash pop`, byte-identical on restore): **`Ran 7
+  tests in 65.155s … FAILED (failures=32)`**, then **8/8 OK** on the fixed tree. Verbatim, the three
+  families: `AssertionError: 2 != 1 : #row-ops1 absorbed 2 rows at (120, 28)` (…`8 != 1` at 40,
+  `11 != 1` at 46, `5 != 1`/`8 != 1` through the WM); `<Unit.FRACTION: 2> != <Unit.AUTO: 8> : #row-ops1
+  carries 1fr and absorbs slack`; `'hkey' not found in ('', 'none') : section-presets carries a top
+  rule: ('hkey', Color(0, 0, 128, ansi=4))` (all four frames), and `0 != 1 : uneven spacing:
+  section-builder sits 0 rows below row-ops2`. The full-colour no-rule leg passed pre-fix and is kept
+  anyway — that asymmetry IS the finding, and the claim is "no rule at either tier", not "no rule
+  where it happened to be measured" (AI-4's tier-pinning lesson, applied).
+- **Equality pins moved: NONE.** Six keys, seven buttons, the seven-label dict, the chordless-row
+  equality, the twins map and the budget rungs were not touched by a line, because three CSS
+  declarations move no door, no key and no widget.
+
+**Suite.** Targeted, each alone, venv interpreter, env trio stripped: `tests.test_bashrc`
+**Ran 114 tests in 0.230s / OK**; `tests.test_bashrcview` **Ran 76 tests in 567.923s / OK** (both
+real-pty legs included; an earlier run of the same module at 564.798s / OK is disclosed as superseded
+in the chunk report, not passed off); the guard set `test_architecture + test_i18n + test_registry +
+test_help + test_palette + test_settings_app + test_apps` **Ran 358 tests in 1589.413s / OK** — BM4's
+358 unchanged, which is the expected shape for a chunk that added no test outside `test_bashrcview.py`.
+Discovery (loader only, zero executed) predicts **2961** = 2953 + 8, `loader.errors` empty.
+
+Full roster, alone, idle box, inside tmux, env trio stripped, venv interpreter. The FIRST certifying
+run (started 07:57:15, ended 10:06:06) came back **`Ran 2961 tests in 7737.616s` /
+`FAILED (failures=2, skipped=1)`**: two wall-clock timing gates in
+`tests/test_ai_region.py::RegionModesTest` (`:785`, `:827`, both
+`wait_until(lambda: bool(in_flight), self.pilot, timeout=8)`) — a module this chunk cannot reach
+(discovery runs it 4th and `test_bashrcview` 11th, so it had finished before any test added here
+executed; it contains no reference to bashrc; `git diff` on this chunk's test module shows zero deleted
+lines), and neither is one of the two known 5 MB gates, both of which PASSED inside that same run.
+Those legs pass standalone on an idle box (`RegionModesTest` **`Ran 6 tests in 38.877s / OK`**, whole
+module **`Ran 72 tests in 640.158s / OK`**), and the third leg with the byte-identical pattern (`:802`)
+passed inside the failing run itself — same code, different outcome. The run also measured 7737 s
+against a recorded band of 5187–6987 s, so the box was slow; the suite's own in-run timing instruments
+disagree with a single contended subsystem (`nhsd.packages big query 2.19 s wall / p95 20.8 ms` vs
+BM4's `2.21 s / 23.0 ms`), and a second `opencode serve --service` process was on the box whose
+activity in that window is UNVERIFIED. The same settled tree was then re-run alone (started 10:40:05,
+ended 12:25:03): **`Ran 2961 tests in 6302.137s` / `OK (skipped=1)`**, exit 0 — zero failures, inside
+BM4's 6230.249 s band, no threshold moved and neither 5 MB gate needed a standalone rerun. BOTH runs
+are reported; the 6302.137 s line certifies this landing. The single skip is the of-record one and it
+lives in `tests/test_version.py:120` ("nhsd runs from source here; metadata is not the runtime
+source") — BM4's report attributes it to `test_packaging` and quotes "…runtime truth"; recorded, not
+corrected, because that is another chunk's delivered report.
+
+**Docs.** This entry; one `CHANGELOG.md` entry; the two stale sentences in `nhsd/apps/bashrc/view.py`
+corrected in place. `architecture.md`, `architecture/README.md`, `architecture/future-improvements.md`,
+`architecture/future-expansion.md`, `docs/ai-integration.md`, `README.md` and the frozen records
+`00`–`23` needed nothing: no ruling changed, no door changed, no new surface, no new consumer of any
+shared pattern.
+
+**Refused, and why.** Everything the brief put out of scope, checked rather than assumed: **no new
+binding** (the Editor key stays unbound by owner ruling — no chord invented); **no layout redesign
+beyond D1/D2** (no frame added, moved or removed, no widget reparented, `layout_budget` untouched by a
+line, no third rung, the changes pane and its clip untouched); **no touch to the service,
+`editflow.py` or `apps/bashrc/`'s file count** (still 3/3); **no colour literal in any stylesheet** —
+the three new declarations are `height`, `border` and `margin`, so the hardcoded-colour class of guard
+is not approached; **no frozen record edited**; no new dependency, no settings field, no schema change,
+no new service/interval/poll/watcher, no `nhsd/app.py` line; no `git add`/commit/push and no `nhs-*`
+helper (the owner lands).
+
+**Recorded, not worked around.**
+
+1. **The brief's D2 diagnosis was half the story, and the missing half decided the fix.** The plain
+   rule at `_collapsible.py:111` was already beaten by BM4's `border: none`; only the `&:ansi` variant
+   at `:123` survived. Had the fix been chosen from the brief's wording alone, a specificity bump
+   would have been the natural pick — and it would not have held.
+2. **The brief's D1 figures reproduce exactly, but only in the real desktop.** A bare mount gives
+   different numbers for the same defect. Both harnesses are pinned, and the entry states which
+   numbers belong to which.
+3. **BM4 §6's floor claim about `Update` was measured at the wrong tier.** Corrected in `view.py`,
+   recorded here, and left untouched in the delivered report.
+4. **One stale assertion *message* was not touched, deliberately.** `test_layout_budget_closes_at_
+   every_rung` asserts `floor["main"] == 11` with the text "the floor holds the presets frame, both
+   button rows and the builder top"; after the gap those 11 rows hold the builder's **title** row, not
+   its top row. The assertion is correct and passes; the brief requires the budget pin to pass
+   **unchanged**, and editing another chunk's pinned test to polish a comment is not this chunk's to
+   do. Flagged for the coordinator.
+5. **Two roster timing gates fired in a module this chunk cannot reach**, and the roster was re-run to
+   certify the landed tree. Both legs pass standalone; the full `test_ai_region` module passes
+   standalone; the failures are disclosed with their verbatim text in the chunk report rather than
+   smoothed into "OK".

@@ -34,6 +34,19 @@ Bare-mount classes (no desktop) prove the degrade path (`_syntax_pass` refuses w
 launcher), the derived hint strip, and the fold ladder at the (80, 20) floor plus the
 sub-floor rungs (70×14, 40×12) — the same resilience shape `PaneResilienceTest`
 pins for the Control Panel.
+
+BM4-FIX (owner screenshots 2026-12-31) moves NO door, NO key and NO widget; it corrects two
+layout defects BM4 §6 shipped with, and pins both at the LARGE end of the size range rather
+than only at the floor — which is the class of miss BM4 §6 records: `#row-ops1`/`#row-ops2`
+inherited Textual's container default `height: 1fr` and swallowed every spare row (measured
+1+1, 5+5, 8+8 rows at window heights 28/40/46), and the stock `Collapsible` top rule survived
+`Section { border: none; }` at the ANSI tier, painting a stray ▔ line above every frame. The
+fix is `height: auto` on both rows, `border: none !important` on `Section` (BM1a's cure for the
+same `:ansi` fight) and one deliberate blank row above each frame except the first. The new
+pins live in `SectionChromeStandardTest`/`SectionChromeTruecolorTest` (the REAL desktop, because
+`Collapsible:ansi` only matches an ANSI theme and a bare `App` runs Textual's default one) and
+in three added legs of `BareMountTest`. The equality pins — 6 keys, 7 buttons, the label dict,
+the chordless rows, the row budget — pass UNCHANGED.
 """
 
 from __future__ import annotations
@@ -49,6 +62,7 @@ from pathlib import Path
 from unittest import mock
 
 from textual.app import App
+from textual.css.scalar import Unit
 from textual.geometry import Region
 from textual.widgets import Static
 
@@ -66,10 +80,12 @@ from nhsd.apps.bashrc.view import (
     REFUSAL_NOT_UTF8,
     BashrcView,
     ScrollReviewScreen,
+    Section,
     layout_budget,
     mouse_note,
 )
 from nhsd.services import bashrc
+from nhsd.settings import Config, ThemeSettings
 from nhsd.util.i18n import _
 from nhsd.widgets.dialog import ChoiceScreen, ConfirmScreen
 from tests.helpers import wait_until
@@ -118,6 +134,27 @@ def row_visible(widget) -> bool:
             return False
         node = node.parent
     return True
+
+
+#: The only two glyphs Textual's `hkey` edge family can paint (`_border.py` `BORDER_CHARS["hkey"]`:
+#: top row U+2594 ▔, bottom row U+2581 ▁). BM4-FIX's paint pins look for exactly these, because the
+#: stock `Collapsible` ships `border-top: hkey $background` (`_collapsible.py:111`) plus an
+#: `&:ansi` variant (`:123`) — the stray line the owner screenshotted on 2026-12-31.
+RULE_GLYPHS = "\u2594\u2581"
+
+
+def rule_lines(widget) -> list[tuple[int, str]]:
+    """The rows of `widget`'s OWN box that carry a border-rule glyph — empty is the claim.
+
+    The widget's own layer, deliberately, not the screen and not the title row: a `Section`'s top
+    rule is drawn by the `Section`, one row ABOVE its `CollapsibleTitle`, so rendering only the
+    title passes on the unfixed tree while the line is still on screen. BM1a's render-the-box
+    technique, and BM4-FIX's lesson stated in the permanent test rather than in a probe.
+    """
+    box = widget.render_lines(Region(0, 0, widget.region.width, widget.region.height))
+    lines = ["".join(seg.text for seg in strip) for strip in box]
+    return [(i, line) for i, line in enumerate(lines)
+            if any(char in line for char in RULE_GLYPHS)]
 
 
 class BashrcSpecTest(unittest.TestCase):
@@ -1173,6 +1210,111 @@ class BareMountTest(unittest.IsolatedAsyncioTestCase):
                 f"remove door silent at rung {rung.size}")
             self.assertEqual(rung._path.read_bytes(), raw, f"bytes moved at rung {rung.size}")
 
+    async def test_the_button_rows_never_absorb_the_slack(self) -> None:
+        """BM4-FIX D1's pin, measured at the LARGE end — the check BM4 §6 did not make.
+
+        `Horizontal` ships `height: 1fr` (`containers.py:165`), and `#row-ops1`/`#row-ops2` were
+        the only direct children of `#controls` with no height rule of their own (every `Section`
+        states `height: auto`), so the two rows split the column's whole slack between them.
+        Measured in the real desktop at window heights 28/40/46 they were **1+1, 5+5 and 8+8 rows
+        tall**, the buttons anchored to the top of their own inflated boxes and the rows drifting
+        apart as the window grew — the owner's "flapping in the ether" (2026-12-31).
+
+        Why BM4 missed it, and why this pin is written the way it is: BM4's ladder legs assert at
+        the FLOOR, where there is no slack to absorb, and they ask PRESENCE (`row_visible`,
+        `region.width > 0`) rather than height. A 1fr defect is invisible to both. So this leg
+        mounts wide content at three sizes well above the floor and pins the arithmetic instead:
+        each row is exactly ONE row, the two are adjacent, the pitch between them is the same
+        number at every size, and no button ever left the one-line budget of its own row.
+        """
+        pitches: dict[tuple[int, int], int] = {}
+        for size in ((120, 28), (120, 40), (120, 46)):
+            with self.subTest(size=size):
+                view = await self._mount(size)
+                first = view.query_one("#row-ops1")
+                second = view.query_one("#row-ops2")
+                self.assertEqual(first.region.height, 1,
+                                 f"#row-ops1 absorbed {first.region.height} rows at {size}")
+                self.assertEqual(second.region.height, 1,
+                                 f"#row-ops2 absorbed {second.region.height} rows at {size}")
+                self.assertEqual(first.styles.height.unit, Unit.AUTO,
+                                 f"#row-ops1 still carries {first.styles.height}")
+                self.assertEqual(second.styles.height.unit, Unit.AUTO,
+                                 f"#row-ops2 still carries {second.styles.height}")
+                self.assertEqual(second.region.y, first.region.bottom,
+                                 "the two rows are not adjacent — something grew between them")
+                pitches[size] = second.region.y - first.region.y
+                for button in view.query("Button"):
+                    self.assertEqual(button.region.height, 1,
+                                     f"{button.id} left the one-line budget at {size}")
+                    self.assertGreaterEqual(button.region.y, button.parent.region.y,
+                                            f"{button.id} is not anchored in its own row at {size}")
+                    self.assertLessEqual(button.region.bottom, button.parent.region.bottom,
+                                         f"{button.id} overflows its row at {size}")
+        self.assertEqual(set(pitches.values()), {1},
+                         f"the distance between the rows moved with the window: {pitches}")
+
+    async def test_no_direct_child_of_the_controls_column_is_flexible(self) -> None:
+        """D1's audit, kept as a permanent pin.
+
+        Textual's containers all ship `height: 1fr` (`Container`/`Vertical`/`Horizontal` at
+        `containers.py:24`/`:127`/`:165`), so ANY group added to `#controls` without a height rule
+        of its own silently starts eating the column's slack — exactly how the two button rows got
+        there. Every direct child states `height: auto` at the floor and above, and the COUNT is
+        pinned so a fifth frame or a second button row cannot arrive without this audit being
+        re-run on it.
+        """
+        for size in (MIN_CONTENT, (120, 40)):
+            with self.subTest(size=size):
+                view = await self._mount(size)
+                children = list(view.query_one("#controls").children)
+                self.assertEqual(len(children), 6,
+                                 "the controls column gained or lost a group — re-run the 1fr audit")
+                for child in children:
+                    with self.subTest(child=child.id):
+                        self.assertIsNotNone(child.styles.height,
+                                             f"#{child.id} states no height, so it inherits 1fr")
+                        self.assertEqual(child.styles.height.unit, Unit.AUTO,
+                                         f"#{child.id} carries {child.styles.height} and absorbs slack")
+
+    async def test_the_controls_column_fits_or_reports_its_overflow(self) -> None:
+        """BM4-FIX pin 3: the left column either shows everything or says it scrolls.
+
+        D1 made the rows shorter and D2's gap made the frames further apart, so the column's
+        content changed height at the floor; this leg proves the change stayed honest (ruling A:
+        opens anyway, never a silent clip). The claim is a disjunction read off the live regions:
+        either every direct child is whole inside the viewport, or the column MUST show its bar,
+        MUST be able to reach an end, and the LAST group must be whole when it gets there. Nothing
+        is ever cut with no way to scroll to it.
+        """
+        for size in (MIN_CONTENT, (80, 20), (120, 28)):
+            with self.subTest(size=size):
+                view = await self._mount(size)
+                col = view.query_one("#controls")
+                box = col.region
+                hidden = [child.id for child in col.children
+                          if not (child.region.y >= box.y and child.region.bottom <= box.bottom)]
+                if not hidden:
+                    continue  # everything fits at this rung: nothing to report
+                self.assertTrue(col.show_vertical_scrollbar,
+                                f"{hidden} are out of view at {size} and the bar is not shown")
+                self.assertGreater(col.max_scroll_y, 0,
+                                   f"{hidden} are out of view at {size} with nowhere to scroll")
+                self.assertGreaterEqual(col.virtual_size.height, box.height,
+                                        f"the column reports an overflow it does not have at {size}")
+                last = col.children[-1]
+                col.scroll_y = col.max_scroll_y
+                await view._harness_pilot.pause()
+                box = col.region
+                self.assertGreaterEqual(last.region.y, box.y,
+                                        f"scrolling to the end still cuts #{last.id} at {size}")
+                self.assertLessEqual(last.region.bottom, box.bottom,
+                                     f"#{last.id} is not whole at the end of the scroll at {size}")
+                col.scroll_y = 0
+                await view._harness_pilot.pause()
+                self.assertLessEqual(col.children[0].region.bottom, col.region.bottom,
+                                     f"the first group is not whole at the top of the scroll at {size}")
+
     async def test_the_changes_pane_clips_to_its_own_box(self) -> None:
         """AI-4's rule, pinned on the new pane: a line is cut to the widget's REAL width and the
         cut is marked. The clip is a property of the box, never of a hard-coded count, and what
@@ -1317,6 +1459,167 @@ class BareMountTest(unittest.IsolatedAsyncioTestCase):
         await view._harness_pilot.press("ctrl+d")
         self.assertTrue(await wait_until(lambda: "not written by nhsd" in view._note, view._harness_pilot, timeout=10))
         self.assertEqual(view._path.read_bytes(), raw)  # warned, never undone
+
+
+class SectionChromeCaseBase(unittest.IsolatedAsyncioTestCase):
+    """BM4-FIX D2: the frames' chrome, on the REAL desktop, at one pinned colour tier.
+
+    Why a desktop and not one of the bare mounts, which are cheaper: the rule the owner screenshotted
+    is Textual's `Collapsible:ansi { border-top: hkey ansi_blue; }` (`_collapsible.py:123`), and the
+    `:ansi` pseudo-class only matches when the app's theme is an ANSI one. A bare `App` runs Textual's
+    default truecolour theme, where BM4's plain `Section { border: none; }` already wins — measured on
+    the UNFIXED tree, a bare mount showed edge type `''` and painted no rule at all, so a pin written
+    there would have passed while the defect was still on screen. The tier is therefore pinned rather
+    than detected, the `tests/test_ai_region.py::RegionBlurredFrame*Test` shape, and both tiers are
+    asserted: the one where the rule survived and the one where it did not.
+    """
+
+    size = (150, 50)  # room for a 120-column window plus the shell's own strips
+    color_system = ""
+    wants_ansi: bool = True
+
+    async def asyncSetUp(self) -> None:
+        self._tmp = tempfile.mkdtemp(prefix="nhsd-bashrc-chrome-")
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        root = Path(self._tmp)
+        self.home = root / "home"
+        self.home.mkdir()
+        self.file = self.home / ".bashrc"
+        self.file.write_text(SEED, encoding="utf-8")
+        patches = mock.patch.dict(os.environ, isolated_env(root), clear=False)
+        patches.start()
+        self.addCleanup(patches.stop)
+        if self.color_system:
+            self.app = NhsdApp(config=Config(theme=ThemeSettings(color_system=self.color_system)))
+        else:
+            self.app = NhsdApp()
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.addAsyncCleanup(self._close)
+        await self.app.screen.context.open_app("bashrc")
+        await self.pilot.pause()
+        self.manager = self.app.screen.window_manager
+        self.record = self.manager.record_for_app("bashrc")
+        self.view = self.record.content
+        self.assertIsInstance(self.view, BashrcView)
+        self.assertTrue(await wait_until(lambda: self.view.last_op == "reload", self.pilot, timeout=10))
+
+    async def _close(self) -> None:
+        with suppress(Exception):
+            await self._session.__aexit__(None, None, None)
+
+    async def _resize(self, width: int, height: int) -> None:
+        self.manager.apply_desired(self.record, self.record.x, self.record.y, width, height)
+        for _ in range(10):
+            await self.pilot.pause()
+
+    # -- the shared legs (named by each subclass's tests, never run from here) ------------------
+
+    async def _check_no_frame_paints_a_rule(self) -> None:
+        await self._resize(120, 30)
+        theme = self.app.current_theme
+        self.assertEqual(theme.ansi, self.wants_ansi,
+                         f"the harness did not land on the tier it claims ({self.color_system})")
+        frames = list(self.view.query("Section"))
+        self.assertEqual(len(frames), 4, "the left column lost or gained a frame")
+        for frame in frames:
+            with self.subTest(frame=frame.id):
+                # computed: no edge declared, so no row charged to it either
+                self.assertIn(frame.styles.border_top[0], ("", "none"),
+                              f"{frame.id} carries a top rule: {frame.styles.border_top!r}")
+                self.assertFalse(frame.styles.border,
+                                 f"{frame.id} still carries a border: {frame.styles.border!r}")
+                self.assertEqual(sum(frame.styles.border.spacing), 0,
+                                 f"{frame.id}'s border charges a row: {frame.styles.border.spacing}")
+                self.assertEqual(frame.region.height, frame.content_region.height,
+                                 f"{frame.id} is taller than what it holds — a rule row survived")
+                # painted: the frame's own box AND its title row. The frame is the half that
+                # matters — the surviving rule was drawn by the `Section`, one row ABOVE the
+                # `CollapsibleTitle`, so a title-only render passes on the unfixed tree.
+                self.assertEqual(rule_lines(frame), [],
+                                 f"{frame.id} paints a rule above its title: {rule_lines(frame)}")
+                title = frame.query_one("CollapsibleTitle")
+                self.assertIn(title.styles.border_top[0], ("", "none"),
+                              f"{frame.id}'s title row carries a top rule: {title.styles.border_top!r}")
+                self.assertFalse(title.styles.border, f"{frame.id}'s title row carries a border")
+                self.assertEqual(rule_lines(title), [],
+                                 f"{frame.id}'s title row paints a rule: {rule_lines(title)}")
+
+    async def _check_the_gap_between_frames_is_even(self) -> None:
+        """D2's other half: the rule is gone and what separates the frames now is deliberate.
+
+        Exactly one blank row above every frame except the first, which is the top of the scroll
+        and gets nothing — the same rhythm at the floor and at a tall window, so the separation
+        cannot depend on how much slack the column happens to have.
+        """
+        for height in (28, 40, 46):
+            with self.subTest(height=height):
+                await self._resize(120, height)
+                col = self.view.query_one("#controls")
+                children = list(col.children)
+                self.assertEqual(children[0].region.y, col.region.y,
+                                 "the first frame is not at the top of the column")
+                for previous, child in zip(children, children[1:]):
+                    gap = child.region.y - previous.region.bottom
+                    want = 1 if isinstance(child, Section) else 0
+                    with self.subTest(below=previous.id, above=child.id):
+                        self.assertEqual(gap, want,
+                                         f"uneven spacing: {child.id} sits {gap} rows below {previous.id}")
+
+    async def _check_the_button_rows_never_absorb_the_slack(self) -> None:
+        """D1 through the WM's own resize door — the shape the owner actually screenshotted.
+
+        The same three claims as the bare-mount leg (one row each, adjacent, a pitch that does not
+        move with the window), measured on a real window the WM has resized rather than on a screen
+        the view fills.
+        """
+        pitches = {}
+        for height in (28, 40, 46):
+            with self.subTest(height=height):
+                await self._resize(120, height)
+                first = self.view.query_one("#row-ops1")
+                second = self.view.query_one("#row-ops2")
+                self.assertEqual(first.region.height, 1,
+                                 f"#row-ops1 absorbed {first.region.height} rows at height {height}")
+                self.assertEqual(second.region.height, 1,
+                                 f"#row-ops2 absorbed {second.region.height} rows at height {height}")
+                pitches[height] = second.region.y - first.region.y
+        self.assertEqual(set(pitches.values()), {1},
+                         f"the distance between the two rows moved with the window: {pitches}")
+
+
+class SectionChromeStandardTest(SectionChromeCaseBase):
+    """The tier `$TERM=xterm` actually gives this box — 8 colours, `nhsd-night` with `ansi=True`,
+    and the ONLY tier on which BM4's `border: none` lost the fight. This is the leg that fails
+    verbatim on the unfixed tree with the owner's symptom."""
+
+    color_system = "standard"
+    wants_ansi = True
+
+    async def test_no_frame_paints_a_rule_at_the_ansi_tier(self) -> None:
+        await self._check_no_frame_paints_a_rule()
+
+    async def test_the_frames_are_evenly_spaced_at_the_ansi_tier(self) -> None:
+        await self._check_the_gap_between_frames_is_even()
+
+    async def test_the_button_rows_stay_one_row_as_the_window_grows(self) -> None:
+        await self._check_the_button_rows_never_absorb_the_slack()
+
+
+class SectionChromeTruecolorTest(SectionChromeCaseBase):
+    """The full-colour tier, where the plain type-selector rule already won: pinned anyway, because
+    the claim is 'no Section paints a rule AT EITHER TIER' and a fix that only holds on the tier it
+    was tested on is the mistake BM1a recorded for the `Button:ansi` borders."""
+
+    color_system = "truecolor"
+    wants_ansi = False
+
+    async def test_no_frame_paints_a_rule_at_the_full_colour_tier(self) -> None:
+        await self._check_no_frame_paints_a_rule()
+
+    async def test_the_frames_are_evenly_spaced_at_the_full_colour_tier(self) -> None:
+        await self._check_the_gap_between_frames_is_even()
 
 
 class SentenceAndBudgetTest(unittest.TestCase):

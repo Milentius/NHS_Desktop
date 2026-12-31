@@ -36,17 +36,23 @@ goes through `DesktopContext.open_with`, addressed by a REGISTRY ID taken from
 Row budget (honest, computed — `layout_budget`; the floor is the WINDOW's 80×20 = content
 78×17 after the WM's CHROME_COLS=2 / CHROME_ROWS=3): menu bar 1 + status 2 + columns + output 2
 + hints 2 = 7 fixed rows, so the columns get 11 rows at the floor and 18 at the default (92×28) —
-measured: at the floor every control (six action buttons, Update, the presets list, the builder
-and the changes pane) is on screen at once, with only the folded Backups frame below the edge.
+measured at the default (92×28) every control (six action buttons, Update, the presets list, the
+builder and the changes pane) is on screen at once. At the FLOOR the column shows the presets
+frame and both button rows whole and the Builder frame's title row at the edge, with `Update` and
+the folded `Sections`/`Backups` frames one to three rows below — reached by the column's own scroll
+(max_scroll_y 10, bar shown; measured 2026-12-31 after BM4-FIX). BM4 §6 claimed `Update` was whole
+at the floor; that was true only of a bare mount at the non-ANSI tier, where the frames cost no
+rule row, and BM4-FIX's own gap moved it below the edge — the claim is corrected here rather than
+kept as a comfortable number.
 BM2's budget reserved 14 rows and left the columns 4, which is why the widen banner existed;
 with the source pane and the bottom band gone there is room again, and the ladder got SHORTER:
 two rungs (`compact` shrinks the output echo, `tiny` below the floor adds the widen banner and
 folds the hint strip) where BM2 had three. The `narrow` rung is deleted, not repurposed — its
 only job was folding the source pane, and the pane is gone. Nothing is ever clipped: at the floor
-every control is on screen at once (the presets frame, both button rows and the builder's Update
-row — measured 2026-12-31), the groups below them are collapsible `Section` frames
-inside a `VerticalScroll`, and what will not fit is scrolled or folded by the user, never cut
-mid-label. Below the floor the window opens ANYWAY with the honest banner (ruling A): never a
+the column either shows a group whole or scrolls to it (pinned by
+`test_the_controls_column_fits_or_reports_its_overflow`), the groups are collapsible `Section`
+frames inside a `VerticalScroll`, and what will not fit is scrolled or folded by the user, never
+cut mid-label. Below the floor the window opens ANYWAY with the honest banner (ruling A): never a
 refusal, never a silent clip, every action keeps its key.
 
 Keys are app-local and still PRIORITY. BM2 made them priority because the source `TextArea`
@@ -333,13 +339,30 @@ class Section(Collapsible):
     title row answered by `enter`, and the same mouse click. Contents fold by `display: none`,
     so a folded frame's widgets are hidden, never half-painted, and every one of them is still
     reachable by keys and by the menu bar.
+
+    BM4-FIX (owner screenshots 2026-12-31) settled two things this class owns. **The key-line
+    border is dead, and `!important` is what kills it:** `Collapsible` ships
+    `border-top: hkey $background` (`_collapsible.py:111`) and an `&:ansi` variant
+    `border-top: hkey ansi_blue` (`:123`), and a plain `border: none` here outranks only the
+    FIRST of those (measured on this tree: edge type `''` at the full-colour tier, `'hkey'` with
+    a painted ▔ row and a real row of height at the 8-colour tier — and `TERM=xterm` puts this
+    box in the 8-colour tier, which is the one the owner looks at). A pseudo-class outranks a
+    type selector, so weight, not order, is the only durable answer — BM1a's exact finding for
+    the `Button:ansi` rules, and the same cure. **The frames' separation is now deliberate:**
+    one blank row above every frame except the first, which is the top of the scroll and gets
+    nothing. Margin rather than a painted edge, so the gap costs no colour, no token and no
+    theme branch, and reads the same at every tier.
     """
 
     DEFAULT_CSS = """
     Section {
         height: auto;
         padding: 0;
-        border: none;
+        border: none !important;
+        margin-top: 1;
+    }
+    Section:first-child {
+        margin-top: 0;
     }
     Section > Contents {
         height: auto;
@@ -373,9 +396,20 @@ class BashrcView(Vertical):
     BashrcView #changes-sentences { height: auto; }
     BashrcView #changes-body { height: 1fr; }
     BashrcView #presets { height: 6; margin-bottom: 0; }  /* four rows whole + border, the
-        #backups list's own shape: the fifth scrolls inside the widget, and the row it saves is the
-        one that puts the builder's Update control on screen at the (80, 20) floor */
+        #backups list's own shape: the fifth scrolls inside the widget. BM4 recorded the row this
+        saves as the one that kept the builder's `Update` on screen at the (80, 20) floor; measured
+        again 2026-12-31, `Update` sits one row below the floor's edge in the real desktop (the
+        column reports it as scrollable overflow — see the module docstring), so the row buys a
+        whole presets frame at the edge of the scroll rather than a control that never was there. */
     BashrcView #backups { height: 6; margin-bottom: 0; }
+    /* BM4-FIX D1 (owner screenshots 2026-12-31): `Horizontal` ships `height: 1fr`
+       (`containers.py:165`), and these two rows were the ONLY direct children of #controls with
+       no height rule of their own — every `Section` states `height: auto`. So the rows ate all
+       the slack the column was given: measured in the real desktop at window heights 28/40/46
+       they were 1+1, 5+5 and 8+8 rows tall, with the buttons anchored to the TOP of their own
+       inflated boxes and the two rows drifting apart as the window grew. One row of buttons is
+       one row tall; the leftover goes back to the scroll, which is what it is for. */
+    BashrcView #row-ops1, BashrcView #row-ops2 { height: auto; }
     BashrcView #builder { width: 1fr; height: auto; }
     BashrcView #builder-top { height: 1; }
     BashrcView #builder-name { width: 1fr; height: 1; }
