@@ -363,33 +363,40 @@ def sheet_lines(
     if tab == "terminal":
         rows = terminal_rows(surface, actions.table(*sources))
         return labels["terminal"], rows, [
+            # Citation for the builder, kept out of the user's sentence (POLISH-1 item 2): the
+            # never-forwarded rule is `architecture/11-terminal-widget-integration.md` / §11 P11.
             NOTE.format(_("the child receives text, keys and the classic encodings, never a chord "
-                          "the desktop claimed (§11 P11)")),
+                          "the desktop claimed")),
             NOTE.format(_("the scrollback the surface holds is bounded by its own model, not by this "
                           "sheet")),
         ]
     if tab == "remap":
         fixed, rows, notes = remap_rows(mapping)
+        # Every citation below is a builder's trace, not a user's sentence (POLISH-1 item 2, owner
+        # ruling 2026-12-31): the fixed set is `shell/keymap.py::FIXED_KEYS` (C2 R7, §14/§7), the
+        # file-only posture is §0 C1's `keys.map` v1 (KEYS-1 will change the third sentence), and
+        # the refused families are the §0 P6/P7 wire measurements. The FACTS stand as they were.
         header = [
             NOTE.format(
-                _("no overrides — every key is the registry default")
+                _("nothing is remapped yet — every key is the one the desktop ships with")
                 if not rows
-                else _("{count} override(s) accepted; the table below is action id · key").format(
-                    count=len(rows)
-                )
+                else _("{count} remap(s) in use; each row below is an action and the key you "
+                       "gave it").format(count=len(rows))
             ),
-            NOTE.format(_("fixed safety (§14/§7): {fixed}").format(fixed=plain(fixed))),
-            NOTE.format(_("keys.map maps an action id to a key string in the config file; v1 is "
-                          "file-only, and a refused entry keeps its default key with a named note")),
-            NOTE.format(_("the classic-wire rule: a key must be one byte the terminal can send — "
-                          "alt chords, super, ctrl+shift with a letter, and ctrl+h/i/j/m are "
-                          "refused (§0 P6/P7)")),
+            NOTE.format(_("these keys cannot be remapped — they stay exactly as the desktop "
+                          "ships them: {fixed}").format(fixed=plain(fixed))),
+            NOTE.format(_("there is no screen for this yet: you edit keys.map in the config file, "
+                          "one action and one key per entry. A refused entry keeps its default key, "
+                          "and the reason is listed under the table")),
+            NOTE.format(_("a key has to be something your terminal can actually send, so alt "
+                          "chords, super, ctrl+shift with a letter, and ctrl+h/i/j/m are refused")),
         ]
         return labels["remap"], rows, [*header, *(NOTE.format(plain(note)) for note in notes)]
     if tab == "mouse":
+        # §7 keeps the mouse optional; the chips carry what C2 R2/R3 freed (builder trace only).
         return labels["mouse"], mouse_rows(), [
-            NOTE.format(_("§7 keeps the mouse optional: each door above has a keyboard equivalent, "
-                          "and the chips are where the freed chords went")),
+            NOTE.format(_("the mouse is optional here: every door above has a keyboard equivalent, "
+                          "and where a key was freed the taskbar chip is the door")),
         ]
     return labels[DEFAULT_TAB], desktop_rows(sources), [
         NOTE.format(_("ctrl+p is the desktop's action surface: apps, desktop actions, and the "

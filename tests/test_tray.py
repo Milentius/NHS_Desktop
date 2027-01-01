@@ -335,6 +335,129 @@ class TrayDesktopTest(unittest.IsolatedAsyncioTestCase):
             )
 
 
+class ToastRoutingTest(unittest.IsolatedAsyncioTestCase):
+    """POLISH-1 item 3, on the real desktop: a popup the user sees is an entry the tray keeps.
+
+    The chunk closed a two-route display surface. `NotifyService.push` recorded and the shell's
+    bridge painted; `App.notify` painted and forgot — which is how the owner found the
+    broken-theme warning gone the moment its six seconds were up (`app.py`'s config-warning loop,
+    measured on this tree before the fix: popup shown, history empty). `shell/workspace.py`'s
+    `ToastHistory` is now the ONE seam: `notify` paints and records, `display_toast` is the
+    bridge's paint-only door, and `NotifyService.record` is the verb that keeps the entry without
+    asking for a second popup.
+
+    Everything here runs the real `NhsdApp` through `run_test`, because the rule is about the
+    mounted desktop: the history is the screen's service, the chip is the taskbar's, and the
+    popup is the app's. The list stays in memory and dies with the restart, exactly as P13 ruled;
+    nothing here persists, plays a sound, binds a key or reads a config field.
+    """
+
+    size = (80, 24)
+
+    async def _boot(self, config=None, **kwargs) -> None:
+        self.app = NhsdApp(config, **kwargs) if config is not None else NhsdApp(**kwargs)
+        context = self.app.run_test(size=self.size)
+        self.pilot = await context.__aenter__()
+        self.addAsyncCleanup(self._close, context)
+        await self.pilot.pause()
+        self.workspace = self.app.screen
+        self.service = self.workspace.notify_service
+        self.tray = self.workspace.query_one(Taskbar).query_one(TrayButton)
+
+    @staticmethod
+    async def _close(context) -> None:
+        try:
+            await context.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - teardown of a torn-down app is best effort
+            pass
+
+    def tray_text(self) -> str:
+        return str(self.tray.content).strip()
+
+    async def test_a_toast_always_lands_in_history(self):
+        """The pin the ruling asked for: `App.notify` on the mounted desktop is never paint-only."""
+        await self._boot()
+        self.assertEqual(self.tray_text(), "△ 0", "the desktop boots with nothing kept")
+        self.app.notify("copied 12 bytes", title="Clipboard", severity="warning", markup=False)
+        await self.pilot.pause(0.05)
+        note = self.service.history[-1]
+        self.assertEqual(
+            (note.title, note.body, note.severity.value, note.source),
+            ("Clipboard", "copied 12 bytes", "warning", "toast"),
+            "the popup did not become a history entry, or arrived with the wrong shape",
+        )
+        self.assertEqual(len(self.app._notifications), 1, "one popup, not one per route")
+        self.assertEqual(self.tray_text(), "▲ 1", "the chip counts a routed toast like a pushed one")
+
+    async def test_a_push_is_recorded_once_and_painted_once(self):
+        """The other half: the bridge must not feed its own popup back through the seam."""
+        await self._boot()
+        self.service.push("Tiling", "over capacity", "warning", source="tiling")
+        await self.pilot.pause(0.05)
+        self.assertEqual(
+            [note.body for note in self.service.history].count("over capacity"), 1,
+            "the same notification entered the history twice",
+        )
+        self.assertEqual(len(self.app._notifications), 1, "the same notification painted twice")
+        self.assertEqual(self.tray_text(), "▲ 1")
+
+    async def test_the_history_panel_shows_a_routed_toast(self):
+        """The user-visible half: what the popup said is readable in the tray afterwards."""
+        from textual.widgets import ListView, Static
+
+        await self._boot()
+        self.app.notify("no such model", title="Editor", severity="error", markup=False)
+        await self.pilot.pause(0.05)
+        self.tray.post_message(TrayButton.Clicked())
+        await self.pilot.pause()
+        screen = self.app.screen
+        self.assertIsInstance(screen, NotificationHistoryScreen, "the tray door did not open")
+        rows = "\n".join(str(child.content) for child in screen.query_one(ListView).query(Static))
+        self.assertIn("[b]Editor[/b]", rows, "the routed toast has no row")
+        self.assertIn("no such model", rows)
+        self.assertIn("(toast)", rows, "the row does not say which route kept it")
+        self.assertIn("error", rows, "severity is a word on the row (§6)")
+
+    async def test_the_broken_theme_warning_lands_in_history(self):
+        """The owner-reported site, pinned at its own door.
+
+        `NhsdApp.on_mount` runs while the workspace screen is already on the stack but before its
+        own mount hands out a `DesktopContext`, so this is the one case the seam cannot serve
+        through §3's hand — and the reason `_toast_history` also reads the screen's service.
+        """
+        from nhsd.settings import validate
+
+        config, warnings = validate({"theme": {"name": ""}})
+        self.assertTrue(warnings, "the broken-theme case stopped producing a config warning")
+        # The tuple is `__main__.py`'s hand at boot (`config_warnings=tuple(service.warnings)`);
+        # the test passes it the same way the launch script does.
+        await self._boot(config, config_warnings=tuple(warnings))
+        bodies = [note.body for note in self.service.history]
+        self.assertIn(warnings[0], bodies, f"the popup was shown and forgotten: {bodies}")
+        self.assertEqual(self.service.history[0].source, "toast")
+        self.assertEqual(self.tray_text(), f"▲ {len(self.service.history)}", "the chip counted them")
+
+    async def test_a_popup_without_a_service_still_paints(self):
+        """The fallback leg, kept honest: no desktop on the stack means paint-only, never a crash.
+
+        `ToastHistory.notify` records only when a `NotifyService` is reachable. An app whose
+        screens hold none is the standalone case every app's `_report` fallback was written for;
+        the popup must still appear, and no history may be invented for it.
+        """
+        await self._boot()
+        workspace, saved = self.workspace, self.workspace.notify_service
+        workspace.notify_service = None
+        workspace.context.notify = None  # §3's hand is the seam's first lookup
+        try:
+            self.app.notify("paint only", title="Standalone", severity="warning", markup=False)
+            await self.pilot.pause(0.05)
+        finally:
+            workspace.notify_service = saved
+            workspace.context.notify = saved
+        self.assertEqual(len(self.app._notifications), 1, "the popup disappeared with the service")
+        self.assertEqual(self.service.history, (), "a toast invented a history entry")
+
+
 class TrayNoExtraTimerTest(unittest.TestCase):
     """§8 / §11 P13 gate 5: one tick drives the panel; the tray adds *no* interval of its own."""
 

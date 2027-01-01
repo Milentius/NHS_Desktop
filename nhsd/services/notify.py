@@ -59,7 +59,7 @@ class Notification:
 
 
 class NotifyService:
-    """Queue-free notifications: push, keep a bounded history, signal the UI.
+    """Queue-free notifications: push (or record), keep a bounded history, signal the UI.
 
     P13 grew the one thing the tray needed and the history could not express honestly: *read*
     state. It lives here, not in a view, because two surfaces (the taskbar tray button and the
@@ -82,7 +82,8 @@ class NotifyService:
         # 8.2.8: a Signal's owner must be a DOMNode (publish() reads is_attached/_pruning), so the
         # screen that owns this service is handed in. See architecture.md §0 P1 addendum.
         # P13: the payload is the pushed `Notification`, or `None` for a state-only change
-        # (mark-read / clear). §8's diff-before-signal holds for both: a change that changed
+        # (mark-read / clear, and since POLISH-1 item 3 a `record` — history for a popup the shell
+        # painted itself). §8's diff-before-signal holds for both: a change that changed
         # nothing publishes nothing. UI bridges must toast on a Notification and *not* on None.
         self.notifications_changed: Signal[Optional[Notification]] = Signal(
             owner, "notifications-changed"
@@ -113,6 +114,43 @@ class NotifyService:
         *,
         source: str = "",
     ) -> Notification:
+        """Record the notification and ask the shell to show it (the bridge toasts on the payload).
+
+        This is the door every *desktop* fact uses; a popup that is already on screen comes in
+        through `record` instead, so the two verbs never paint the same sentence twice.
+        """
+        notification = self._append(title, body, severity, source)
+        self.notifications_changed.publish(notification)
+        return notification
+
+    def record(
+        self,
+        title: str,
+        body: str = "",
+        severity: "Severity | str" = Severity.INFO,
+        *,
+        source: str = "",
+    ) -> Notification:
+        """POLISH-1 item 3: history for a popup the shell has already painted.
+
+        The owner's rule is that a toast the user sees is an entry the tray keeps. `shell/workspace.py`'s
+        `ToastHistory` paints the popup and calls this, so the entry takes its id, its place in the
+        bounded ring and its unread flag exactly as a pushed one does — and publishes the *state-only*
+        `None` payload, which the bridge already treats as "repaint the tray, toast nothing". A
+        recorded entry and a pushed one are indistinguishable in the history: that is the point.
+        """
+        notification = self._append(title, body, severity, source)
+        self.notifications_changed.publish(None)
+        return notification
+
+    def _append(
+        self,
+        title: str,
+        body: str,
+        severity: "Severity | str",
+        source: str,
+    ) -> Notification:
+        """The one ring mutation behind both verbs: id, bounded history, unread flag, no signal."""
         self._next_id += 1
         notification = Notification(
             id=self._next_id,
@@ -129,7 +167,6 @@ class NotifyService:
             self._unread.discard(self._history[0].id)
         self._history.append(notification)
         self._unread.add(notification.id)
-        self.notifications_changed.publish(notification)
         return notification
 
     def recent(self, limit: int = 10) -> tuple[Notification, ...]:

@@ -7,6 +7,80 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## POLISH-1 — the f9 panel aligns, the Help app drops its citations, and every popup becomes tray history (2026-12-31)
+
+* **What this is.** The UI-polish bundle from the owner's live-session findings of 2026-12-30/31,
+  five items in one chunk. Full record: `architecture/development-notes.md` 2026-12-31 POLISH-1
+  entry; builder report `~/team/reports/POLISH-1.md`. Baseline `63f0dde`; no new dependency, no new
+  file, no settings field, no schema change, no new binding, no persistence across restarts, no
+  sound; frozen records `00`–`23` untouched; `nhsd/app.py` still **exactly 210 lines** (two lines
+  modified, zero added).
+* **1 — the f9 chat panel is one column wide.** Measured in the real desktop at a 120-column window:
+  `#ai-prompt` x=81 w=35, `#ai-answer` **x=82 w=33**, `#ai-buttons` x=81 w=35 — the answer pane sat
+  inset because `widgets/ai_chat.py:186` carried `margin: 0 1` on that one rule. The inset is gone;
+  re-measured, all three boxes are x=81 w=35 at 120 columns, and equal at the panel floor (76) and at
+  240. f9 chat only: the inline body and the IDE's copied panel have their own CSS and were not
+  touched, and no colour, size or row-budget number moved. Pinned by `tests/test_ai.py::
+  AiPanelAlignmentTest` (geometry at both rungs + the house CSS anti-drift leg); the negative control
+  restores the one line and fails 3 legs.
+* **2 — the Help app speaks plain user voice.** An AST sweep of every `_()` literal in
+  `nhsd/apps/help/` (43 marked strings) found **six** carrying internal citations — the two the
+  brief named (Remap header, Mouse tab) plus the Terminal tab's `(§11 P11)` note and the three
+  internal terms inside the Remap header (`registry default`, `v1 is file-only`, `named note`); a
+  seventh line (`{count} override(s) accepted; the table below is action id · key`) was rewritten in
+  the same pass because its column names are the config file's vocabulary, not the user's — flagged
+  in the report as a judgement call. Every one is rewritten in the user's language with its
+  citation kept as a code comment above the string, so traceability stays for builders and
+  disappears for users. Facts are unchanged: the 12 fixed keys are still derived live from
+  `keymap.FIXED_KEYS` (re-verified: 12, same set), the refused families and the one-byte rule are the
+  same list, and the remap sentence stays honest for today in the owner's words — *there is no screen
+  for this yet; you edit keys.map in the config file* — with KEYS-1 named in the comment as the chunk
+  that will change it. **No test retarget was needed**: no assertion quoted any old wording
+  (`test_keymap.py:193` pins the validator's own note, not a Help string). `tests/test_help.py` runs
+  its 36 tests unchanged.
+* **3 — a toast always lands in the tray history.** STEP 0 enumerated every display and recording site
+  (10 `App.notify` sites, 28 `push` sites; report §2). Exactly one leak reached the user on the mounted
+  desktop: `nhsd/app.py:94`, the config-warning loop — which is what a broken theme in `config.json`
+  arrives through (measured on the baseline tree: 2 popups shown, `history=[]`; the other theme route
+  at `shell/workspace.py:548` already persisted). The fix is **one seam, not ten patches**:
+  `shell/workspace.py::ToastHistory` now sits first in `NhsdApp`'s bases, so `notify()` paints *and*
+  records — covering every nhsd call site and Textual's own, because 8.2.8's `Widget.notify`
+  delegates to `App.notify` — while `_bridge_notification` was retargeted to the new paint-only
+  `display_toast()` so a `push` cannot enter history twice. `NotifyService.record()` is the second
+  verb: same id counter, same bounded ring, same unread flag, and the state-only `None` payload P13
+  already defines (repaint the tray, toast nothing); `push`/`record` share one private `_append`, so
+  the ring mutation exists once. Mount order is why no deferral machinery was needed: `App.on_mount`
+  runs before the screen's, but the screen and its service already exist on the stack (measured).
+  Pinned by `tests/test_tray.py::ToastRoutingTest` (5, real desktop, including the broken-theme site
+  driven the way `__main__.py` drives it) and `tests/test_notify.py::RecordTest` (5); both negative
+  controls bite (`2 != 1 : the same notification entered the history twice`). No new binding, nothing
+  persisted, no sound, no config field.
+* **4 — `test_ai.py:1416`.** The docstring clause named BM4's deleted `bashrc` comment door; it now
+  names the IDE's own composer door (`apps/ide/editing.py:374`), which is the same proof — a chord in
+  another window's tree is unreachable from this chain. Comment text only, no assertion touched.
+* **5 — two stale docstrings.** `widgets/ai_chat.py:5-7` and `widgets/ai_region.py:11-12` still
+  promised the IDE would consume the same class; owner ruling IDE-AI-1 (2026-12-24) ruled a copy
+  instead. Both corrected, plus the one same-docstring sentence that carried the claim
+  (`ai_chat.py:13-14`, flagged in the report). Docstrings only, zero behaviour change.
+* **Reported, not changed.** Two user-visible citations live in `nhsd/shell/actions.py` and are painted
+  *inside* the Help sheet (`:313` "the door C2 R3 left when it freed ctrl+b", `:321`
+  "deliberately unbound (§14)") — outside item 2's file scope, and quoted by the C-era golden tables and
+  the README's regenerated key tables, so they need a ruling rather than a polish. `README.md` carries
+  `§`-citations on 150 lines and `docs/ai-integration.md` on 114; neither quoted a string this chunk
+  rewrote, so no living doc went stale (checked by grep, not assumed).
+* **Tests.** +12 collected (2961 → **2973**): `test_notify` 29 → **34**, `test_tray` 21 → **26**,
+  `test_ai` 92 → **94**. No test deleted, renamed, skipped or relaxed, and no threshold moved.
+  Targeted, alone, `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`: `test_help` **36 OK** (147.971 s),
+  `test_apps` **85 OK** (47.580 s), `test_notify` **34 OK** (25.893 s), `test_tray` **26 OK**
+  (63.721 s), `test_architecture` **66 OK** (15.375 s), plus the rest of the touched set and the
+  alignment smoke (`test_ai` **94 OK** 214.923 s, `test_ai_region` **72 OK** 645.656 s,
+  `test_bashrcview` **76 OK** 531.977 s) in the report — **651 targeted tests, zero failures, no rerun
+  needed**. Roster, inside tmux, alone and idle, same env strip, venv interpreter:
+  **`Ran 2973 tests in 8682.041s` / `OK (skipped=1)`**, exit 0 (19:10:50 → 21:35:35 UTC). The one skip
+  is the standing `test_version.py:120` source-tree skip; **no known flake fired**, so no rerun pair
+  exists and no threshold moved. The 8682 s against BM4-FIX's 6302 s on the same box is recorded in the
+  report as an unexplained wall-clock difference, not smoothed over.
+
 ## BM4-FIX — the BashRC Manager's button rows stop inflating, and the stray rule above each frame goes (2026-12-31)
 
 * **What this is.** The correction of BM4's layout section, from the owner's screenshots of

@@ -149,6 +149,98 @@ def power_confirmation_text(action: str, hostname: str) -> tuple[str, str]:
     )
 
 
+class ToastHistory:
+    """The one seam between a popup on screen and an entry in the tray's history (POLISH-1 item 3).
+
+    The owner's rule (2026-12-31): *a toast the user sees is a notification the tray keeps* — the
+    bounded in-memory list `services/notify.py` already holds, cleared by a restart and by the
+    panel's `c`, both already ruled. The desktop had two display routes. `NotifyService.push`
+    recorded and then painted, through `WorkspaceScreen._bridge_notification`; `App.notify` painted
+    and forgot — the config-warning loop in `app.py` (which is what a broken theme in
+    `config.json` reaches: measured 2026-12-31, the popup shows and the history stays empty), every
+    app's no-context fallback, and Textual's own notices. This mixin closes the second route at the
+    single door every popup passes through, so no call site is patched and none can be forgotten.
+
+    Three measured facts hold the design up (all on this tree, 2026-12-31):
+
+    * `App.notify` is the framework's only entry — 8.2.8's `Widget.notify` delegates here
+      (`widget.py:4929-4936`) — so overriding it catches every popup nhsd or Textual raises.
+    * The record goes through `NotifyService.record`, not `push`: the user is already looking at the
+      popup, and `push` would ask the bridge to paint it a second time.
+    * `NhsdApp.on_mount` runs while `WorkspaceScreen` is already on `screen_stack` (its
+      `notify_service` is built in `__init__`), but *before* the screen's own mount sets
+      `DesktopContext` — hence the two-step lookup in `_toast_history`, which lets the
+      broken-theme warning be recorded where it is painted instead of needing a queue to carry it
+      across the mount boundary.
+
+    Nothing here persists across a restart, adds a binding, plays a sound or invents a config field
+    (all four are out of the ruling), and no line of `app.py` was needed to install it: the file is
+    pinned at 210 (§2's god-object guard), so the seam lives beside the bridge that paints it and
+    `NhsdApp` simply puts it first in its bases.
+    """
+
+    def notify(
+        self,
+        message: str,
+        *,
+        title: str = "",
+        severity: str = "information",
+        timeout: "Optional[float]" = None,
+        markup: bool = True,
+    ) -> None:
+        """Show the popup **and** keep it — the rule, at the door both routes already use.
+
+        The signature is 8.2.8's `App.notify`'s (`message` positional, the rest keyword-only), so
+        every existing call site lands here unchanged and keeps the timeout and markup it asked
+        for; only the recording is new. `source="toast"` names the route, the way `"launcher"` and
+        `"keymap"` name theirs.
+        """
+        self.display_toast(
+            message, title=title, severity=severity, timeout=timeout, markup=markup
+        )
+        service = self._toast_history()
+        if service is None:  # no desktop on the stack at all: paint, as before this chunk
+            return
+        service.record(title, message, severity, source="toast")
+
+    def display_toast(
+        self,
+        message: str,
+        *,
+        title: str = "",
+        severity: str = "information",
+        timeout: "Optional[float]" = None,
+        markup: bool = True,
+    ) -> None:
+        """Paint a popup and record nothing. The tray bridge's door, never an application's.
+
+        `_bridge_notification` is the display half of a `push` that already made its own history
+        entry; calling `notify` from there would record the same fact twice.
+        """
+        super().notify(
+            message, title=title, severity=severity, timeout=timeout, markup=markup
+        )
+
+    def _toast_history(self) -> "Optional[NotifyService]":
+        """The desktop's history service, as early in the boot as it exists.
+
+        `DesktopContext` is §3's sanctioned hand and answers first. The screen's own field is the
+        fallback for the window between the two mounts that `app.py`'s config warnings land in:
+        `WorkspaceScreen.__init__` builds the service, so it is readable the moment the screen is
+        on the stack, and publishing to it before it mounts is inert (8.2.8 `Signal.publish`
+        returns when nothing has subscribed yet) while the taskbar's unread count is re-synced from
+        the screen's own `on_mount` regardless.
+        """
+        context = DesktopContext.for_app(self)
+        if context is not None:
+            return context.notify
+        for screen in getattr(self, "screen_stack", ()):
+            service = getattr(screen, "notify_service", None)
+            if isinstance(service, NotifyService):
+                return service
+        return None
+
+
 class WorkspaceScreen(Screen):
     DEFAULT_CSS = """
     WorkspaceScreen {
@@ -488,6 +580,11 @@ class WorkspaceScreen(Screen):
 
         P13: a `None` payload is a *state-only* change (mark-read / clear) — the tray repaints,
         and nothing is toasted, because "3 notifications became read" is not a notification.
+        POLISH-1 item 3 added a second `None` case: `NotifyService.record`, a popup
+        `ToastHistory.notify` has already painted.
+
+        The paint goes through `ToastHistory.display_toast`, NOT `notify`: this entry is in the
+        history already (that is what `push` means), and `notify` would record it a second time.
         """
         self._sync_tray()
         if note is None:
@@ -498,7 +595,7 @@ class WorkspaceScreen(Screen):
             Severity.ERROR: "error",
         }[note.severity]
         # markup=False: titles and bodies carry paths and argv, which may contain "[" (§9).
-        self.app.notify(
+        self.app.display_toast(
             note.body or note.title,
             title=note.title or "nhsd",
             severity=severity,

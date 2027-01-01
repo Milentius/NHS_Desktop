@@ -133,6 +133,55 @@ class NotifyServiceTest(ServiceHarness):
         self.assertEqual(self.service.limit, 5)
 
 
+class RecordTest(ServiceHarness):
+    """POLISH-1 item 3: the second verb `ToastHistory` needs — history without a second popup.
+
+    The owner's rule is that a popup the user saw is an entry the tray keeps. `push` cannot serve
+    that call, because its payload is the Notification and the shell's bridge toasts on exactly
+    that: a routed toast would paint twice. `record` therefore takes the same ring, the same ids
+    and the same unread flag, and publishes the state-only `None` P13 already defined.
+    """
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.service = NotifyService(self.owner, NotifySettings(history_limit=5))
+        self.seen = self.observe(self.service.notifications_changed)
+
+    async def test_record_keeps_the_entry_the_push_would_have_kept(self):
+        note = self.service.record("Clipboard", "copied 12 bytes", "info", source="toast")
+        self.assertEqual(self.service.history, (note,))
+        self.assertEqual((note.title, note.body, note.source), ("Clipboard", "copied 12 bytes", "toast"))
+        self.assertIs(note.severity, Severity.INFO)
+        self.assertGreater(note.at, 0)
+
+    async def test_record_signals_a_state_only_change_and_nothing_more(self):
+        """One delivery, and it is the `None` the bridge is documented to skip (§11 P13)."""
+        self.service.record("Clipboard", "copied 12 bytes")
+        await self.settle()
+        self.assertEqual(self.seen, [None], "a record toasted a second time, or stayed silent to the tray")
+
+    async def test_record_counts_as_unread_like_a_push(self):
+        self.service.record("a")
+        self.service.push("b")
+        self.assertEqual(self.service.unread_count, 2, "the tray would under-count routed toasts")
+
+    async def test_record_and_push_share_the_ids_and_the_bound(self):
+        """One ring, one counter: interleaved verbs cannot invent a second history or outgrow the cap."""
+        first = self.service.record("r1")
+        second = self.service.push("p1")
+        notes = [first, second] + [self.service.record(f"r{index}") for index in range(2, 8)]
+        self.assertEqual([note.id for note in notes], list(range(1, 9)), "ids interleaved out of order")
+        self.assertEqual(len(self.service.history), 5)
+        self.assertEqual([note.title for note in self.service.history], ["r3", "r4", "r5", "r6", "r7"])
+        self.assertEqual(self.service.unread_count, 5, "eviction evicts unread flags too")
+
+    async def test_a_recorded_entry_reads_like_a_pushed_one(self):
+        """Indistinguishable except the source tag — which is what 'every popup is in the history' means."""
+        pushed = str(self.service.push("df", "exited with code 1", "warning", source="launcher"))
+        recorded = str(self.service.record("df", "exited with code 1", "warning", source="toast"))
+        self.assertEqual(pushed.split(" ", 1)[1], recorded.split(" ", 1)[1])
+
+
 class UnreadStateTest(ServiceHarness):
     """§11 P13: the tray's read/unread contract, tested where the state lives — the service."""
 

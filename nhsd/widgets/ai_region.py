@@ -9,10 +9,13 @@ as its minimum and takes ≈35 % of the window content above it, so a wider wind
 dock — the floor is what the label rule rests on, not the width.
 
 Why here, in `widgets/`: §2's three-file cap on `apps/editor/` (unchanged since B1 moved
-`AiChatPanel` out), and the future IDE port consumes the SAME class. This widget presents
-and asks; it owns no service, no thread, no buffer — the three messages (`InlineSent`,
-`ApplyRequested`, `RejectRequested`, plus `CloseRequested`) and the chat panel's own
-messages bubble to the view, and only the view edits (B1's host-side placement seam, and
+`AiChatPanel` out). This dock is the **editor's own**: the claim this paragraph carried — "the
+future IDE port consumes the SAME class" — was falsified by owner ruling **IDE-AI-1
+(2026-12-24)**, which gave that window its own adapted copy (`apps/ide/view.py::IdeAiPanel`),
+and POLISH-1 (2026-12-31) corrects the sentence to that fact. This widget presents and asks; it
+owns no service, no thread, no buffer — the three messages (`InlineSent`, `ApplyRequested`,
+`RejectRequested`, plus `CloseRequested`) and the chat panel's own messages bubble to the view,
+and only the view edits (B1's host-side placement seam, and
 B2's pin-checked apply, survive here untouched).
 
 The blank-control rule, learned from the E investigation (development-notes 2026-12-05):

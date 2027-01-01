@@ -2,16 +2,20 @@
 
 Why the widget lives **here** and not in `apps/editor/`: §2 caps an app subpackage at three
 files (the editor is at the cap already), and decision 5 of the B1 brief fixes the panel as
-ONE shared widget outside both app packages — the editor wires it this phase, the IDE is a
-later consumer of the same class. `widgets/` is exactly the layer for that: presentation with
-real consumers, no second copy, no app-to-app import (§1 rule 4).
+ONE shared widget outside both app packages — the editor wires it. The second consumer this
+paragraph promised never arrived as an import: owner ruling **IDE-AI-1 (2026-12-24)**
+gave the IDE its own ADAPTED COPY (`apps/ide/view.py::IdeAiPanel`), because that window forbids
+`Button` — so "the IDE is a later consumer of the same class" (this line until POLISH-1,
+2026-12-31) is corrected to that fact. `widgets/` is still exactly the layer for it:
+presentation with a real consumer, no app-to-app import (§1 rule 4).
 
 The panel **presents and asks; it never acquires** (§1's subsystem row, the `widgets/metric.py`
 rule applied to this family): no `nhsd.services` import, no thread, no timer, no network, no
 I/O. It posts three messages — `Submitted`, `InsertRequested`, `Cleared` — and the owning view
 runs the request on its own worker and feeds answers back through `set_response` / `set_note` /
-`set_busy`. That split is what makes the same widget droppable into a future IDE pane with
-nothing to change.
+`set_busy`. That split is what made the surface portable at all — and portable is not the same
+claim as re-used: the IDE pane was written FROM this one as its own copy (IDE-AI-1), never by
+importing it.
 
 Keys (AI-2 restated — this paragraph said "no key bindings, deliberately" while the prompt was
 an `Input`): the prompt is now an `AiComposer` (`widgets/ai_composer.py`) carrying the ruled
@@ -179,11 +183,15 @@ class AiChatPanel(Vertical):
     /* The answer pane: a focusable scroll viewport. `border: tall` costs COLUMNS, never
        rows, and is the composer/input affordance pattern itself — blurred when unfocused,
        lit when focused, so "where is my keyboard" (item 3's focus state) is VISIBLE with
-       no colour literals and no layout shift. */
+       no colour literals and no layout shift.
+       POLISH-1 (2026-12-31, the owner's live-session measurement): NO horizontal margin. The old
+       `margin: 0 1` inset the answer by one column each side, so it read as a narrower box than
+       the prompt above it and the buttons below it (measured at a 120-column window: prompt
+       x=81 w=35, answer x=82 w=33, buttons x=81 w=35). All three now share one x and one width;
+       `tests/test_ai.py::AiPanelDesktopTest` pins that equality at the panel floor and wide. */
     AiChatPanel > #ai-answer {
         width: 1fr;
         height: 1fr;
-        margin: 0 1;
         border: tall $border-blurred;
     }
     AiChatPanel > #ai-answer:focus {

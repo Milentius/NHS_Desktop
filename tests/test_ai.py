@@ -1413,8 +1413,9 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_send_key_is_composer_only_and_modal_safe(self) -> None:
         """The ruling's negative legs, headless (owner condition 1): with the editor TextArea
         focused the chord answers NOTHING in this window's chain (the view binds no ctrl+g;
-        bashrc's comment door lives in another window's tree — the chain cannot reach it from
-        here), and with a modal up the chord must not post the composer's buffer behind it."""
+        the IDE's own composer door lives in another window's tree — the chain cannot reach it
+        from here), and with a modal up the chord must not post the composer's buffer behind
+        it."""
         calls: list = []
         self._enable_ai(model="q:1", base_url="http://ollama.test")
         with self._serve(self._router(calls=calls)):
@@ -1821,6 +1822,106 @@ class AiPanelDesktopTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(
                 await wait_until(lambda: panel.note_kind == "disabled", self.pilot, timeout=10)
             )
+
+
+class AiPanelAlignmentTest(unittest.IsolatedAsyncioTestCase):
+    """POLISH-1 item 1: the f9 chat panel is ONE column wide, top to bottom (the owner's measurement).
+
+    In the real desktop the answer pane sat inset one column each side of the prompt above it and
+    the buttons below it — measured at a 120-column window: `#ai-prompt` x=81 w=35, `#ai-answer`
+    x=82 w=33, `#ai-buttons` x=81 w=35 — because `widgets/ai_chat.py` carried `margin: 0 1` on the
+    answer rule alone. The inset is gone; this class pins the equality the fix is for, at the panel
+    floor and at a wide window, on the f9 chat surface only (the inline body and the IDE panel have
+    their own CSS and are out of this ruling).
+
+    The harness is 240 columns because the WM clamps a window to the desktop area: the wide rung the
+    ruling asks for cannot exist on the 100-column class above (AI-4 recorded the same reason for
+    `RegionLabelsTest`).
+    """
+
+    size = (240, 30)
+    BOXES = ("ai-prompt", "ai-answer", "ai-buttons")
+
+    async def asyncSetUp(self) -> None:
+        close_nhsd_handlers()
+        self.addCleanup(close_nhsd_handlers)
+        self._tmp = tempfile.mkdtemp(prefix="nhsd-align-")
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        self.root = Path(self._tmp)
+        self.patches = mock.patch.dict(os.environ, desktop_env(self.root), clear=False)
+        self.patches.start()
+        self.addCleanup(self.patches.stop)
+        self.app = NhsdApp()
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.workspace: WorkspaceScreen = self.app.screen
+        self.addAsyncCleanup(self._close)
+
+    async def _close(self) -> None:
+        try:
+            await self._session.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - teardown of a torn-down app is best effort
+            pass
+
+    async def _chat_panel(self, cols: int) -> AiChatPanel:
+        """The f9 chat panel, in an editor window resized to `cols` (opened on the first call)."""
+        manager = self.workspace.window_manager
+        record = manager.record_for_app("editor")
+        if record is None:  # one window for both rungs: `open_app` is the singleton's door
+            path = self.root / "align.txt"
+            path.write_text("alpha\n", encoding="utf-8")
+            window = await self.workspace.context.open_app("editor")
+            self.assertIsNotNone(window, "the editor did not open")
+            await self.pilot.pause()
+            record = manager.record_for_app("editor")
+            record.content.open_path(path)
+            self.assertTrue(
+                await wait_until(lambda: record.content.opens == 1, self.pilot, timeout=10)
+            )
+        view = record.content
+        manager.apply_desired(record, record.x, record.y, cols, 26)
+        await self.pilot.pause()
+        if view._region.mode != "chat":  # f9 TOGGLES — the second rung must not close it
+            await self.pilot.press("f9")
+            self.assertTrue(
+                await wait_until(lambda: view._region.mode == "chat", self.pilot, timeout=5),
+                "f9 never opened the chat panel",
+            )
+        await self.pilot.pause()
+        return view._ai_panel
+
+    async def test_the_three_boxes_share_one_x_and_one_width(self) -> None:
+        """The ruling, stated as the geometry it asked for: one column, every box, both rungs."""
+        for cols in (editor_view_module.AI_REGION_MIN_COLS + 4, 240):  # floor, then wide
+            with self.subTest(window_cols=cols):
+                panel = await self._chat_panel(cols)
+                regions = {name: panel.query_one(f"#{name}").region for name in self.BOXES}
+                self.assertEqual(
+                    len({region.x for region in regions.values()}), 1,
+                    f"the boxes no longer start in one column: {regions}",
+                )
+                self.assertEqual(
+                    len({region.width for region in regions.values()}), 1,
+                    f"the boxes no longer span one width: {regions}",
+                )
+                # And that column IS the panel's own: nothing inside it is inset or overflows.
+                self.assertEqual(
+                    [(region.x, region.width) for region in regions.values()],
+                    [(panel.content_region.x, panel.content_region.width)] * len(self.BOXES),
+                    f"the row is not the panel's own column at {cols} columns: {regions}",
+                )
+
+    def test_the_answer_rule_carries_no_horizontal_inset(self) -> None:
+        """The CSS-level anti-drift pin (the house `DEFAULT_CSS`↔fact pattern): the margin stays dead.
+
+        A re-added `margin` on this one rule is invisible to every behavioural pin that does not
+        measure the row, which is exactly how the defect survived to the owner's screen.
+        """
+        css = AiChatPanel.DEFAULT_CSS
+        rule = css.split("AiChatPanel > #ai-answer {", 1)[1].split("}", 1)[0]
+        self.assertNotIn("margin", rule, f"the inset came back to #ai-answer: {rule!r}")
+        self.assertIn("border: tall", rule, "the focus frame the pane is identified by is gone")
 
 
 if __name__ == "__main__":

@@ -17,13 +17,13 @@ from nhsd.settings import Config, default_config
 from nhsd.shell import keymap
 from nhsd.shell.context import DesktopContext
 from nhsd.shell.toosmall import TooSmallScreen
-from nhsd.shell.workspace import WorkspaceScreen
+from nhsd.shell.workspace import ToastHistory, WorkspaceScreen
 from nhsd.util import osc52
 from nhsd.util.i18n import _
 
 
-class NhsdApp(App[None]):
-    """nhsd's one and only Textual application."""
+class NhsdApp(ToastHistory, App[None]):
+    """nhsd's one and only Textual application; `ToastHistory` first so every popup is tray history."""
 
     TITLE = "nhsd"  # the product name: never marked, never translated
     SUB_TITLE = "P8 desktop"
