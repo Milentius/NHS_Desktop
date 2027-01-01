@@ -95,7 +95,7 @@ separate; the workspace screen is the broker between them.
 |---|---|---|
 | Open any registered app — or any desktop door | — | `ctrl+p`, type a name or an action, `enter` (`esc` cancels) — since C3 R1 the palette answers **apps and actions** (the panel hint says the same) |
 | Browse the apps by category | click `◆ start` in the taskbar, then `↑↓`/`enter`/`esc` in the menu | — (post-P23: the menu is the mouse door onto the same registry) |
-| Open the Terminal | — | `ctrl+t` — one of the **two** chords a spec still carries after the C2 rulings (2026-12-08) and C4's rail (the other is `?`, for Help); About, System, Files, Editor, Control Panel, Search, Calculator, IDE, Packages and Dashboard open through `ctrl+p`, `◆ start`, or the desktop tiles |
+| Open the Terminal | — | `ctrl+t` — one of the **two** chords a spec still carries after the C2 rulings (2026-12-08) and C4's rail (the other is `?`, for Help); About, System, Files, Editor, Control Panel, Search, Calculator, IDE, Packages and Task Manager open through `ctrl+p`, `◆ start`, or the desktop tiles |
 | Calculator: the keys, and its history | click any cell of the 4×5 grid (hover raises it) | digits and `. + - * /` type, `enter` equals, `c`/`esc` clear, `backspace` deletes the entry · `h` toggles the last-ten strip — in memory only, never written (post-release, 2026-12-03) |
 | Open NHS IDE (tree + tabs) | `◆ start` → *NHS IDE* | `ctrl+p`, type `NHS IDE` (no chord of its own — post-P23) |
 | IDE: new / open / save / save as | click the toolbar chips | `ctrl+s` / `ctrl+j` while the IDE text is focused (`Open` focuses the tree; `enter` opens) |
@@ -163,7 +163,7 @@ Notes:
 Everything that touches the machine outside Python lives in `nhsd/services/`, and apps never read files
 or spawn processes themselves (§1). The top panel gains load, free memory and CPU from a `/proc` sample
 taken every 2 s (config `system.sample_seconds`; the default moved 3→2 s with the 2026-12-04 System
-monitor — one swept clock drives the panel, the System app and the Dashboard alike); disk usage is on its
+monitor — one swept clock drives the panel, the System app and the Task Manager's stats strip alike); disk usage is on its
 own slower 30 s cadence, off the event loop with a timeout, because a dead NFS mount must not freeze a
 desktop.
 
@@ -944,7 +944,10 @@ moved verbatim) and a one-line `MetricTile`, used by `apps/system` and `apps/das
 same ids, same strings, same `paints` semantics, one widget file shared.
 
 **Dashboard** — open it from `ctrl+p` ("Dashboard"; no new chord is invented, the `packages`
-precedent) — re-renders what the desktop already samples:
+precedent) — re-renders what the desktop already samples. *(Superseded for this app's content by
+owner ruling TASKMAN-1, 2027-01-01: the window is now the **Task Manager** and keeps three of these
+six tiles as its top strip. The table below stands as what P19 delivered; see "Task Manager
+(post-release, 2027-01-01)" for what the window shows today.)*
 
 | Tile | Field it reads | Notes |
 |---|---|---|
@@ -1554,6 +1557,69 @@ timer guard passes over the boxed view statically and live, and the pinned inter
 (`nhsd-clock`, `nhsd-system`) is untouched.
 
 
+## Task Manager (post-release, 2027-01-01)
+
+`dashboard` in the palette and the Start menu opens it — same id, same `▦` glyph, same System bucket,
+new title. Owner ruling 2027-01-01 repurposed the P19 widget dashboard into the desktop's **task
+manager**, and the rename was ruled cosmetic on purpose: the package directory, the registry id
+`"dashboard"` (which the session file and `window.sizes` both key on), the two glyphs, the `system`
+category and the test file's name all stayed, and the one field that moved is `AppSpec.title` →
+**Task Manager**. The palette row and the Start-menu row follow that single field, which is pinned
+rather than trusted.
+
+**One row per open app window.** The window manager is the only data source: `WindowManager.records`
+across all workspaces, in opening order (raising a window never reshuffles the list), joined through
+`WindowRecord.app_id` to the registry for identity. A row prints identity and state and nothing else —
+
+```
+>▦ Task Manager  normal  ws1 ●
+ ▤ Files        minimised  ws1 ○
+ ▣ About nhsd   maximised  ws2 ○
+```
+
+the selection marker (`>`), the app's expanded glyph, the window's own title, the state **word**, the
+workspace number (1-based, the taskbar switcher's numbering) and the focused marker (`●`/`○`). No
+colour carries any of it: a monochrome terminal reads the same line. A window whose `app_id` is `None`
+is run data — a launched command or a discovered `.desktop` program, §3 — so it gets no row, and a
+title that arrives from a child program through OSC is control-stripped and markup-escaped before it is
+printed (§9).
+
+**A detail frame is user-initiated, never automatic.** Clicking a row, or **enter** on the selected
+row, toggles an inline `Section` under it showing geometry, state, workspace, running-since and the
+app's category — read at that moment. Nothing in this window changes what the user is looking at on its
+own: no timer, no polling, and `windows_changed` refreshing an open detail is allowed but not relied
+on, because a drag publishes nothing (`apply_desired` — §7's repaint-storm reasoning, left exactly as it
+is). The cost is stated rather than hidden: a detail opened before a drag can show the pre-drag
+rectangle until the next focus, close, open or title event. Folding it and opening it again re-reads the
+record.
+
+**Three doors, and the mouse never steals one.** A plain click toggles the detail; **ctrl**+click
+focuses that window; and the keyboard reaches all of it — **up**/**down** move the selection, **enter**
+toggles, **f** focuses the selected row's window (`f` is app-local: enumerated against
+`shell/actions.py`'s `GLOBAL` chords and `app.py`'s before it was chosen, and pinned absent from both).
+A window parked on another workspace is focused through the desktop's existing open/re-focus door — the
+§3 singleton path the palette uses — so the workspace switch and the activation are one deliberate act,
+and `WindowManager.focus()` still refuses a cross-workspace record exactly as §4 decided. Rows consume
+their own mouse presses, so a click inside the task manager never raises the task manager's own window;
+the frame's resize corner is the one press handed back to the window manager, and both facts are pinned.
+Exit and Kill buttons are **not** in this version (owner: deferred).
+
+**The strip that stayed.** Ruling 1 keeps a compact machine-stats strip — `up`, `load`, `mem` as
+`MetricTile`s — reading the desktop's existing `SystemService` snapshot through the existing
+`system_changed` signal, so `widgets/metric.py` keeps two *real* consumers and its architecture guard
+passes on merit with zero guard edits. `nhsd.services.system` remains the only service this app imports.
+Per-app CPU, RAM and process counts are absent because the desktop does not sample them (see *Known
+limits*); `?` still stands for anything it does not have.
+
+**Size: inherited, and audited.** No `default_size` and no `min_size` override — §14's confirmed 48×12 /
+32×8 still governs, and the layout fits inside it. Measured: content 46×9 gives a 1-row strip over an
+8-row list, six windows whole with no scrollbar; the 32×8 floor gives content 30×5, a 26-column row
+budget after the reserved scrollbar gutter, every row exactly one row tall (the line is sized to the
+box, so nothing reflows), four windows whole, and a fifth row or an open detail scrolling to reach —
+never a silent clip. Record: `architecture/development-notes.md` 2027-01-01; tests:
+`tests/test_dashboard.py` (87), `tests/test_wm.py` (the `opened_at` legs).
+
+
 ## Configuration
 
 JSON, via the standard library only. Layers, highest wins: `--config PATH` (replaces the user
@@ -1707,16 +1773,20 @@ threshold crossings, so dragging a terminal edge does not thrash repaints.
   when its level is next refreshed (browse, `r`, or a rebuild — never a timer), and a result
   whose path has since disappeared answers "Gone" and is forgotten rather than opened. Deleted
   or renamed roots are detected at plan time (one `stat` each), not polled mid-second.
-- **The dashboard shows the snapshot the service already keeps — and that snapshot's limits are
-  the tile set's limits.** P19 added *no* metric, poller or second sampling path, so anything
-  `SystemService` does not cache cannot appear: the load tile carries the 1-minute value (the
-  triple is the System app's), the disk tile the first cached mount (the service's default list
-  is `/`; every mount is listed by the System app), and rates print `?` until the sample that
-  makes them computable exists — shown, never guessed. At the 32-column window minimum a value
-  longer than its ~15-cell tile *clips* inside the height-1 line rather than reflowing (the
-  `packages` lesson: the fixed rows are the contract); `architecture/19` records each width.
-  The notification count is a possible later tile (P13's record), not a missing one today, and
-  widget plugins, scripting and panel-resident widgets stay exactly where §1/§13 parked them.
+- **The task manager shows what the desktop already knows — and nothing more.** Its stats strip keeps
+  three of `SystemService`'s cached fields (`up`/`load`/`mem`), with P19's limits unchanged: the load
+  tile carries the 1-minute value (the triple is the System app's), and a value longer than its cell
+  *clips* inside the height-1 line rather than reflowing. Its rows come from the window manager, and
+  three things the desktop does not have are therefore **absent, not zero**: per-app CPU, per-app RAM
+  and a child-process count — NHSD samples none of them (a registered app is an in-process widget, not
+  a process), and the machinery to produce them would be a per-PID poller, which §8, §11 P19's gate and
+  the owner's apps-only ruling all refuse. Two more honest limits belong to the rows: a window's
+  geometry is shown only in its detail, and `apply_desired` (a drag, a resize) publishes nothing, so a
+  detail opened before a drag can show the pre-drag rectangle until the next focus, close, open or title
+  event — folding it and opening it again re-reads the record. `architecture/development-notes.md`
+  2027-01-01 records the measurement. The notification count is a possible later tile (P13's record),
+  not a missing one today, and widget plugins, scripting and panel-resident widgets stay exactly where
+  §1/§13 parked them.
 - **P20 tiles what fits and says so when it does not.** The grid's cells must each be at least the
   §14 32×8 minimum, so a workspace's tiled capacity is `⌊cols/32⌋ × ⌊rows/8⌋` — four windows at the
   80×24 floor, nine at 100×30. Asking for more is *refused* rather than drawn badly (nothing moves,

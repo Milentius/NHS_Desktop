@@ -22,17 +22,20 @@ from these files rather than re-running the app.
 | `settings-appearance.svg` | The theme list with the installed marker (`●` on `nhsd-night`) and the `terminal: 256-colour` tier line | Good reference for §6's theme roles |
 | `about.svg` | Version, interpreter, the two declared dependencies, "This machine", and what nhsd reads and writes (§9) | Shows `no sample taken yet` — the unsampled metrics state, see below |
 | `help.svg` | The Help **app** window — `?`'s destination since C4 R1 retired the overlay — with the derived tab rail and the Desktop tab's key table | Captured 2026-12-09: the sheet is `shell/actions.py:table()`, rendered — the authoritative key list, as shown |
-| `tiling.svg` | §20 tiling: Editor / Files / About side by side in a three-cell grid, plus the Dashboard window | Best single frame for the layout; the Dashboard cell and About's metrics show the unsampled state |
+| `tiling.svg` | §20 tiling: Editor / Files / About side by side in a three-cell grid, plus the **old Dashboard window** | Best single frame for the layout; the Dashboard cell and About's metrics show the unsampled state. **Stale since 2027-01-01:** the `dashboard` window in it is the pre-TASKMAN-1 tile dashboard, and the shipped SVGs are frozen — the frame needs a retake, not a caption change |
 
 ## Excluded frames (2) — pending retake, deliberately not committed
 
 `architecture/future-improvements.md` §2.4 names the known frame problems. Two frames fail them and
 are **not** part of this directory; they exist only in the off-`/tmp` backup until they are retaken:
 
-* **`dashboard.svg` — excluded.** The widget surface renders its empty-sample state: the readouts come
-  out as `cpu ? disk ? / load ? up ? / mem ? net ?` over a largely blank window. That is the live
-  product behaviour at capture time, not a broken screenshot, and §2.4's item 1.1 is its real fix. A
-  README frame must not present an unpopulated dashboard as the dashboard.
+* **`dashboard.svg` — excluded, and now doubly so.** The widget surface renders its empty-sample state:
+  the readouts come out as `cpu ? disk ? / load ? up ? / mem ? net ?` over a largely blank window. That
+  is the live product behaviour at capture time, not a broken screenshot, and §2.4's item 1.1 was its
+  real fix. A README frame must not present an unpopulated dashboard as the dashboard. **Since
+  2027-01-01 the window it would have shown no longer exists**: `apps/dashboard` is the Task Manager
+  (owner ruling TASKMAN-1), so a retake is a *new* frame of a different app, and the old capture stays
+  out.
 * **`startmenu.svg` — excluded.** §2.4's "start-menu void". The category list itself renders, but the
   frame is a small box on an otherwise empty screen and loses the shell context (no panel or taskbar
   line in it at all), so it reads as a void rather than as the start menu in use.
@@ -48,9 +51,13 @@ are **not** part of this directory; they exist only in the off-`/tmp` backup unt
 * `settings-desktop.svg` was not in the original keep-list; it renders clean, so it is in.
 * `about.svg` and the `tiling.svg` Dashboard cell both show `no sample taken yet`. Kept because the
   windows' own subjects (the About report, the tiled grid) are intact — they retire with §2.4 item 1.1.
+  The `tiling.svg` cell carries a second staleness since 2027-01-01: it shows the tile dashboard, and
+  the app that occupies that id now is the Task Manager.
 
-**Retake order, when the owner's hand-verify comes back:** `dashboard`, `startmenu`, then any frame the
-owner marks. One drift the rethink (C0–C4) did introduce: `desktop.svg`, `tiling.svg` and `about.svg`
+**Retake order, when the owner's hand-verify comes back:** `dashboard` — now a **new** frame of the
+Task Manager, since 2027-01-01 the window that id opens is no longer the one the exclusion note
+described — then `tiling` (its fourth cell names a window that has changed), then `startmenu`, then any
+frame the owner marks. One drift the rethink (C0–C4) did introduce: `desktop.svg`, `tiling.svg` and `about.svg`
 still carry the pre-C4 panel hint (`ctrl+p apps`) their 2026-12-03 capture ran under — the shipped hint
 is `ctrl+p apps+actions` now, as `help.svg` shows. Retaking those three is the owner's call, same rule
 as always; nothing else needs regenerating.

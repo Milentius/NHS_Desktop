@@ -6964,3 +6964,269 @@ and left to the measurement lane.
    `DesktopContext`. It is printed in the tray row as `(toast)` and pinned by name, so replacing it is
    a one-line decision, not drift.
 
+
+## 2027-01-01 — TASKMAN-1: the dashboard window becomes the Task Manager
+
+Baseline `6da4b89` (branch `testing`, `git status --porcelain` empty before the first edit and
+re-checked after the last). Suite of record at this commit, re-collected fresh rather than trusted:
+**2973 collected, 0 loader errors** (`unittest.TestLoader().discover("tests")`), matching the brief's
+2961+12. Chunk **TASKMAN-1** — owner rulings 2027-01-01, executed from `~/team/reports/TASKMAN-1-RECON.md`.
+Repo files touched: `nhsd/apps/dashboard/view.py` (the repurpose), `nhsd/apps/dashboard/__init__.py`
+(the title and the factory hand), `nhsd/wm/record.py` + `nhsd/wm/manager.py` (the one authorised §4
+model change), `tests/test_dashboard.py` (retarget + new pins), `tests/test_wm.py` (the field's tests),
+and the docs pass: this entry, `CHANGELOG.md`, `architecture/future-improvements.md` 1.1,
+`architecture/README.md`'s drift table, `README.md`, `docs/img/README.md`. **No new file** — §2's
+three-file cap for `apps/dashboard/` is used by two files, so the one spare slot was deliberately not
+spent (§2's own rule: files arrive when a phase needs them, and nothing here needed a third).
+`nhsd/app.py` untouched at exactly **210 lines**; no guard in `tests/test_architecture.py` was edited,
+relaxed or moved; no new dependency, settings field, service, interval or desktop-level key; frozen
+records `00`–`23`, the root `architecture.md` mirror, `debian/`, `pyproject.toml`, `install.sh` and
+`docs/img/*.svg` untouched; no `git add`, no commit, no push, no `nhs-*` helper (the owner lands).
+
+**What was ruled, and what was actually changed.** Ruling 1 made the rename cosmetic, so the identity
+plumbing is untouched: the package directory, `AppSpec(id="dashboard")` (the session file and
+`window.sizes` both key on it — `services/session.py:67`, `wm/manager.py::_size_from_config`), the
+`("d", "▦")` glyphs, `category="system"` and `tests/test_dashboard.py`'s filename all survive verbatim.
+One field moved: `DashboardView.window_title` `_("Dashboard")` → `_("Task Manager")`. The claim that
+the palette and Start menu follow it was **verified, not assumed**: `registry.palette_label` renders
+`"▦ Task Manager"` and `startmenu.group_apps` puts the same string in the System bucket, and both are
+pinned (`test_the_palette_and_start_menu_labels_follow_the_spec_title`). The class keeps its P19 name
+`DashboardView` — ruling 1 did not ask for a second rename, and the CSS type selectors and the registry
+line are the only things that read it.
+
+**The strip keeps the guard honest on merit (ruling 1).** `up`/`load`/`mem` are `MetricTile`s fed from
+`SystemService`'s cached snapshot through the existing `system_changed` signal, with P19's lifecycle
+(subscribe on mount, unsubscribe on unmount) and diff-before-write. The `TYPE_CHECKING` token import the
+recon measured (option b) was forbidden by ruling and is not used: `nhsd.widgets.metric` and
+`nhsd.services.system` are both runtime imports of this module, so
+`WidgetMetricRuleTest.test_widgets_metric_exists_and_has_two_real_app_consumers` and
+`test_dashboard_is_a_bounded_app_that_uses_the_existing_service_only` pass **unmodified** — measured on
+this tree, both classes green. The same hand as before means no new acquisition: the static
+`ACQUISITION_CALLS` scan and the behavioural pin (`workspace.samples`/`ticks` frozen, timer-name set
+frozen, `len(view._timers) == 0`) both pass, and the 150-cycle soak was retargeted rather than dropped.
+The CPU sparkline left with the tiles; its behaviour stays pinned where it is still consumed
+(`tests/test_metric.py::MetricSparklineTest`, `tests/test_apps.py:622`), and the retargeted
+`test_the_strip_adds_no_second_history_buffer` proves this view neither shows nor keeps a second ring.
+
+**Rows: identity and state, from the manager, joined through the registry (ruling 2).**
+`WindowManager.records` is the whole set across workspaces in insertion order, which is opening order —
+the same stability argument §11 P23 used for `cycle` — so raising a window never reshuffles the list
+(pinned). A window whose `app_id` is `None` is run data (§3: a launched command, a discovered `.desktop`
+program) and gets no row; that is asserted, not incidental. Each row prints the selection marker, the
+app's **expanded** glyph (the palette's form), the window's own title, the state **word**, the workspace
+number 1-based (the taskbar switcher's numbering, `shell/taskbar.py:324`) and the focused marker — and
+no geometry, on either side pinned (a row that leaked `x=` and a detail that omitted it both fail).
+Focus is answered per workspace: `manager.active` for the visible one, `manager.active_for(ws)` for a
+parked one, because recon B.2/E established there is no live cross-workspace flag to read. Titles are
+`strip_control`-ed and markup-escaped before display — the §9 rule P19 applied to a mount name, retargeted
+to the string this app now reads from a child program through OSC.
+
+**Per-app CPU, RAM and process counts are absent, not zero (ruling 3).** Recon E measured why:
+`SystemSnapshot` is machine-wide (`services/system.py:114-153`), the sweep reads no per-PID file, and a
+per-app number would need a new data source **and** a new interval — §8's event-driven rule, §11 P19's
+gate, the static guard at `tests/test_architecture.py:1481`, and the owner's own apps-only ruling all
+refuse it. So the window shows none of them, and `test_no_per_app_metric_is_declared_read_or_fabricated`
+sweeps the package for the names so a later chunk cannot add one quietly. Anything the app does show
+still follows P19's rule: a value it does not have prints `?` (an unrecorded `opened_at`, an app id the
+registry no longer knows).
+
+**The one §4 model change (ruling 3, second half).** `WindowRecord.opened_at: Optional[float] = None`,
+written once at the record's construction in `WindowManager.open` (`manager.py:643-656`) with
+`time.time()` — the codebase's existing convention for a start moment (`Launch.started_at`,
+`SystemSnapshot.sampled_at`). It is appended after the existing fields, so positional construction of
+the older fields is unchanged; no transition after it (`focus`, `minimise`, `maximise`, `restore`,
+`set_title`, `move_to_workspace`, `switch_workspace`) rewrites it, and closing then reopening records a
+new moment rather than inheriting the old one — all four legs tested in `tests/test_wm.py`. Nothing
+polls: the field exists because a window came into being, and the only reader is the detail view at
+expand time. Session restore is unaffected because `services/session.py` writes its own `SessionWindow`
+schema and never enumerates record fields.
+
+**Interaction (rulings 3+4, in the owner's words: "the ui is not swapping randomly on the user, they
+have to initiate it").**
+
+- **Detail on demand.** A plain click on a row, or **enter** on the selected row, toggles an inline
+  `Section` under it — geometry, state, workspace, running-since, category — **read at expand time**.
+  `windows_changed` may refresh an open detail and does, but nothing depends on it: `apply_desired`
+  publishes nothing (recon B.3) and no publish was added to the drag path, so a detail opened before a
+  drag keeps showing the pre-drag rectangle until the next focus/close/open/title event. That staleness
+  is the ruling's accepted cost, and it is pinned in both directions — the drag does **not** reach the
+  open detail, and folding plus re-opening **does** re-read it.
+- **Ctrl+click focuses.** Same workspace → `wm.focus(record)`. Parked on another workspace → the
+  desktop's existing open/re-focus door, `DesktopContext.open_app(app_id)` → `WindowManager.open_spec`,
+  which switches to the record's workspace and focuses the **same** record as one act (recon B.4's
+  measurement). No new raw cross-workspace focus was added: `wm.focus()`'s `False` at `manager.py:834`
+  is a §4 decision and is pinned still returning `False` with the workspace unchanged.
+- **Mouse consumption — the troll fix.** Recon C.1 measured that `Window.on_mouse_down` posts
+  `ActivateRequested` regardless of modifiers and runs before any row action, so a click inside the task
+  manager raised the task manager. The fix is scoped to this app's widgets: `TaskRow` stops its own
+  press/release (and the view stops the rest of its body's), `Window.on_mouse_down` and shell routing are
+  untouched, and §4's "click anywhere raises that window" is pinned still passing for another app's body.
+  One press is deliberately **not** consumed: the frame's resize grip. Measured on this tree, a press on
+  the inner grip cell still arms `kind="resize"` and a press on a row arms nothing and moves nothing.
+  The action is taken on **`MouseUp`**, not on `Click`, because 8.2.8 synthesises the `Click` from the
+  `MouseUp` (`app.py:4110`, `events.py:692` copy its `ctrl`) while `Pilot.click` fakes the `Click` and
+  bypasses that path (recon C.2, caveat 5) — so the release is the event whose modifier means something.
+- **Keyboard parity (§7).** **up**/**down** move the selection, **enter** toggles the detail, **f**
+  focuses the selected row's window. `f` was chosen after enumerating the desktop's chords
+  (`shell/actions.py` GLOBAL: `tab`, `shift+tab`, `ctrl+w`, `ctrl+n`, `ctrl+r`, `ctrl+delete`,
+  `ctrl+pageup`/`ctrl+pagedown`, the six `ctrl+shift`+navigation tiling chords, `ctrl+t`,
+  `question_mark`; `nhsd/app.py`: `q`/`ctrl+q`) — none is `f`, and the pin asserts the app's whole local
+  set is collision-free against that table. One measured surprise, recorded rather than worked around:
+  `Window.focus_content()`'s fallback ("first focusable descendant in DOM order") lands on the
+  `VerticalScroll`, and `ScrollableContainer` binds `up`/`down` to `scroll_up`/`scroll_down`
+  (`textual/containers.py:49-50`), so with the scroll focused the arrows paged the list and no row was
+  ever selected. The view therefore answers `initial_focus()` with a row — the §3 duck-hook family the
+  Files and Calculator apps already use — and the row owns the four keys.
+- **No Exit/Kill buttons in v1** (owner: deferred; kill waits on the launcher-race decision). Where a
+  future row action goes, `TaskRow.FocusRequested`'s docstring records the ruling: an Exit must post
+  `Window.CloseRequested` (handled at `shell/workspace.py:1105-1108` → `close_window`, "the one way a
+  window is closed") and never call `wm.close()`, which bypasses the body's `close_requested()`
+  dirty-buffer guard (recon B.4).
+
+**Section chrome, copied and audited (ruling 5/6b).** `Section` is a verbatim app-local copy of
+`apps/bashrc/view.py:332-377` — same `►`/`▼` marks, same `DEFAULT_CSS`, every BM4-FIX finding intact:
+`border: none !important` (the `Collapsible:ansi` variant at `_collapsible.py:123` outranks a type
+selector, so weight is the only durable answer and `hkey` charges a layout row), `margin-top: 1` with
+`Section:first-child { margin-top: 0 }`, `padding: 0` against the stock paddings, `Contents` at
+`height: auto`, and the `VerticalScroll` column. Importing it from `apps/bashrc` would breach §2;
+promoting it to `widgets/` is deferred by ruling. This app's own permanent audit pin mirrors BM4-FIX's:
+`test_no_direct_child_of_the_rows_column_is_flexible` counts the column's children (rows + open details,
+`2n-1` at the pinned state) and asserts `Unit.AUTO` per child, so a future group cannot arrive silently
+flexible; `test_the_view_has_exactly_one_flexible_child_and_it_is_the_scroll` names the one child that is
+allowed to carry the slack. Chrome is asserted at the ANSI tier and the full-colour tier on the real
+desktop with the tier forced (`SectionChromeStandardTest` / `SectionChromeTruecolorTest`), because a bare
+mount cannot see the defect at all.
+
+**One CSS addition the copy forced, measured.** `scrollbar-gutter: stable` on `#task-rows`. A row line is
+sized to its box, and `Widget.scrollbar_size_vertical` reports **0 while the bar is hidden**
+(`widget.py:2157-2166`) — so at the 32×8 floor the column measured 28 columns with no bar and 26 with
+one, and a line sized to 28 lost its right-hand end (the focused marker) the moment the bar appeared.
+Reserving the gutter is BM4-FIX's measured rule ("reserve the scrollbar's columns before the bar exists")
+expressed in the one property Textual provides, and the floor test now re-measures the reservation
+instead of trusting it.
+
+**Size audit (ruling 6c), measured at every rung, not reasoned.** `SPEC` declares neither
+`default_size` nor `min_size`, so §14's confirmed **48×12 / min 32×8** still governs and **no override was
+needed**. The arithmetic:
+
+| rung | window | content | strip | rows column | row box | line budget | rows whole, no scroll | overflow behaviour |
+|---|---|---|---|---|---|---|---|---|
+| 80×24 default | 48×12 | 46×9 | 1 row | 8 rows | 42×1 | 42 − 21 = 21 title cols | **6** | 7th row, or any detail, scrolls |
+| 80×24, 4 rows + 1 detail | 48×12 | 46×9 | 1 | 8 | 42×1 | 21 | — | bar shown, `max_scroll_y` 3, virtual 11 |
+| 100×30 | 48×12 | 46×9 | 1 | 8 | 42×1 | 21 | 6 | same (the window is clamped by the terminal, not by the app) |
+| **floor** | **32×8** | **30×5** | 1 | **4** | **26×1** | **26 − 21 = 5** (8 at `normal`) | **4** | bar shown, `max_scroll_y` 7, virtual 11, last child whole |
+
+Every row is exactly **one row tall** at every rung (no reflow — the line is sized to the box and
+`text-wrap: nowrap` is the backstop), the state word survives the floor's worst case (`>▦ Task Ma…
+normal ws1 ●`, 26 columns), and anything that does not fit is reachable by the scroll: the floor leg
+asserts the disjunction (bar shown, `max_scroll_y > 0`, last child whole at the end) rather than
+assuming a fit. `MIN_ROW_COLS = 26` is pinned equal to the measured floor (`content_region 28 − gutter
+2`), the same constant/CSS anti-drift shape BM4 used for `CHANGES_MIN_COLS`. The alternative §14 route —
+a named, tested `min_size` override pinned in `tests/test_registry.py` — was **not** taken, because the
+layout fits and an override nobody needs would be a new audited number to maintain.
+
+**Tests: 30 defs / 39 executed → 73 defs / 87 executed (+48).** `DashboardSecondSizePairTest` still
+inherits the live-desktop class, now 14 legs at (100, 30). Every retarget is named with its one-line
+justification in the docstring and in `~/team/reports/TASKMAN-1.md`; no assertion was deleted or relaxed.
+The new acceptance pins are (a) a live opened app appears as a row with its focused marker and closing it
+removes it, driven by `windows_changed` with zero new timers, static leg untouched; (b) a click inside
+leaves this window's activation and stacking unchanged **and** §4's click-to-raise still passes for
+another window; (c) same-workspace ctrl-focus, cross-workspace switch-then-focus through the existing
+door, and `wm.focus()`'s §4 refusal itself unchanged; (d) the SGR packet at the parser (`ESC[<16;5;7M`
+→ `MouseDown` with ctrl, `ESC[<16;5;7m` → `MouseUp` with ctrl, `ESC[<0;5;7M` → no modifier, legacy
+`ESC[M…` → **no event at all**, both halves stated) plus the widget leg with a constructed
+`MouseUp(ctrl=True)` posted through the real screen routing — and stated plainly, `Pilot.click` is not
+wire evidence; (e) detail shows geometry + running-since, rows show neither; (f) this app's `height:auto`
+audit and the chrome at both tiers; (g) the strip still imports `widgets/metric` and `services/system`
+with zero guard edits. `tests/test_wm.py` gains the three `opened_at` legs; `tests/test_architecture.py`
+gains nothing and changes nothing.
+
+**Suite.** Targeted, each alone, venv interpreter, `env -u NO_COLOR -u FORCE_COLOR -u COLORTERM`, box
+idle and alone: `tests.test_dashboard` **Ran 87 tests in 814.001s / OK**; `tests.test_wm`
+**Ran 108 tests in 435.429s / OK**; the seven-module guard set
+`test_architecture + test_i18n + test_registry + test_help + test_palette + test_settings_app +
+test_apps` **Ran 358 tests in 1615.091s / OK** — the recon's 358 unchanged, which
+is the expected shape for a chunk that added no test outside `test_dashboard.py` and `test_wm.py`, and
+the run that proves `tests/test_architecture.py` was never touched. The consumer modules
+`test_metric + test_system + test_tiles + test_workspace` **Ran 183 tests in 365.939s / OK**.
+Two earlier runs of `tests.test_dashboard` are disclosed rather than smoothed: **87 / 842.840s /
+FAILED (failures=9)** (all nine in the new tests, and the source of the `scrollbar-gutter: stable`
+reservation, the `initial_focus()` hook and the expand-time detail text described below) and
+**87 / 838.407s / OK** on the tree before `ROW_KEYS` was unified.
+**The chrome pin discriminates, measured:** deleting `!important` from this app's copied `Section`
+(`view.py:299`, then restored byte-identical — `diff -q` silent) fails
+`SectionChromeStandardTest.test_no_frame_paints_a_rule_at_the_ansi_tier` with
+`AssertionError: 'hkey' not found in ('', 'none') : task-detail-win-1 carries a top rule: ('hkey',
+Color(0, 0, 128, ansi=4))` — `ansi=4` is `ansi_blue`, i.e. `_collapsible.py:123` winning — while the
+full-colour class stays green. BM4-FIX's asymmetry reproduced on the second consumer; one leg rather than
+eight because this column holds one frame.
+Discovery (loader only, zero executed) predicts **3024** = 2973 + 48 + 3, `loader.errors` empty.
+Full roster, inside tmux (`taskman1-roster`), box alone and idle (load 0.23 at launch, nothing else
+running), venv interpreter, env trio stripped: **`Ran 3024 tests in 7578.832s / FAILED (failures=2,
+skipped=1)`**, exit 1, 14:26:15 → 16:32:37Z. 3024 is the prediction exactly (2973 + 48 + 3) and the skip
+is `tests/test_version.py:120`'s designed one. **Both failures are wall-clock gates in modules this chunk
+does not reach** — `test_instance_reap.ReapEndToEndTest` (12 s `poll_until` for a SIGCONT'd real child to
+exit) and `test_term_replay.TerminalReplayP95Test` (240 s bound on a 5 MB pty flood). Neither is on the
+six-name known-flake roster, so both carry a chain here: order (both run long after `test_dashboard`;
+`InstanceEnvMixin` gives each case private XDG roots; no test in this chunk spawns a subprocess — the
+static guard forbids it and passed in the same run); contact-surface grep (`test_instance_reap` names
+nothing this chunk touched, `test_term_replay` reaches only `wm.open`, which gained one keyword argument);
+additive diff (+6/−0, +8/−0 in the WM); and standalone passes — the pair green on four reruns
+(16.239 s / 15.833 s / 15.890 s / 16.069 s), `ReapEndToEndTest` green three times alone on this tree and
+once on the stashed baseline (restored byte-identical, `diff -q` silent), the replay gate green in every
+rerun. `development-notes.md:1230` already records `TerminalReplayP95Test` failing exactly this way on
+the 2026-12-02 release roster and passing alone. The in-run cause is **UNVERIFIED and stated as such**:
+the same run printed healthy instruments (term throughput 1.03 MB/s against a 1.05 baseline, search cold
+11.94 s against a 30 s budget, packages p95 overshoot 17.5 ms against 500), so a sustained slow box does
+not explain a 240 s timeout; a transient pty/fd pinch after two hours of subprocess churn fits the
+observation and cannot be reconstructed after the fact. No threshold was moved, no test was skipped,
+marked expected-failure or edited to accommodate either result, and neither failure is in
+`tests/test_dashboard.py` or `tests/test_wm.py`.
+
+**Recorded, not worked around.**
+
+1. **§7's `mouse_enabled` knob was never built, and this chunk proceeded without it.** The plan says to
+   "provide a `mouse_enabled` config knob that calls `capture_mouse`/disable, so a user can restore
+   native terminal text selection" (`architecture.md:1168`, mirrored at
+   `architecture/06-editor-settings-theme.md:86` and restated at
+   `architecture/07-lifecycle-workspaces-session-terminal.md:40`). Measured on this tree:
+   `grep -rn -i mouse nhsd/settings.py` exits 1 — **there is no such setting**, and `mouse_enabled`
+   appears only in those frozen plan documents. Mouse reporting is enabled unconditionally by the
+   framework (`textual/drivers/linux_driver.py:128-137`, called from `:255`; NHSD passes no `mouse=`
+   argument anywhere — `nhsd/__main__.py:142` is a bare `app.run()`). So the brief's premise that there
+   is a mouse setting to fall back from is contradicted by the shipped code, and this chunk did **not**
+   invent one: mouse stays the always-on courtesy the Help app already states in words
+   ("the mouse is optional here: every door above has a keyboard equivalent", `apps/help/view.py:398`),
+   and every door this chunk added has its keyboard equivalent for that reason. **The knob is its own
+   future chunk.** Any text saying "turn the mouse off in Settings" would be false today, and none was
+   written.
+2. **The recon's brief numbers that did not survive re-measurement were corrected before use, not
+   after**: `REQUIRED_CONSUMERS` is at `tests/test_architecture.py:1394` (the brief's 1381-1398 is the
+   class body), and `test_dashboard.py` ran 39 tests from 30 defs.
+3. **Two rows of interpretation, stated rather than buried.** (i) The row's title is
+   `WindowRecord.title`, not `AppSpec.title`: ruling 2 names the registry join as the identity source,
+   and §4 makes the record the authority for a window's own title (`set_title` publishes, and a terminal
+   child's OSC title moves it — measured: the About app's window is titled `About nhsd` while its spec
+   says `About`). The glyph and category still come from the spec. (ii) Ruling 2 lists what a row *shows*
+   (title, state, workspace, focused marker) and what a detail *shows* (geometry, state, workspace,
+   running-since), and names `category` as join data in neither list; it is shown in the detail, labelled
+   `kind`, because printing it in the row would crowd the state word at the 32-column floor. Both are
+   one-line changes if the owner rules otherwise.
+4. **`tools/make_screenshots.py` was checked and deliberately not changed.** It opens the app by id
+   (`open_app("dashboard")`), which still exists, so the tool still runs; the frame it captures now shows
+   the Task Manager, which is what a retake should show. `docs/img/README.md` records the retake order and
+   the staleness of the two shipped frames that contain the old window (`tiling.svg`, and the excluded
+   `dashboard.svg`). The images themselves are frozen and untouched.
+5. **`architecture/19-widget-dashboard.md` and `23-integration-hardening-sweep.md` name promises this
+   repurpose makes stale** (P19's six-tile gate, P23's "dashboard six tiles + sweep repaint" scenario
+   step). They are frozen records and were not edited; the correction is the drift row appended to
+   `architecture/README.md`'s later-rulings table, the same route BM1/BM2/BM4/IDE-AI-1 used.
+6. **Two roster gates failed, and neither was made to pass.** `test_instance_reap.ReapEndToEndTest` and
+   `test_term_replay.TerminalReplayP95Test` timed out inside the certifying run and are green standalone
+   (the chain, the rerun counts and the 2026-12-02 precedent are in the Suite paragraph above). They are
+   reported with the run's verbatim `FAILED (failures=2, skipped=1)` line rather than smoothed into an
+   OK: no threshold was moved, no test was skipped, marked expected-failure or rewritten, and the
+   in-run cause is recorded UNVERIFIED because this box cannot reconstruct two hours of pty/fd history
+   after the fact. Flagged for the coordinator: if the owner wants a certified-green roster on this
+   landing, a second full run is the cheap answer (the two gates are the only open question), and neither
+   subsystem is touched by this chunk's code.

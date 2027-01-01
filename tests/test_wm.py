@@ -11,6 +11,7 @@ make the expected delta drift. Layer-relative coordinates stay fixed.
 
 from __future__ import annotations
 
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -178,6 +179,34 @@ class RecordTest(unittest.TestCase):
     def test_no_widget_is_assumed(self):
         self.assertIsNone(WindowRecord(id="win-1", title="t").widget)
 
+    def test_opened_at_is_absent_until_the_manager_opens_the_window(self):
+        """TASKMAN-1 (§4 model change): `opened_at` is additive, defaults to `None`, and NO model
+        transition invents a time. `WindowManager.open` is the one write site; a bare record — the
+        shape every pre-existing test and every caller outside the manager builds — says nothing."""
+        record = WindowRecord(id="win-1", title="t")
+        self.assertIsNone(record.opened_at)
+        record.minimise()
+        record.maximise(80, 22)
+        record.restore()
+        record.set_geometry(1, 2, 40, 10)
+        self.assertIsNone(record.opened_at, "a model transition wrote an open time (§4: the manager owns it)")
+        self.assertEqual(record.geometry, (1, 2, 40, 10))
+
+    def test_opened_at_does_not_disturb_the_fields_it_sits_beside(self):
+        """The field was APPENDED, so positional construction of the older fields is unchanged, and the
+        two repr-hidden geometry caches keep being repr-hidden (the task manager reads the timestamp, so
+        it is legitimately part of the record's shown state; the caches are not)."""
+        record = WindowRecord(
+            "win-1", "t", 0, 0, 40, 10, 32, 8, WindowState.MAXIMISED
+        )
+        self.assertEqual((record.x, record.y, record.cols, record.rows), (0, 0, 40, 10))
+        self.assertIs(record.state, WindowState.MAXIMISED)
+        self.assertIsNone(record.opened_at)
+        shown = repr(record)
+        self.assertIn("opened_at", shown)
+        self.assertNotIn("restore_geometry", shown)
+        self.assertNotIn("floating_geometry", shown)
+
 
 class ManagerTest(unittest.IsolatedAsyncioTestCase):
     async def test_open_registers_mounts_and_activates(self):
@@ -194,6 +223,39 @@ class ManagerTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(manager.active, record)
             self.assertIsInstance(record.widget, Window)
             self.assertEqual(len(app.screen.query(Window)), 1)
+
+    async def test_opening_records_the_moment_and_nothing_else_rewrites_it(self):
+        """TASKMAN-1 (§4): `WindowManager.open` is the ONE write site for `opened_at`, and it is written
+        once — no transition after it touches the field, and no polling produces it (the value exists
+        because a window came into being, not because something asked the clock on a schedule)."""
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            manager = app.screen.window_manager
+            before = time.time()
+            record = await open_window(app, pilot, "first")
+            after = time.time()
+            self.assertIsNotNone(record.opened_at, "open() did not record the moment")
+            self.assertGreaterEqual(record.opened_at, before)
+            self.assertLessEqual(record.opened_at, after)
+            frozen = record.opened_at
+            second = await open_window(app, pilot, "second")
+            self.assertGreaterEqual(second.opened_at, frozen,
+                                    "a later window claims an earlier open time")
+            manager.focus(record)
+            manager.minimise(record)
+            manager.maximise(record)
+            manager.restore(record)
+            manager.set_title(record, "renamed")
+            manager.move_to_workspace(record, 1)
+            manager.switch_workspace(1)
+            await pilot.pause()
+            self.assertEqual(record.opened_at, frozen, "a later transition rewrote the open moment")
+            manager.close(record)
+            reopened = await open_window(app, pilot, "first")
+            await pilot.pause()
+            self.assertGreaterEqual(reopened.opened_at, frozen,
+                                    "a reopened window must not inherit the closed one's time")
 
     async def test_first_window_fits_the_minimum_supported_desktop(self):
         app = make_app()

@@ -30,7 +30,10 @@ new data — sysfs readings need no dependency, but §8's interval/poll argument
 **Dependencies.** The System app and `widgets/metric.py` (P19's shared widget, already earned by
 two consumers); `SystemService`'s cached snapshot and single signal. A new data source must not
 add a second interval or a poll loop without §8 justification.
-**Constraint — the Dashboard relationship.** The Dashboard app currently shows nothing worth
+**Constraint — the Dashboard relationship.** *(Amended 2027-01-01 by owner ruling TASKMAN-1 — the
+complaint below is RESOLVED, and resolved differently than written; the resolution paragraph is
+after the 2026-12-04 status. Kept as the reading it was, per this file's own rule that a superseded
+entry stays readable with its date.)* The Dashboard app currently shows nothing worth
 keeping open (the shipped empty state is literally `no sample taken yet` —
 `nhsd/apps/system/view.py:42`, and the "no sample yet" snapshot path in
 `nhsd/apps/dashboard/view.py:147`); it rotted precisely because it has no content the owner
@@ -45,6 +48,29 @@ thermal line, all from the one `SystemService` sweep, which grew per-core/swap/t
 same sample; the dashboard-content half (AI stats, daily/weekly usage) stays PROPOSED on the
 recorded AI dependency. Record: `development-notes.md` 2026-12-04; shipped text: README
 "System monitor (post-release, 2026-12-04)".
+
+**Status (2027-01-01): the "nothing worth keeping open" complaint is RESOLVED — by repurposing the
+window, not by filling it.** Owner ruling TASKMAN-1: `apps/dashboard` is now the **Task Manager** —
+one row per open app window (identity, state word, workspace, focused marker) over a compact
+uptime/load/memory stats strip, with an inline detail frame per row. The window is worth keeping
+open because it answers the question an SBC desktop actually asks ("what is open, where, and since
+when"), not because more readouts were added to it. Consequences for this item, stated exactly:
+
+* **The dashboard-content half is no longer this item's to feed.** The reading above — "monitor
+  first, dashboard content second" — is retired: the System Monitor surface stays in `apps/system`
+  (where the 2026-12-04 delivery put it) and `apps/dashboard` is not its second copy.
+* **The AI-stats / historical-usage idea stays PARKED, unchanged in status.** It was gated on
+  `services/ai.py` having no usage accumulator; that is still true (IDE-AI-1 shipped plan/build
+  edits, not a usage counter), so the item remains PROPOSED on the same recorded dependency. What
+  changed is only *where* it would live: not in the task manager.
+* **Per-app CPU / RAM / child-process counts remain out.** They are not sampled anywhere in NHSD,
+  and showing them would need a per-PID poller — §8's event-driven rule, §11 P19's no-new-source
+  gate and the owner's own apps-only ruling all say no (measured in `~/team/reports/TASKMAN-1-RECON.md`
+  section E). The task manager therefore shows no such number, and `tests/test_dashboard.py` pins
+  that the package never names one.
+
+Record: `development-notes.md` 2027-01-01 TASKMAN-1; `CHANGELOG.md` TASKMAN-1; shipped text: README
+"Task Manager (was: the Dashboard)".
 
 ### 1.2 Service manager — a `systemctl` TUI — PROPOSED, high value
 **What.** List units, **start / stop / restart / logs**.

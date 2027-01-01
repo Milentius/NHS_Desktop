@@ -7,6 +7,115 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## TASKMAN-1 — the dashboard window becomes the Task Manager (2027-01-01)
+
+* **What this is.** Owner ruling 2027-01-01, executed as chunk **TASKMAN-1**: `apps/dashboard` is
+  repurposed from P19's six-tile widget dashboard into the desktop's **task manager**. Full record:
+  `architecture/development-notes.md` 2027-01-01 TASKMAN-1 entry; recon
+  `~/team/reports/TASKMAN-1-RECON.md`; builder report `~/team/reports/TASKMAN-1.md`. Baseline
+  `6da4b89` on `testing`, porcelain empty before the first edit. **The rename is cosmetic by ruling**:
+  the package directory, `AppSpec(id="dashboard")` (the session file and `window.sizes` key on it), the
+  `("d", "▦")` glyphs, `category="system"` and `tests/test_dashboard.py`'s filename all stay; the only
+  identity field that moves is the window title → **Task Manager**, and the palette row and Start-menu
+  row follow that one field (verified by test, not assumed). No new dependency, no new file, no settings
+  field, no schema change, no new service, no new interval, no desktop-level key; `nhsd/app.py`
+  untouched at **exactly 210 lines**; frozen records `00`–`23`, the root `architecture.md` mirror,
+  `debian/`, `pyproject.toml`, `install.sh` and `docs/img/*.svg` untouched; no `git add`/commit/push and
+  no `nhs-*` helper (the owner lands).
+* **The rows.** One row per **open app window**, enumerated from `WindowManager.records` across all
+  workspaces in opening order and joined through `WindowRecord.app_id` → `AppSpec` for the glyph and
+  category. A row shows identity and state only — selection marker, glyph, the window's own title, the
+  state **word** (`normal`/`minimised`/`maximised`), the workspace number (1-based, the taskbar's
+  numbering) and the focused marker (`●`/`○`) — and **no geometry**. Nothing is colour-only (§14). A
+  window with `app_id is None` is run data (§3: a launched command, a discovered `.desktop` program) and
+  gets no row. An OSC title from a child program is `strip_control`-ed and markup-escaped before it is
+  printed (§9), the rule P19 applied to a mount name, retargeted. Per-app CPU, RAM and child-process
+  counts are **absent, not zero**: nothing in NHSD samples them, and the machinery to produce them would
+  be a per-PID poller (§8, §11 P19's gate, the owner's apps-only ruling); `tests/test_dashboard.py`
+  sweeps the package for the names so they cannot arrive later by accident.
+* **The strip that stayed.** `up` / `load` / `mem` as `MetricTile`s, reading the desktop's existing
+  `SystemService` snapshot through the existing `system_changed` signal, with P19's lifecycle and
+  diff-before-write semantics intact. This is what keeps `widgets/metric.py`'s two-consumer rule true on
+  merit rather than on a token import — the `TYPE_CHECKING` dodge the recon identified was **forbidden**
+  by ruling — so `tests/test_architecture.py:1394` and `:1544` run **unmodified and green**, and
+  `nhsd.services.system` remains the only service this app names. The CPU sparkline left with the tiles;
+  it stays pinned where it is still used (`tests/test_metric.py`, `tests/test_apps.py:622`).
+* **Interaction, and the troll fix.** A plain click or **enter** toggles an inline detail `Section`
+  under that row showing geometry, state, workspace, running-since and category, **read at expand time**;
+  `windows_changed` may refresh an open detail but is not relied on, and the staleness a drag leaves
+  (`apply_desired` publishes nothing — recon B.3) is accepted by ruling rather than papered over with a
+  new publish. **Ctrl**+click focuses that window: same workspace → `wm.focus(record)`; parked on another
+  workspace → the desktop's existing open/re-focus door (`DesktopContext.open_app`, the §3 singleton path
+  the palette uses), so the switch and the activation are one deliberate act and `wm.focus()`'s §4
+  cross-workspace `False` is untouched. Rows **consume** their mouse presses, so a click inside the task
+  manager never raises the task manager's own window (`Window.on_mouse_down` and shell routing are not
+  touched, and §4's click-to-raise is pinned still passing for other windows); the frame's resize corner
+  is deliberately handed back. Keyboard parity for every door: **up**/**down** select, **enter** toggles,
+  **f** focuses — one app-local key, enumerated against `shell/actions.py`'s `GLOBAL` and `app.py` first
+  and pinned collision-free; the window's `initial_focus()` answers with a row, because the
+  `VerticalScroll` around the rows would otherwise take the arrows for itself (measured). No Exit/Kill
+  buttons in v1 (owner: deferred); the code records that a future Exit must post `Window.CloseRequested`,
+  the guarded `workspace.py` route, never a raw `wm.close()`.
+* **The one §4 model change.** `WindowRecord.opened_at` (`nhsd/wm/record.py`), written once at
+  `WindowManager.open` (`nhsd/wm/manager.py`), purely additive and defaulted `None`, so no polling and no
+  transition after it rewrites the field — it exists so the detail can say *running since*. Session
+  restore is unaffected (the file's own `SessionWindow` schema is unchanged; a restored window records its
+  new open moment). Tested in `tests/test_wm.py`.
+* **Chrome.** `Section` is copied app-locally from `apps/bashrc/view.py:332-377` (ruling 6b:
+  rule-of-three, promotion to `widgets/` deferred, BM4's copy precedent governs; importing it across
+  would breach §2). Every BM4-FIX finding is kept — `border: none !important` (the `Collapsible:ansi`
+  tier outranks a type selector, so plain `none` loses and `hkey` charges a row), `margin-top: 1` with
+  `first-child: 0`, `VerticalScroll`, and every column child stating its own height — plus this app's own
+  permanent audit pin (child count + `Unit.AUTO` per child) and chrome asserted at the ANSI tier **and**
+  the full-colour tier. One addition the copied class's rule demanded: `scrollbar-gutter: stable` on the
+  rows column, because a row line sized to the full width loses its right-hand end the moment the bar
+  appears (measured).
+* **Size: inherited and audited, no override.** `SPEC` declares neither `default_size` nor `min_size`, so
+  §14's confirmed 48×12 / 32×8 still governs. Measured: content 46×9 → a 1-row strip over an 8-row list,
+  six windows whole with no scrollbar; the 32×8 floor → content 30×5, a 26-column row budget after the
+  reserved 2-column gutter, every row exactly one row tall, four windows whole, and more reachable by the
+  bar — never a silent clip, so no named override was needed and none was invented.
+* **Tests.** `tests/test_dashboard.py` **30 defs / 39 executed → 73 defs / 87 executed** (+48; the
+  `DashboardSecondSizePairTest` mechanism survives, now inheriting 14). Every retarget is named with its
+  justification in the report; **no assertion was deleted or relaxed** — the tile-only claims whose
+  subject left with the ruling are retargeted to the surviving equivalent (the escape rule moves from the
+  disk mount name to the window title, the per-app-metric claim becomes a static absence pin), and the
+  two whose claims belong to another app now name where they still live. New acceptance pins: (a) live
+  row appears/removes through `windows_changed` with zero new timers, static leg untouched; (b) a click
+  inside does not raise this window while §4's click-to-raise still passes elsewhere; (c) same-workspace
+  ctrl-focus, cross-workspace switch-then-focus, and `wm.focus()`'s refusal unchanged; (d) the SGR packet
+  proven at the parser (`ESC[<16;5;7M` → ctrl, `ESC[<16;5;7m` → a `MouseUp` with ctrl, legacy `ESC[M…` →
+  **no event**) plus the widget leg with a constructed `MouseUp(ctrl=True)` — `Pilot.click` fakes the
+  `Click` and is not presented as wire evidence; (e) geometry+running-since in the detail and neither in
+  the row, pinned on both sides; (f) the `height:auto` audit and the chrome at both tiers; (g) the strip
+  still imports `widgets/metric` and `services/system` with zero guard edits. Targeted, alone, idle box,
+  env trio stripped: `tests.test_dashboard` **Ran 87 tests in 814.001s / OK** (an earlier run of the same
+  module on the pre-`ROW_KEYS` tree was **87 / 838.407s / OK**, and the first was **87 / 842.840s /
+  FAILED (failures=9)** — all nine in the new tests, disclosed with what they measured in
+  `~/team/reports/TASKMAN-1.md`); `tests.test_wm` **Ran 108 tests in 435.429s / OK**; the seven-module
+  guard set **Ran 358 tests in 1615.091s / OK** (the recon's 358 unchanged, zero guard edits), and the
+  metric/workspace consumer modules **Ran 183 tests in 365.939s / OK**. A negative control deleted
+  `!important` from this app's copied `Section` and failed the ANSI-tier leg verbatim
+  (`'hkey' not found in ('', 'none') : task-detail-win-1 carries a top rule: ('hkey', Color(0, 0, 128,
+  ansi=4))`), with the full-colour class green — BM4-FIX's asymmetry, reproduced on the copy.
+  Full roster, tmux `taskman1-roster`, alone + idle (load 0.23 at launch), env trio stripped:
+  **`Ran 3024 tests in 7578.832s / FAILED (failures=2, skipped=1)`**, exit 1, 14:26:15→16:32:37Z.
+  3024 is the collected prediction exactly and the skip is `test_version.py:120`'s designed one. **Both
+  failures are wall-clock gates in modules this chunk does not reach** —
+  `test_instance_reap.ReapEndToEndTest` ("the reaped desktop did not exit after resume", a 12 s
+  `poll_until` on a SIGCONT'd real child) and `test_term_replay.TerminalReplayP95Test` ("the replay never
+  finished", a 240 s bound on a 5 MB pty flood). Neither is on the six-name known-flake roster, so both
+  are explained rather than excused: order (both run long after `test_dashboard`; `InstanceEnvMixin`
+  isolates XDG roots; no test here spawns a subprocess), contact-surface grep (`test_instance_reap`
+  references nothing this chunk touched; `test_term_replay` reaches `wm.open`, which gained one keyword
+  argument), additive diff (+6/−0 and +8/−0 in the WM), and standalone passes — the pair green 4×
+  (`16.239s`, `15.833s`, `15.890s`, `16.069s`), `ReapEndToEndTest` green 3× alone on this tree and 1× on
+  the stashed baseline, the replay gate green in every rerun. `development-notes.md:1230` records
+  `TerminalReplayP95Test` failing the same way on the 2026-12-02 release roster and passing alone. The
+  in-run cause is recorded **UNVERIFIED**: the same run printed healthy instruments (term throughput
+  1.03 MB/s, search cold 11.94 s, packages p95 17.5 ms), so sustained slowness does not explain a 240 s
+  timeout. No threshold moved, no test skipped or weakened, nothing edited to accommodate either result.
+
 ## POLISH-1 — the f9 panel aligns, the Help app drops its citations, and every popup becomes tray history (2026-12-31)
 
 * **What this is.** The UI-polish bundle from the owner's live-session findings of 2026-12-30/31,

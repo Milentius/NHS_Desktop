@@ -8,6 +8,7 @@ mechanism (§1); there is no event bus.
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Optional
 
 from textual.signal import Signal
@@ -649,6 +650,11 @@ class WindowManager:
             min_rows=min_rows,
             app_id=app_id,
             workspace=target,
+            # TASKMAN-1 (§4): the open moment is recorded ONCE, here, where the window comes into
+            # existence — the one write site for `opened_at`. No interval reads a clock to produce
+            # it, so §8's event-driven rule is untouched; a reader that wants "running since" takes
+            # the difference at its own moment (the task manager's detail view, read at expand time).
+            opened_at=time.time(),
         )
         window = Window(record, content)
         record.widget = window

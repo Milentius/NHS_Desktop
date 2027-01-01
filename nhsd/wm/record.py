@@ -55,6 +55,14 @@ class WindowRecord:
     # what makes tiled→floating an exact restoration rather than a fresh cascade. ``None`` in floating
     # mode, where there is nothing to come back from.
     floating_geometry: Optional[tuple[int, int, int, int]] = field(default=None, repr=False)
+    # TASKMAN-1 (§4 model change, owner ruling 2027-01-01): the wall-clock second this window opened,
+    # written once by `WindowManager.open` where the record is constructed. It exists because the task
+    # manager has to answer "running since when?" and nothing in the model recorded it (recon E: the
+    # only other `started_at` is `Launch.started_at`, which is per *subprocess*, and NHSD apps are
+    # in-process widgets). Purely additive: the default is ``None`` — "no opening was recorded", which
+    # is the honest state of a bare model instance and of every record built before this field — and it
+    # costs no polling, because a timestamp written at open is read, never sampled.
+    opened_at: Optional[float] = None
 
     @property
     def geometry(self) -> tuple[int, int, int, int]:
