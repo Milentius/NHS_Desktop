@@ -422,7 +422,11 @@ class FilesView(Vertical):
         # Indeterminate on purpose (§0 P4 addendum): the total is unknown until the walk ends, and a bar
         # that invents a percentage for a directory it has not finished reading would be a lie.
         progress = ProgressBar(total=None, show_percentage=False, show_eta=False, id="files-progress")
+        # A height-1 Input inside a tall-bordered box leaves zero content rows unless it carries
+        # `-textual-compact`; 8.2.8 drops `classes=` in the constructor, so add it after (§0 P7;
+        # SEARCHBOX-1).
         filter_input = Input(placeholder=_("filter — type a name; escape clears it"), id="files-filter")
+        filter_input.add_class("-textual-compact")
         body = Horizontal(
             PathTree(self._service, self._path, id="files-tree"),
             # 8.2.8's DataTable takes `zebra_stripes` but no zebra style kwarg, and str cells are

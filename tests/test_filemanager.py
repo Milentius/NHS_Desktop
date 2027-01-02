@@ -615,6 +615,27 @@ class KeyboardActionTest(ViewFixture):
         self.assertIn("found.txt", self.plain_rows())
 
 
+    async def test_typed_letters_paint_in_the_height_1_filter_box(self):
+        """SEARCHBOX-1: the height-1 filter Input carries `-textual-compact` so its content paints.
+
+        Pre-fix the `tall` border swallowed the only row: `value` held the keystrokes but the
+        painted rows were border glyphs only (§0 P7)."""
+        from textual.geometry import Region
+
+        await self.open_view()
+        await self.pilot.press("f")
+        await wait_until(lambda: isinstance(self.app.focused, Input), self.pilot)
+        box = self.view.query_one("#files-filter", Input)
+        self.assertEqual(self.app.focused, box)
+        await self.pilot.press("p", "i")
+        await self.pilot.pause()
+        self.assertEqual(box.value, "pi")
+        self.assertGreaterEqual(box.content_region.height, 1)
+        lines = box.render_lines(Region(0, 0, box.region.width, box.region.height))
+        painted = "".join(seg.text for strip in lines for seg in strip)
+        self.assertIn("pi", painted)
+
+
 class TreeNavigationTest(ViewFixture):
     """§11 P4: the tree populates children on expand, by hand, and reads nothing else."""
 

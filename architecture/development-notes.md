@@ -7230,3 +7230,39 @@ marked expected-failure or edited to accommodate either result, and neither fail
    after the fact. Flagged for the coordinator: if the owner wants a certified-green roster on this
    landing, a second full run is the cheap answer (the two gates are the only open question), and neither
    subsystem is touched by this chunk's code.
+
+## 2027-01-02 — SEARCHBOX-1: the height-1 Input trap re-earned in Search, Files and Packages
+
+Baseline `73c41a6` on `testing`, `git status --porcelain` empty before the first edit. Chunk
+**SEARCHBOX-1** fixed the §0 P7 trap at three sites that had shipped past it: Search's `#search-query`
+(`nhsd/apps/search/view.py:289-294`), Files' `#files-filter` (`nhsd/apps/files/view.py:425-429`) and
+Packages' `#packages-filter` (`nhsd/apps/packages/view.py:472-480`). Each forces `height: 1` in CSS;
+8.2.8's `Input` is a height-3 widget whose two-row `tall` border includes the content row, so the old
+box had **zero content rows**: keystrokes updated `Input.value` and the app logic ran, but typed letters
+never painted. The fix is the framework's honest height-1 shape and the Terminal app's precedent
+(`nhsd/apps/terminal/view.py:221`): construct the `Input` into a local, call
+`add_class("-textual-compact")` after construction (8.2.8's `Input(classes=...)` is silently dropped —
+§0 P7), then yield it. No CSS change, no id/placeholder/binding change, no app import, no new file.
+
+**Why every headless test missed it.** Key events route through **focus**, not layout: `Input.value`
+still held the typed text and existing tests asserted on value, rows or app state, never on what the
+box itself painted. On the wire the box looked dead. The three new pins (one per app, in the existing
+test files) exercise the real event path — focus, pilot-pressed letters — and assert both the layout
+invariant (`box.content_region.height >= 1`) and the **paint** leg via
+`box.render_lines(Region(0, 0, w, h))`, the §0 P6/P18 evidence class `tests/test_ai_region.py` uses.
+Pre-fix the structural leg fails (`AssertionError: 0 not greater than or equal to 1`); deleting each
+`add_class` line and re-running captured that failure for all three, and the restored tree is green.
+The pins are paint-level **on purpose**: a value-only assertion cannot see this class of defect.
+
+**Tests.** Targeted alone+idle+env-stripped in tmux: `tests.test_searchview`, `tests.test_search`,
+`tests.test_filemanager`, `tests.test_files`, `tests.test_packages`, `tests.test_keymap` —
+**Ran 390 tests in 1100.178s / OK**, exit 0. Collection after the change: **3027 = 3024 + 3**,
+0 loader errors. Full roster alone+idle+env-stripped in tmux (`searchbox1-roster`):
+**Ran 3027 tests in 6920.556s / FAILED (failures=1, skipped=1)**, exit 1. The one failure was the
+wall-clock gate `tests.test_editor.LargeFileTest.test_opening_editing_and_saving_5mb_keeps_the_loop_alive`
+(p95 reaction 553 ms against Textual's 500 ms `SLOW_THRESHOLD` during the 4.4 s open); it is in an app
+this chunk did not touch, and passed standalone **3×** (5.969 s, 5.857 s, 6.078 s, all `OK`). No
+threshold was moved and no test was edited, skipped or weakened; the in-run cause is UNVERIFIED. The
+skip is `tests/test_version.py`'s designed one. Full log at `~/team/reports/SEARCHBOX-1-suite.log`;
+report `~/team/reports/SEARCHBOX-1.md`. What was **not** done: only the three named sites were
+audited/fixed; Terminal and `widgets/dialog.py:85` were left alone as the brief directed.

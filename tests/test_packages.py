@@ -419,6 +419,28 @@ class KeyboardAndPagingTest(ViewFixture):
         self.assertEqual(len(launcher.vectors), 5)
 
 
+    async def test_typed_letters_paint_in_the_height_1_filter_box(self):
+        """SEARCHBOX-1: the height-1 filter Input carries `-textual-compact` so its content paints.
+
+        Pre-fix the `tall` border swallowed the only row: `value` held the keystrokes but the
+        painted rows were border glyphs only (§0 P7)."""
+        from textual.geometry import Region
+
+        view, _launcher, _desktop = await self.open_view()
+        await self.answer()
+        await self.pilot.press("3")
+        assert await self.settle(lambda: view.mode == "search")
+        box = self.app.query_one("#packages-filter", Input)
+        self.assertTrue(box.has_focus, "`3` hands the keyboard to the query box (§7)")
+        await self.pilot.press("p", "i")
+        await self.pilot.pause()
+        self.assertEqual(box.value, "pi")
+        self.assertGreaterEqual(box.content_region.height, 1)
+        lines = box.render_lines(Region(0, 0, box.region.width, box.region.height))
+        painted = "".join(seg.text for strip in lines for seg in strip)
+        self.assertIn("pi", painted)
+
+
 class RenderingSafetyTest(ViewFixture):
     async def test_untrusted_text_is_rendered_as_text(self):
         hostile = (

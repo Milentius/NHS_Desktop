@@ -286,7 +286,12 @@ class SearchView(Vertical):
         # Indeterminate: a cold build cannot know its total before walking it, and a bar that
         # invents a percentage would be a lie — the *numbers* in the status line carry it (§11 P4).
         yield ProgressBar(total=None, show_percentage=False, show_eta=False, id="search-progress")
-        yield Input(placeholder=_("search file names and paths…"), id="search-query")
+        # A height-1 Input inside a tall-bordered box leaves zero content rows unless it carries
+        # `-textual-compact`; 8.2.8 drops `classes=` in the constructor, so add it after (§0 P7;
+        # SEARCHBOX-1).
+        query_input = Input(placeholder=_("search file names and paths…"), id="search-query")
+        query_input.add_class("-textual-compact")
+        yield query_input
         yield Horizontal(
             # `cursor_color` aside, 8.2.8 renders str cells as markup: every name/path below
             # goes through `escape()` before it reaches a row (§9).

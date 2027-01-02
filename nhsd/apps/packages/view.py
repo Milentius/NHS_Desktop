@@ -469,10 +469,15 @@ class PackagesView(Vertical, can_focus=True):
         # Indeterminate: a query cannot know its own size before apt answers, and a bar that invented
         # a percentage would be a lie — the numbers in the status line carry it (§11 P4).
         yield ProgressBar(total=None, show_percentage=False, show_eta=False, id="packages-progress")
-        yield Input(
+        # A height-1 Input inside a tall-bordered box leaves zero content rows unless it carries
+        # `-textual-compact`; 8.2.8 drops `classes=` in the constructor, so add it after (§0 P7;
+        # SEARCHBOX-1).
+        filter_input = Input(
             placeholder=_("filter installed names · enter to ask · 3 for the available list"),
             id="packages-filter",
         )
+        filter_input.add_class("-textual-compact")
+        yield filter_input
         yield Horizontal(
             # `cursor_color` aside, 8.2.8 renders `str` cells as markup: `row_cells` escapes every
             # field before it can reach a row, and a row key is an id, never display text (§9).

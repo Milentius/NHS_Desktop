@@ -7,6 +7,28 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## SEARCHBOX-1 — height-1 Inputs paint again in Search, Files and Packages (2027-01-02)
+
+* **What and where.** Three apps forced an `Input` to `height: 1` without `-textual-compact`, so
+  8.2.8's two-row `tall` border ate the content row: keystrokes updated `value` but typed letters never
+  painted (§0 P7). Fixed at all three sites — `#search-query` (`nhsd/apps/search/view.py:289-294`),
+  `#files-filter` (`nhsd/apps/files/view.py:425-429`) and `#packages-filter`
+  (`nhsd/apps/packages/view.py:472-480`) — by constructing the widget into a local and calling
+  `add_class("-textual-compact")` after it (the constructor silently drops `classes=`; Terminal's
+  precedent at `terminal/view.py:221`). No CSS, id, placeholder, binding or focus change; Terminal
+  and `PromptScreen` untouched.
+* **Pins.** +3 paint pins in the existing test files: focus + pilot keystrokes, then both
+  `content_region.height >= 1` and the typed letters in `render_lines` segments. Pre-fix discriminating
+  failure captured for each by deleting its `add_class` line (`AssertionError: 0 not greater than or
+  equal to 1`), restored byte-identically and re-run green.
+* **Tests.** Targeted (`test_searchview`, `test_search`, `test_filemanager`, `test_files`,
+  `test_packages`, `test_keymap`, alone+idle+env-stripped): **Ran 390 tests in 1100.178s / OK**.
+  Full roster: **Ran 3027 tests in 6920.556s / FAILED (failures=1, skipped=1)** — 3027 = 3024 + 3;
+  the failure was the untouched editor wall-clock gate
+  `LargeFileTest.test_opening_editing_and_saving_5mb_keeps_the_loop_alive` (p95 553 ms vs 500 ms),
+  standalone-green 3×; no threshold moved, no test weakened. Full log
+  `~/team/reports/SEARCHBOX-1-suite.log`; report `~/team/reports/SEARCHBOX-1.md`.
+
 ## TASKMAN-1 — the dashboard window becomes the Task Manager (2027-01-01)
 
 * **What this is.** Owner ruling 2027-01-01, executed as chunk **TASKMAN-1**: `apps/dashboard` is

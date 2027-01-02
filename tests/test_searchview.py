@@ -336,6 +336,26 @@ class KeyboardAndPagingTest(ViewFixture):
         self.assertIsNone(view.browsing)
 
 
+    async def test_typed_letters_paint_in_the_height_1_query_box(self):
+        """SEARCHBOX-1: the height-1 query Input carries `-textual-compact` so its content paints.
+
+        Pre-fix the `tall` border swallowed the only row: `value` held the keystrokes but the
+        painted rows were border glyphs only (§0 P7)."""
+        from textual.geometry import Region
+
+        view = await self.open_view()
+        box = view.query_one("#search-query", Input)
+        box.focus()
+        await self.pilot.pause()
+        await self.pilot.press("p", "i")
+        await self.pilot.pause()
+        self.assertEqual(box.value, "pi")
+        self.assertGreaterEqual(box.content_region.height, 1)
+        lines = box.render_lines(Region(0, 0, box.region.width, box.region.height))
+        painted = "".join(seg.text for strip in lines for seg in strip)
+        self.assertIn("pi", painted)
+
+
 class WatcherDeltaTest(ViewFixture):
     def bump(self, directory: Path) -> None:
         now = os.stat(directory).st_mtime_ns
