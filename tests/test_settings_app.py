@@ -233,12 +233,14 @@ class SchemaDrivenRowsTest(unittest.TestCase):
         self.assertEqual(entries["theme.name"], LIVE)
         # ...new-state where an existing object holds the old value...
         self.assertEqual(entries["files.page_rows"], NEW_WINDOW)
+        self.assertEqual(entries["files.tree_width"], NEW_WINDOW)
         self.assertEqual(entries["launcher.output_lines"], NEW_LAUNCH)
         # ...the Control Panel's editor/IDE faces, read by their windows at construction...
         self.assertEqual(entries["editor.soft_wrap"], NEW_WINDOW)
         self.assertEqual(entries["editor.background"], NEW_WINDOW)
         self.assertEqual(entries["ide.show_file_tree"], NEW_WINDOW)
         self.assertEqual(entries["ide.syntax_highlighting"], NEW_WINDOW)
+        self.assertEqual(entries["ide.tree_width"], NEW_WINDOW)
         # ...§11 Phase A (re-homed): the editor's spelling controls, read live by an open
         # editor's config.changed consumer — LIVE even though their section's face rows above
         # are NEW_WINDOW, because their consumer subscribes (`EditorView._on_config_changed`).

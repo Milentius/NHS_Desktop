@@ -64,6 +64,13 @@ STATUS_SCANNING = "[dim]" + _("listing {seen} · kept {kept}…") + "[/dim]"
 #: showing). Ten updates a second still counts up visibly.
 PROGRESS_MIN_SECONDS = 0.1
 
+#: FILEBAR-1: the Files sidebar tree's width window, in cells. `files.tree_width` is the CAP
+#: (the CSS `max-width`), `TREE_WIDTH_MIN` the CSS `min-width` floor, and the rendered width is
+#: 35% of the window between them — the AI-4 proven shape.
+TREE_WIDTH_MIN = 14
+TREE_WIDTH_MAX = 64
+TREE_WIDTH_STEP = 2
+
 #: `s` walks this list rather than toggling two switches: one key, predictable order.
 SORT_CYCLE: tuple[tuple[str, bool], ...] = (
     ("name", False),
@@ -81,7 +88,7 @@ KEY_HINT = (
         "enter open(editor) · O open with · backspace up · s sort(n s m t ↑↓) · r refresh · "
         "f filter · esc clear · t hidden · p peek · y copy · Y duplicate · v move · d trash · "
         "n new folder · "
-        "m rename · h tree · c copy path · C copy name · , . page"
+        "m rename · h tree · [ ] · c copy path · C copy name · , . page"
     )
     + "[/dim]"
 )
@@ -279,9 +286,11 @@ class FilesView(Vertical):
         height: 1fr;
     }
     FilesView > #files-body > PathTree {
-        width: 33%;
+        /* FILEBAR-1: the percent is the growth, the config is the ceiling — `max-width` is
+           read from `files.tree_width` at mount and applied as a runtime style (Textual 8.2.8
+           CSS has no min()/max() function, measured ScalarParseError). */
+        width: 35%;
         min-width: 14;
-        max-width: 28;
         height: 1fr;
     }
     FilesView.collapsed > #files-body > PathTree {
@@ -339,6 +348,9 @@ class FilesView(Vertical):
         Binding("v", "move_entry", _("Move")),
         Binding("O", "open_with", _("Open with")),
         Binding("h", "toggle_tree", _("Tree")),
+        # FILEBAR-1: in-app width nudges, persisted through the one save door (ConfigService.save).
+        Binding("[", "tree_narrow", _("Tree narrower")),
+        Binding("]", "tree_widen", _("Tree wider")),
         # §11 P9: copy is what P4 left incomplete. `c` takes the cursor row's path, `C` its name —
         # plain printable chords because the table consumes no letters (the same reachability the
         # whole Files key set relies on). Measured in 8.2.8: a classic terminal sends Shift+C as the
@@ -373,6 +385,9 @@ class FilesView(Vertical):
         super().__init__()
         self._service = service
         self._desktop = desktop
+        # FILEBAR-1: the FileService already carries the live `FilesSettings` section, so the
+        # view reads the configured tree-width cap from there (the one carrier, no parallel route).
+        self._tree_width = max(TREE_WIDTH_MIN, min(TREE_WIDTH_MAX, service.settings.tree_width))
         self._path = Path(str(path))
         # What the worker has produced so far. A view renders what a service already holds (§1).
         self.listing: Optional[DirectoryListing] = None
@@ -442,6 +457,9 @@ class FilesView(Vertical):
         yield Static(KEY_HINT, id="files-help")
 
     def on_mount(self) -> None:
+        tree = self.query_one_optional(PathTree)
+        if tree is not None:
+            tree.styles.max_width = self._tree_width
         table = self.query_one(DataTable)
         table.add_columns("name", "type", "size", "modified")
         # A worker, because a filesystem walk is exactly what §8 says must never run on the loop;
@@ -926,6 +944,49 @@ class FilesView(Vertical):
 
     def action_toggle_tree(self) -> None:
         self.set_class(not self.has_class("collapsed"), "collapsed")
+
+    async def action_tree_narrow(self) -> None:
+        await self._nudge_tree_width(-TREE_WIDTH_STEP)
+
+    async def action_tree_widen(self) -> None:
+        await self._nudge_tree_width(TREE_WIDTH_STEP)
+
+    async def _nudge_tree_width(self, delta: int) -> None:
+        """`[` / `]` — move the cap by one step, clamped, then persist through the one door.
+
+        Same shape as BashRC Manager's save (`apps/bashrc/view.py`): the live config section is
+        mutated and `ConfigService.save()` runs in a thread because it fsyncs. A nudge that cannot
+        save reports rather than silently pretending it did (§9).
+        """
+        new = max(TREE_WIDTH_MIN, min(TREE_WIDTH_MAX, self._tree_width + delta))
+        self._tree_width = new
+        tree = self.query_one_optional(PathTree) if self._can_paint() else None
+        if tree is not None:
+            tree.styles.max_width = new
+        service = getattr(self._desktop, "config_service", None)
+        config = getattr(self._desktop, "config", None)
+        if service is None or config is None:
+            self._report(
+                _("Tree width {width} not saved — no config service on this desktop").format(width=new),
+                severity="warning",
+            )
+            return
+        section = getattr(config, "files", None)
+        if section is None:
+            self._report(
+                _("Tree width {width} not saved — no files config section").format(width=new),
+                severity="warning",
+            )
+            return
+        setattr(section, "tree_width", new)
+        saved = await asyncio.to_thread(service.save)
+        if self._torn_down:
+            return
+        if not saved:
+            self._report(
+                _("Tree width {width} not saved — the config file was not written").format(width=new),
+                severity="warning",
+            )
 
     def action_toggle_keys(self) -> None:
         self.set_class(not self.has_class("helping"), "helping")

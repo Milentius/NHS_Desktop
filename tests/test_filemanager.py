@@ -107,7 +107,9 @@ class ViewFixture(unittest.IsolatedAsyncioTestCase):
         self._session = None
         self.addAsyncCleanup(self._close_session)
 
-    async def open_view(self, path: Path = None, wait: bool = True, **changes) -> FilesView:
+    async def open_view(
+        self, path: Path = None, wait: bool = True, desktop: object = None, **changes
+    ) -> FilesView:
         """Mount a view. `wait=False` returns while the first scan is still running.
 
         One app at a time: a test that opens a second window closes the first, or the abandoned app
@@ -116,7 +118,7 @@ class ViewFixture(unittest.IsolatedAsyncioTestCase):
         await self._close_session()
         for key, value in changes.items():
             setattr(self.settings, key, value)
-        view = FilesView(self.service, path or self.root)
+        view = FilesView(self.service, path or self.root, desktop=desktop)
         app = FileManagerApp(view)
         self._session = app.run_test(size=self.size)
         self.pilot = await self._session.__aenter__()
@@ -2093,6 +2095,122 @@ class CopyResponsivenessTest(unittest.IsolatedAsyncioTestCase):
             "the measurement is too weak to prove the copy p95 gate means anything",
         )
 
+
+class _FakeConfigService:
+    """A save-door double: records the overrides document instead of writing disk."""
+
+    def __init__(self, config) -> None:
+        self.config = config
+        self.documents: list[dict] = []
+        self.calls = 0
+        self.result = True
+
+    def save(self, config=None) -> bool:
+        self.calls += 1
+        if not self.result:
+            return False
+        from nhsd.settings import overrides_of
+
+        self.documents.append(overrides_of(config or self.config))
+        return True
+
+
+class _FakeDesktop:
+    def __init__(self, config, config_service=None) -> None:
+        self.config = config
+        self.config_service = config_service
+        self.reports: list[str] = []
+
+    def post_exit(self, message, *, title="", severity=None, source="", **kwargs) -> None:
+        self.reports.append(str(message))
+
+
+class TreeWidthTest(ViewFixture):
+    """FILEBAR-1: the Files sidebar width is proportional, capped by `files.tree_width`, and the
+    `[`/`]` nudges clamp and persist through the one save door."""
+
+    async def test_narrow_default_keeps_the_table_usable_and_wide_window_lands_on_the_cap(self) -> None:
+        self.size = (48, 12)
+        view = await self.open_view()
+        tree = view.query_one(PathTree).region
+        table = view.query_one(DataTable).region
+        self.assertGreaterEqual(tree.width, 14, "the tree fell through its CSS min-width")
+        self.assertLessEqual(tree.width, 48, "the tree ignored its configured cap")
+        self.assertGreater(table.width, 20, "the table pane keeps a usable width at 48 columns")
+
+        await self._close_session()
+        self.size = (200, 30)
+        view = await self.open_view()
+        tree = view.query_one(PathTree).region
+        table = view.query_one(DataTable).region
+        self.assertEqual(tree.width, 48, "a 200-col window must land on the configured cap")
+        self.assertLessEqual(tree.width, 48, "the tree grew past its configured cap")
+        self.assertGreater(table.width, 14, "the table pane keeps a usable width at the cap")
+
+    async def test_bracket_nudges_move_two_cells_clamp_and_persist(self) -> None:
+        self.size = (200, 30)
+        config = default_config()
+        config.files = self.settings
+        service = _FakeConfigService(config)
+        desktop = _FakeDesktop(config, service)
+        view = await self.open_view(desktop=desktop)
+        tree = view.query_one(PathTree)
+
+        self.assertEqual(tree.region.width, 48)
+        await self.pilot.press("]")
+        await wait_until(lambda: tree.region.width == 50, self.pilot)
+        self.assertEqual(tree.region.width, 50, "`]` must widen by exactly two cells")
+        self.assertEqual(config.files.tree_width, 50)
+        await self.pilot.press("[")
+        await wait_until(lambda: tree.region.width == 48, self.pilot)
+        self.assertEqual(tree.region.width, 48, "`[` must narrow by exactly two cells")
+        self.assertEqual(config.files.tree_width, 48)
+
+        for _ in range(15):
+            await self.pilot.press("]")
+        await wait_until(lambda: config.files.tree_width == 64, self.pilot)
+        self.assertEqual(tree.region.width, 64, "fifteen `]` presses must clamp at 64, not 78")
+        self.assertEqual(service.documents[-1]["files"]["tree_width"], 64)
+
+        for _ in range(30):
+            await self.pilot.press("[")
+        await wait_until(lambda: config.files.tree_width == 14, self.pilot)
+        self.assertEqual(tree.region.width, 14, "`[` must clamp at the 14-cell floor")
+        self.assertEqual(service.documents[-1]["files"]["tree_width"], 14)
+        await self.pilot.press("[")
+        self.assertEqual(config.files.tree_width, 14, "the floor cannot be crossed")
+        self.assertGreater(service.calls, 0, "the nudges went through the one save door")
+
+    async def test_refusal_without_a_config_service_moves_width_reports_and_touches_no_file(self) -> None:
+        self.size = (200, 30)
+        config = default_config()
+        config.files = self.settings
+        desktop = _FakeDesktop(config, config_service=None)
+        view = await self.open_view(desktop=desktop)
+        tree = view.query_one(PathTree)
+        before = sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*"))
+        await self.pilot.press("]")
+        await wait_until(lambda: tree.region.width == 50, self.pilot)
+        self.assertEqual(tree.region.width, 50, "the live width still moves")
+        self.assertIn("not saved", desktop.reports[-1])
+        self.assertIn("no config service", desktop.reports[-1])
+        after = sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*"))
+        self.assertEqual(before, after, "a refusal must touch no file")
+        self.assertEqual(config.files.tree_width, 48, "no live config write without a save door")
+
+    async def test_failed_save_reports_and_keeps_the_live_width(self) -> None:
+        self.size = (200, 30)
+        config = default_config()
+        config.files = self.settings
+        service = _FakeConfigService(config)
+        service.result = False
+        desktop = _FakeDesktop(config, service)
+        view = await self.open_view(desktop=desktop)
+        tree = view.query_one(PathTree)
+        await self.pilot.press("]")
+        await wait_until(lambda: tree.region.width == 50, self.pilot)
+        self.assertEqual(tree.region.width, 50)
+        self.assertIn("not written", desktop.reports[-1])
 
 
 if __name__ == "__main__":

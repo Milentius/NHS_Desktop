@@ -7,6 +7,34 @@ enhancements delivered after the roadmap closed — the same discipline (tests, 
 dispositions), no new phase number and no rewrite of the historical entries.
 
 
+## FILEBAR-1 — proportional Files/IDE trees, capped by config, with persisted `[`/`]` nudges (2027-01-02)
+
+* **What and where.** `FilesSettings.tree_width = 48` (`nhsd/settings.py:202`) and
+  `IdeSettings.tree_width = 36` (`:327`), validated through `_bounded` (14–64 / 18–64,
+  reset-with-warning at `:971`/`:1020`). The Files PathTree and IDE DirectoryTree use
+  `width: 35%` + their CSS `min-width` + a runtime `max-width` read from the configured cap
+  (Textual 8.2.8 CSS has no `min()`/`max()` — measured `ScalarParseError`). Control Panel rows
+  join the Files/IDE categories (`apps/settings/categories.py:172,221`) and `_APPLIES` as
+  `NEW_WINDOW` (`apps/settings/view.py:570,597`); `[` / `]` nudge the cap by ±2 cells
+  (`apps/files/view.py:948-990`, `apps/ide/view.py:2743-2785`) and save through the one door
+  (`ConfigService.save()` in a thread, live section mutated only with the already-clamped value,
+  refusal reported). Wizard mirror: **65→67 fields, 60→62 offered knobs**
+  (`tools/wizard.py:289,321`), `EXCLUDED` stays five, the per-field drift loop is untouched.
+  Drag-adjust remains unbuilt by permanent owner ruling ("we can just abandon drag adjust, no
+  exist, no need to build it."). Named retargets: `tests/test_ide.py:1330` 26→25 (measured 35% of
+  content 74), `tests/test_actions.py` golden extended by the two appended IDE chords; fixed pins
+  `IDE_AI_MIN_COLS = 70` (`_IDE_TREE_COLS = 26` floor basis unchanged).
+* **Pins.** +12 tests: `test_settings.py::TreeWidthSettingsTest` (3), `test_filemanager.py::
+  TreeWidthTest` (4), `test_ide.py::IdeTreeWidthTest` (4), `test_actions.py::
+  GoldenEvolutionFilebar1Test` (1), plus the honesty-table/wizard count retargets. Negative
+  controls on baseline code: Files wide cap `AssertionError: 28 != 48`, IDE wide cap
+  `AssertionError: 26 != 36`, Files `]` nudge `AssertionError: 28 != 30`.
+* **Tests.** Targeted, alone+idle+env-stripped in tmux (first run: 1092/2837.316s, one failure —
+  two extra IDE Shortcuts-sheet rows tripped the existing popup-height pin; rows removed, affected
+  module rerun green, then the full targeted set rerun): **Ran 1092 tests in 2892.000s / OK**.
+  Full roster: **Ran 3039 tests in 6950.712s / OK (skipped=1)**, exit 0; 3039 = 3027 + 12. Full
+  log `~/team/reports/FILEBAR-1-suite.log`; report `~/team/reports/FILEBAR-1.md`.
+
 ## SEARCHBOX-1 — height-1 Inputs paint again in Search, Files and Packages (2027-01-02)
 
 * **What and where.** Three apps forced an `Input` to `height: 1` without `-textual-compact`, so

@@ -19,12 +19,13 @@ this file, and one of those tests cross-checks the schema mirror below against t
 
 The schema mirror (owner ruling W-R9)
 -------------------------------------
-`SCHEMA` transcribes `nhsd/settings.py`'s `Config` (15 sections / 65 fields; W-R9's original
+`SCHEMA` transcribes `nhsd/settings.py`'s `Config` (15 sections / 67 fields; W-R9's original
 transcription was 13/60 at HEAD `eaa9600` on 2026-12-10, W1's `window` section grew it to 14/61,
-BM3's `bashrc` section to 15/62, AI-1's `ai.protocol` field to 15/63 and IDE-AI-1's two IDE-panel
-prompt fields to 15/65) as of the current tree, in
+BM3's `bashrc` section to 15/62, AI-1's `ai.protocol` field to 15/63, IDE-AI-1's two IDE-panel
+prompt fields to 15/65 and FILEBAR-1's `files.tree_width` + `ide.tree_width` to 15/67) as of the
+current tree, in
 schema order, minus five named fields
-(`EXCLUDED`) → 60 offered knobs. The
+(`EXCLUDED`) → 62 offered knobs. The
 panel's reserved-field precedent is `nhsd/apps/settings/categories.py::RESERVED_PANEL_FIELDS`. When the
 schema grows, the drift test fails and this table grows with it — nothing else.
 
@@ -76,7 +77,7 @@ What chunk W2 changed (owner rulings R1–R5, 2026-12-27)
 * **R4 — two tiers.** Welcome → essentials (theme, terminal, AI) → an advanced-settings door (default:
   skip) → the remaining sections in schema order → review → "Ready to install", whose `[ Install ]`
   `[ Cancel ]` decide the install outcome. The batch is still written at P2's point (the review/write
-  act, overwrite gate and AI arming screen unchanged). All 60 knobs stay reachable; `SCHEMA`,
+  act, overwrite gate and AI arming screen unchanged). All 62 knobs stay reachable; `SCHEMA`,
   `EXCLUDED` and the drift test did not move.
 * **R5 — live theme preview.** The selected theme's JSON is read with stdlib `json` (never `nhsd`) and
   mapped to colour pairs: nearest-of-256-cube on a 256-colour terminal, the theme's own `ansi` map on
@@ -230,8 +231,8 @@ def _f(key: str, label: str, kind: str, default: object, note: str = "") -> Fiel
     return Field(key=key, label=label, kind=kind, default=default, note=note)
 
 
-#: Transcribed from nhsd/settings.py: 15 sections / 65 fields, five fields excluded by `EXCLUDED`
-#: → 60 offered knobs. tests/test_wizard.py pins this table against the live schema, so a schema
+#: Transcribed from nhsd/settings.py: 15 sections / 67 fields, five fields excluded by `EXCLUDED`
+#: → 62 offered knobs. tests/test_wizard.py pins this table against the live schema, so a schema
 #: change fails a test instead of quietly hiding a knob.
 #: The three path knobs (`files.root`, `files.trash_dir`, `search.roots`) say in their note that ~ is
 #: not expanded (owner ruling W2-FIX, 2026-12-27). That is NOTE TEXT ONLY: the wizard still validates
@@ -284,6 +285,8 @@ SCHEMA: tuple[Section, ...] = (
         _f("files.trash_dir", "Trash directory", "str", "",
            "empty means ~/.local/share/nhsd/trash; ~ is not expanded"),
         _f("files.watch_seconds", "Watch interval (s)", "float", 1.5),
+        # FILEBAR-1: the sidebar tree's ceiling, a plain int knob (clamped 14..64).
+        _f("files.tree_width", "Tree width", "int", 48, "14..64; the widest the tree may become"),
     )),
     Section("search", "Search index", "What the path index walks, how deep, how much it keeps.", (
         _f("search.roots", "Index roots", "str", "",
@@ -314,6 +317,8 @@ SCHEMA: tuple[Section, ...] = (
         _f("ide.show_line_numbers", "Show line numbers", _B, True),
         _f("ide.soft_wrap", "Soft wrap", _B, True),
         _f("ide.syntax_highlighting", "Syntax highlighting", _B, True, "needs the syntax extra"),
+        # FILEBAR-1: the IDE tree's ceiling, a plain int knob (clamped 18..64).
+        _f("ide.tree_width", "Tree width", "int", 36, "18..64; the widest the tree may become"),
     )),
     Section("ai", "AI endpoint", "One local model endpoint. Off until you arm it.", (
         _f(AI_ENABLED_KEY, "Enable AI requests", _B, False, "arming it gets its own screen"),

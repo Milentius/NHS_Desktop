@@ -280,7 +280,10 @@ IDE_AI1_ADDED = (
     ("ctrl+b", "toggle_ai_mode", False, "AI mode"),
 )
 
-EXPECTED_IDE_BINDINGS = (
+#: FILEBAR-1 (named, strength kept, 2027-01-02) freezes the IDE-AI-1-delivered list so the next
+#: link in the chain (`[` / `]` tree-width nudges) is pinned as a delta against what IDE-AI-1 left,
+#: exactly as IDE-AI-1 did against C3. Nothing was reordered; the two rows are appended at the tail.
+PRE_FILEBAR1_IDE_BINDINGS = (
     ("ctrl+w", "close_window_request", True, "Close"),
     ("ctrl+s", "save", False, "Save"),
     ("ctrl+j", "save_as", False, "Save As"),
@@ -300,6 +303,14 @@ EXPECTED_IDE_BINDINGS = (
     ("f5", "toggle_ai_panel", False, "AI panel"),
     ("ctrl+b", "toggle_ai_mode", False, "AI mode"),
 )
+
+#: FILEBAR-1's two additions, named: the owner's chosen nudge keys for the IDE tree width.
+FILEBAR1_ADDED = (
+    ("[", "tree_narrow", False, "Tree narrower"),
+    ("]", "tree_widen", False, "Tree wider"),
+)
+
+EXPECTED_IDE_BINDINGS = PRE_FILEBAR1_IDE_BINDINGS + FILEBAR1_ADDED
 
 #: The R4 delta, named: one changed entry, spelled both ways. `close_buffer` KEEPS the action
 #: method (the shortcut-popup chip and the palette row run it) — it loses only the chord, which
@@ -497,16 +508,16 @@ class GoldenEvolutionIdeAi1Test(unittest.TestCase):
     Check. This test is that sentence as an assertion, on the C3-delivered capture."""
 
     def test_the_delta_is_exactly_the_two_ruled_chords(self):
-        old, new = set(PRE_IDE_AI1_IDE_BINDINGS), set(EXPECTED_IDE_BINDINGS)
+        old, new = set(PRE_IDE_AI1_IDE_BINDINGS), set(PRE_FILEBAR1_IDE_BINDINGS)
         self.assertEqual(old - new, set(), "IDE-AI-1 removed a chord it did not rule")
         self.assertEqual(new - old, set(IDE_AI1_ADDED),
                          "IDE-AI-1 added a chord beyond f5/ctrl+b")
-        self.assertEqual(len(EXPECTED_IDE_BINDINGS), len(PRE_IDE_AI1_IDE_BINDINGS) + 2)
+        self.assertEqual(len(PRE_FILEBAR1_IDE_BINDINGS), len(PRE_IDE_AI1_IDE_BINDINGS) + 2)
         # Appended at the tail, order otherwise intact: every prior row is in place, unchanged.
-        self.assertEqual(list(EXPECTED_IDE_BINDINGS[:len(PRE_IDE_AI1_IDE_BINDINGS)]),
+        self.assertEqual(list(PRE_FILEBAR1_IDE_BINDINGS[:len(PRE_IDE_AI1_IDE_BINDINGS)]),
                          list(PRE_IDE_AI1_IDE_BINDINGS),
                          "IDE-AI-1 reordered the existing IDE table")
-        self.assertEqual(EXPECTED_IDE_BINDINGS[-2:], IDE_AI1_ADDED,
+        self.assertEqual(PRE_FILEBAR1_IDE_BINDINGS[-2:], IDE_AI1_ADDED,
                          "the two new chords are not the last two rows")
 
     def test_f9_is_still_check_and_the_new_chords_are_classic(self) -> None:
@@ -552,6 +563,28 @@ class GoldenEvolutionIdeAi1Test(unittest.TestCase):
             [(b.key, b.action, b.priority, b.description) for b in NhsdApp.BINDINGS],
             list(EXPECTED_APP_BINDINGS),
         )
+
+
+class GoldenEvolutionFilebar1Test(unittest.TestCase):
+    """FILEBAR-1's golden evolution: the two IDE tree-width nudges, named.
+
+    The delta claim is the same shape as IDE-AI-1's: `[` and `]` are appended at the tail and
+    nothing prior moves. The keys stay non-priority so they bubble from the focused text area.
+    """
+
+    def test_the_delta_is_exactly_the_two_nudge_keys(self):
+        old, new = set(PRE_FILEBAR1_IDE_BINDINGS), set(EXPECTED_IDE_BINDINGS)
+        self.assertEqual(old - new, set(), "FILEBAR-1 removed a chord it did not rule")
+        self.assertEqual(new - old, set(FILEBAR1_ADDED),
+                         "FILEBAR-1 added a chord beyond the two nudge keys")
+        self.assertEqual(len(EXPECTED_IDE_BINDINGS), len(PRE_FILEBAR1_IDE_BINDINGS) + 2)
+        self.assertEqual(list(EXPECTED_IDE_BINDINGS[:len(PRE_FILEBAR1_IDE_BINDINGS)]),
+                         list(PRE_FILEBAR1_IDE_BINDINGS),
+                         "FILEBAR-1 reordered the existing IDE table")
+        self.assertEqual(EXPECTED_IDE_BINDINGS[-2:], FILEBAR1_ADDED,
+                         "the two new chords are not the last two rows")
+        for key, _action, priority, _label in FILEBAR1_ADDED:
+            self.assertFalse(priority, f"{key} must be non-priority (it bubbles from the text)")
 
 
 class GoldenEvolutionC4Test(unittest.TestCase):

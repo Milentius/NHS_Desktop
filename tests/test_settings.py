@@ -994,5 +994,41 @@ class BashrcOverrideShapeTest(unittest.TestCase):
         self.assertIn("bashrc", default_map())
 
 
+class TreeWidthSettingsTest(unittest.TestCase):
+    """FILEBAR-1: the two tree-width caps share the `_bounded` clamp-and-warn door."""
+
+    def test_defaults_are_the_shipped_caps(self):
+        config = default_config()
+        self.assertEqual(config.files.tree_width, 48)
+        self.assertEqual(config.ide.tree_width, 36)
+
+    def test_out_of_range_values_warn_and_reset_to_default(self):
+        for section, default in (("files", 48), ("ide", 36)):
+            for bad in (200, 3):
+                with self.subTest(section=section, bad=bad):
+                    config, warnings = validate({section: {"tree_width": bad}})
+                    self.assertEqual(getattr(config, section).tree_width, default)
+                    self.assertTrue(
+                        any(w.startswith(f"{section}.tree_width") for w in warnings), warnings
+                    )
+
+    def test_bounds_and_round_trip_are_accepted(self):
+        for section, values in (("files", (14, 48, 64)), ("ide", (18, 36, 64))):
+            for good in values:
+                with self.subTest(section=section, good=good):
+                    config, warnings = validate({section: {"tree_width": good}})
+                    self.assertEqual(getattr(config, section).tree_width, good)
+                    self.assertEqual(
+                        [w for w in warnings if f"{section}.tree_width" in w], []
+                    )
+        config, _ = validate({"files": {"tree_width": 40}, "ide": {"tree_width": 48}})
+        saved = overrides_of(config)
+        self.assertEqual(saved, {"files": {"tree_width": 40}, "ide": {"tree_width": 48}})
+        restored, warnings = validate(saved)
+        self.assertEqual(restored.files.tree_width, 40)
+        self.assertEqual(restored.ide.tree_width, 48)
+        self.assertEqual(warnings, [])
+
+
 if __name__ == "__main__":
     unittest.main()

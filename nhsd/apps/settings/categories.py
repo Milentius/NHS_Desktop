@@ -169,6 +169,7 @@ CATEGORIES: tuple[Category, ...] = (
                     "files.scan_batch",
                     "files.page_rows",
                     "files.watch_seconds",
+                    "files.tree_width",
                 ),
             ),
         ),
@@ -217,7 +218,7 @@ CATEGORIES: tuple[Category, ...] = (
         title=_("NHS IDE"),
         blurb=_("The IDE window's own defaults, independent of the editor and the desktop."),
         groups=(
-            Group(_("Window"), ("ide.show_file_tree", "ide.soft_wrap")),
+            Group(_("Window"), ("ide.show_file_tree", "ide.soft_wrap", "ide.tree_width")),
             Group(_("Buffers"), ("ide.show_line_numbers", "ide.syntax_highlighting")),
         ),
     ),

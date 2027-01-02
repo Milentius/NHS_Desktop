@@ -1327,7 +1327,11 @@ class IdeLayoutFloorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.body.region.y, view.bar.region.bottom, "panes start below the bar")
         tree = view.file_tree.region
         tabs = view.query_one(TabbedContent).region
-        self.assertEqual(tree.width, 26)
+        # FILEBAR-1 retarget (named, strength kept, 2027-01-02): the tree is now 35% of the
+        # content with `ide.tree_width` as its cap. Measured at this default 76×22 window
+        # (content 74): 35% floors to 25. The pin stays an exact equality (never a range);
+        # `tabs.width > 20` below is unchanged (at 25 the editor gains a cell).
+        self.assertEqual(tree.width, 25)
         self.assertGreaterEqual(tabs.x, tree.right - 1, "the editor pane sits right of the tree")
         self.assertGreater(tabs.width, 20, "the editor pane keeps a usable width")
         self.assertGreater(tabs.height, 6, "the tab pane keeps visible lines")
@@ -1503,6 +1507,151 @@ class IdeFaceConfigTest(unittest.IsolatedAsyncioTestCase):
         landed = await wait_until(lambda: view.path is not None, self.pilot, timeout=10)
         self.assertTrue(landed, "the configured window must still open files")
         self.assertIsNone(view.active.language, "syntax_highlighting off means declaring plain")
+
+
+class IdeTreeWidthTest(unittest.IsolatedAsyncioTestCase):
+    """FILEBAR-1: the IDE tree is proportional, capped by `ide.tree_width`, and the `[`/`]`
+    nudges clamp and persist through the one save door."""
+
+    size = (240, 30)
+
+    async def asyncSetUp(self) -> None:
+        from tests.helpers import close_nhsd_handlers
+
+        close_nhsd_handlers()
+        self.addCleanup(close_nhsd_handlers)
+        self._tmp = tempfile.mkdtemp(prefix="nhsd-ide-tree-width-")
+        self.addCleanup(shutil.rmtree, self._tmp, True)
+        self.root = Path(self._tmp)
+        self._old_env = dict(os.environ)
+        os.environ.update(desktop_env(self.root))
+
+        def _restore():
+            os.environ.clear()
+            os.environ.update(self._old_env)
+
+        self.addCleanup(_restore)
+        self.app = NhsdApp()
+        self._session = self.app.run_test(size=self.size)
+        self.pilot = await self._session.__aenter__()
+        await self.pilot.pause()
+        self.workspace: WorkspaceScreen = self.app.screen
+        self.addAsyncCleanup(self._close)
+
+    async def _close(self) -> None:
+        try:
+            await self._session.__aexit__(None, None, None)
+        except Exception:  # pragma: no cover - teardown of a torn-down app
+            pass
+
+    async def _open_ide(self):
+        await self.workspace.context.open_app("ide")
+        await self.pilot.pause()
+        record = self.workspace.window_manager.record_for_app("ide")
+        self.assertIsInstance(record.content, IdeView)
+        return record.content, record
+
+    def _stored(self) -> dict:
+        import json
+
+        path = self.workspace.config_service.path
+        if not path.is_file():
+            return {}
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    async def test_narrow_default_keeps_the_editor_usable_and_wide_window_lands_on_the_cap(self) -> None:
+        view, record = await self._open_ide()
+        tree = view.file_tree.region
+        tabs = view.query_one(TabbedContent).region
+        self.assertGreaterEqual(tree.width, 18, "the tree fell through its CSS min-width")
+        self.assertLessEqual(tree.width, 36, "the default tree exceeded the configured cap")
+        self.assertGreater(tabs.width, 20, "the editor pane keeps a usable width at the default")
+
+        record.widget.styles.width = 200
+        record.widget.styles.height = 26
+        await wait_until(lambda: view.file_tree.region.width == 36, self.pilot)
+        self.assertEqual(view.file_tree.region.width, 36,
+                         "a 200-col window must land on the configured cap")
+        self.assertGreater(view.edit.region.width, 14,
+                           "the editor pane must still clear its 14-cell floor at the cap")
+
+    async def test_bracket_nudges_move_two_cells_clamp_and_persist(self) -> None:
+        view, record = await self._open_ide()
+        record.widget.styles.width = 200
+        record.widget.styles.height = 26
+        await wait_until(lambda: view.file_tree.region.width == 36, self.pilot)
+        # With the editor focused, brackets are text; focus the tree for the nudge keys —
+        # the view's non-priority bindings bubble there.
+        view.file_tree.focus()
+        await self.pilot.pause(0.1)
+
+        await self.pilot.press("]")
+        await wait_until(lambda: view.file_tree.region.width == 38, self.pilot)
+        self.assertEqual(view.file_tree.region.width, 38,
+                         "`]` must widen the tree by exactly two cells")
+        self.assertEqual(self._stored().get("ide", {}).get("tree_width"), 38)
+        await self.pilot.press("[")
+        await wait_until(lambda: view.file_tree.region.width == 36, self.pilot)
+        self.assertEqual(view.file_tree.region.width, 36,
+                         "`[` must narrow the tree by exactly two cells")
+
+        for _ in range(15):
+            await self.pilot.press("]")
+        await wait_until(
+            lambda: self._stored().get("ide", {}).get("tree_width") == 64, self.pilot
+        )
+        self.assertEqual(view.file_tree.region.width, 64,
+                         "fifteen `]` presses must clamp at 64, not 78")
+        for _ in range(30):
+            await self.pilot.press("[")
+        await wait_until(
+            lambda: self._stored().get("ide", {}).get("tree_width") == 18, self.pilot
+        )
+        self.assertEqual(view.file_tree.region.width, 18, "`[` must clamp at the 18-cell floor")
+        await self.pilot.press("[")
+        self.assertEqual(view.file_tree.region.width, 18, "the floor cannot be crossed")
+
+    async def test_refusal_without_a_config_service_moves_width_reports_and_touches_no_file(self) -> None:
+        view, record = await self._open_ide()
+        record.widget.styles.width = 200
+        record.widget.styles.height = 26
+        await wait_until(lambda: view.file_tree.region.width == 36, self.pilot)
+        view.file_tree.focus()
+        await self.pilot.pause(0.1)
+
+        class _NoServiceDesktop:
+            def __init__(self, config) -> None:
+                self.config = config
+                self.config_service = None
+                self.reports: list[str] = []
+
+            def post_exit(self, message, *, title="", severity=None, source="", **kwargs) -> None:
+                self.reports.append(str(message))
+
+        fake = _NoServiceDesktop(self.workspace.config)
+        view._desktop = fake
+        path = self.workspace.config_service.path
+        await self.pilot.press("]")
+        await wait_until(lambda: view.file_tree.region.width == 38, self.pilot)
+        self.assertEqual(view.file_tree.region.width, 38, "the live width still moves")
+        self.assertIn("not saved", fake.reports[-1])
+        self.assertIn("no config service", fake.reports[-1])
+        self.assertFalse(path.exists(), "a refusal must touch no file")
+        self.assertEqual(self.workspace.config.ide.tree_width, 36,
+                         "no live config write without a save door")
+
+    async def test_failed_save_reports_and_keeps_the_live_width(self) -> None:
+        view, record = await self._open_ide()
+        record.widget.styles.width = 200
+        record.widget.styles.height = 26
+        await wait_until(lambda: view.file_tree.region.width == 36, self.pilot)
+        view.file_tree.focus()
+        await self.pilot.pause(0.1)
+        with mock.patch.object(self.workspace.config_service, "save", return_value=False):
+            await self.pilot.press("]")
+            await wait_until(lambda: view.file_tree.region.width == 38, self.pilot)
+        self.assertEqual(view.file_tree.region.width, 38)
+        self.assertTrue(any("not written" in note for note in view.notes), view.notes)
 
 
 if __name__ == "__main__":

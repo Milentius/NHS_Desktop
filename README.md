@@ -103,6 +103,7 @@ separate; the workspace screen is the broker between them.
 | IDE: run / check / hide output | toolbar chips `Run` / `Check`, dock `x close` | `f8` run · `f9` check (python/bash) · `f10` hide the output dock (stops a live child) |
 | IDE: the key list | click `Shortcuts` in the window's bottom row (again, or anywhere outside the panel, closes it) | — (the panel's entries run the same actions as their chords) |
 | IDE: find · replace · goto · wrap | — | `ctrl+f` find (or `ctrl+/` — C2 R5 reclaimed the conventional Find key) · `f3` or `ctrl+]` next · `ctrl+^` previous · `ctrl+end` replace · `ctrl+home` goto · `f2` wrap (literal, case-sensitive, no regex — same as the editor) |
+| IDE: tree width | — | `[` narrower · `]` wider (±2 cells, clamped 18–64, saved as `ide.tree_width`; the bindings bubble when focus is outside the text area — the editor keeps brackets as text) |
 | IDE: AI panel (plan / build) | click the panel header's split button right half (`[~]` / `[+]`) to flip modes | `f5` opens/closes the dock; `ctrl+b` flips **plan** ↔ **build**; the palette has `NHS IDE ▸ AI panel` / `▸ AI mode` rows. **Plan** mode chats about the current file as READ-ONLY context and cannot edit the buffer; **build** mode takes an instruction, shows the model's proposed code in a diff review, and lands it on an explicit `Accept` (or `a`) as ONE `ctrl+z`-reversible insert at the cursor — a document change or a buffer switch since the proposal refuses the apply. The composer sends on `ctrl+g` (`enter` is a newline; a tall paste is named, never cut); `ctrl+l` moves the keyboard to scroll the answer/diff; `esc` closes. Off until Control Panel ▸ AI enables it; the per-mode prompts are `ai.ide_plan_instruction` / `ai.ide_build_instruction`. `f9` is still IDE Check |
 | Editor: open / save / save as | — | `ctrl+o` / `ctrl+s` / `ctrl+j` (all while the editor is focused; since C2 R1 `ctrl+s` is the editor's alone — the System rail is gone, so nothing outside the window answers it) |
 | Editor: word wrap on/off | — | `f2` while the editor is focused (post-P23; the status line carries the `· wrap` marker) |
@@ -280,6 +281,7 @@ section once named — `ctrl+f` is the Editor/IDE window's own Find since C2 R5)
 | `n` / `m` | new folder / rename |
 | `p` | peek at the selected file's contents (bounded, never an unbounded `open().read()`) |
 | `h` | hide or show the navigation tree |
+| `[` / `]` | make the sidebar tree narrower / wider by 2 cells — clamped 14–64, saved as `files.tree_width` through the config service |
 | `c` / `C` | copy the cursor row's **path** / **name** to the terminal clipboard (P9) |
 | `y` | **Copy** the row's file or tree into a prompted directory (bounded resumable worker; P14) |
 | `Y` | **Duplicate in place** — same directory, free `(copy)` name; the one mutation that can never collide, so it never asks (P14) |
@@ -1369,7 +1371,8 @@ and Bash** — the two languages this window is built around.
 
 The window is a `Vertical`: an **empty separation row**, the **toolbar** (`#ide-bar`: the six
 chips `New · Open · Save · Run · Check · Close`, wrapping onto further rows when the
-window is dragged narrow), a `Horizontal` body — native `DirectoryTree` 26 cells wide on the left,
+window is dragged narrow), a `Horizontal` body — a native `DirectoryTree` proportional to the
+window (35 %, capped by `ide.tree_width`, default 36) on the left,
 a `TabbedContent` on the right (one pane per open file, each a full `TextArea` with line numbers,
 its own undo history, wrap state and language), the status line under it, an output dock (hidden
 until first run) and the `Shortcuts` strip. Every control is a `BarChip`: one row of clickable text

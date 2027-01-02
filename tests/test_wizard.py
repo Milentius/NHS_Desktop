@@ -163,10 +163,16 @@ class SchemaMirrorTest(unittest.TestCase):
         # not `EXCLUDED`); `ai.api_key` stays EXCLUDED unchanged. So both counts move by two —
         # 63→65 fields, 58→60 offered knobs — and the per-field kind/default comparison below is
         # untouched, which is the half that actually catches drift.
-        self.assertEqual(len(self.live), 65, "the schema is 65 fields; a change here needs the mirror")
-        self.assertEqual(len(mirrored), 65 - len(self.wizard.EXCLUDED))
-        self.assertEqual(len(self.wizard.offered_fields()), 60,
-                         "60 offered knobs: 65 fields minus the five EXCLUDED, in lockstep")
+        # FILEBAR-1 retarget (named, strength kept, 2027-01-02): the schema grew TWO fields again,
+        # not a section — `files.tree_width` + `ide.tree_width` (the sidebar width ceilings) took
+        # the 66th and 67th slots. Both are plain `int` knobs the curses row CAN paint, so they join
+        # as offered knobs (the `files.page_rows` route, not `EXCLUDED`), and `EXCLUDED` stays at
+        # five. So both counts move by two — 65→67 fields, 60→62 offered knobs — and the per-field
+        # kind/default loop below is untouched, which is the half that actually catches drift.
+        self.assertEqual(len(self.live), 67, "the schema is 67 fields; a change here needs the mirror")
+        self.assertEqual(len(mirrored), 67 - len(self.wizard.EXCLUDED))
+        self.assertEqual(len(self.wizard.offered_fields()), 62,
+                         "62 offered knobs: 67 fields minus the five EXCLUDED, in lockstep")
         for key, (kind, default) in self.live.items():
             if key in self.wizard.EXCLUDED:
                 continue
@@ -332,7 +338,7 @@ class EnvelopeTest(unittest.TestCase):
         values = self.wizard.default_values()
         values["notify.history_limit"] = 250
         keys = [p["key"] for p in self.wizard.changed_pairs(values)]
-        self.assertEqual(keys, ["notify.history_limit"], "60 knobs offered, 1 written")
+        self.assertEqual(keys, ["notify.history_limit"], "62 knobs offered, 1 written")
 
     def test_review_lines_name_key_value_and_default(self):
         values = self.wizard.default_values()
@@ -1036,13 +1042,13 @@ class FlowTest(unittest.TestCase):
 
     def test_every_offered_knob_is_reachable_exactly_once(self):
         offered = [field.key for field in self.wizard.offered_fields()]
-        self.assertEqual(len(offered), 60, "the drift guard's own number, restated for this pin")
+        self.assertEqual(len(offered), 62, "the drift guard's own number, restated for this pin")
 
         def walked(advanced):
             return [field.key for page in self.wizard.flow_pages(advanced) for field in page.fields()]
 
         self.assertEqual(sorted(walked(True)), sorted(offered),
-                         "opening the door reaches all 60 knobs, each exactly once")
+                         "opening the door reaches all 62 knobs, each exactly once")
         essentials = [field.key for section in self.wizard.essential_sections()
                       for field in section.fields]
         self.assertEqual(sorted(walked(False)), sorted(essentials),

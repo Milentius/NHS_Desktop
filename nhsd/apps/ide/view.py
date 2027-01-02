@@ -135,7 +135,8 @@ FEED_CHUNK_BYTES = 128 * 1024
 # COLUMNS, never rows, and below its floor it DECLINES with a note and the layout never moves
 # (§11 E's posture, restated here). The floors are derived, not hand-set, and pinned by
 # `tests/test_ide_ai.py`:
-#   * width: the dock column PLUS the body it shares the row with. The body is the 26-cell tree
+#   * width: the dock column PLUS the body it shares the row with. The body is the tree (26 as
+#     the conservative floor basis; FILEBAR-1 made it percentage-driven with a configured cap)
 #     beside an editor column that must stay usable; the dock's FLOOR is what it must show whole —
 #     the split button (`[ Plan Mode ][~]` ≈ 17 cells) and the two one-row Accept/Reject chips, all
 #     `BarChip`s (the IDE owns no 16-column framed Buttons), so 30 columns is roomy. AI-4
@@ -150,7 +151,16 @@ FEED_CHUNK_BYTES = 128 * 1024
 #: AI-4 the panel is `width: 35%` with this as its `min-width`; the CSS literal and this
 #: constant are pinned equal by `tests/test_ide_ai.py`.
 IDE_PANEL_MIN_COLS = 30
-#: The body column the panel shares the row with: the tree's 26 cells plus a usable editor floor.
+#: FILEBAR-1: the IDE tree's width window, in cells. `ide.tree_width` is the CAP (applied as a
+#: runtime `max-width`), `IDE_TREE_WIDTH_MIN` the CSS `min-width` floor; the rendered width is
+#: 35% of the window between them — the AI-4 proven shape (Textual 8.2.8 has no min()/max()).
+IDE_TREE_WIDTH_MIN = 18
+IDE_TREE_WIDTH_MAX = 64
+IDE_TREE_WIDTH_STEP = 2
+#: The body column the panel shares the row with: the tree's FLOOR BASIS of 26 cells plus a
+#: usable editor floor. FILEBAR-1: the tree is now percentage-driven with a configured cap; 26
+#: is the conservative basis the floor was computed at (the default window renders 25, so the
+#: 70 figure over-provisions by one cell — a margin, not drift), never a painted literal.
 _IDE_TREE_COLS = 26
 _IDE_EDIT_MIN_COLS = 14
 _IDE_BODY_MIN_COLS = _IDE_TREE_COLS + _IDE_EDIT_MIN_COLS  # 40
@@ -1041,7 +1051,11 @@ class IdeView(Vertical):
         height: 1fr;
     }
     #ide-main > #ide-body > DirectoryTree {
-        width: 26;
+        /* FILEBAR-1: the percent is the growth, the config is the ceiling — `max-width` is
+           read from `ide.tree_width` when the tree is built and applied as a runtime style
+           (Textual 8.2.8 CSS has no min()/max() function, measured ScalarParseError). */
+        width: 35%;
+        min-width: 18;
         height: 1fr;
         border: round $primary;
     }
@@ -1154,6 +1168,9 @@ class IdeView(Vertical):
         # bind it, so Check still fires with the panel open and the composer focused.
         Binding("f5", "toggle_ai_panel", _("AI panel")),
         Binding("ctrl+b", "toggle_ai_mode", _("AI mode")),
+        # FILEBAR-1: in-app tree-width nudges, persisted through the one save door.
+        Binding("[", "tree_narrow", _("Tree narrower")),
+        Binding("]", "tree_widen", _("Tree wider")),
     ]
 
     def __init__(self, service: FileService, *, desktop: object = None) -> None:
@@ -1163,6 +1180,10 @@ class IdeView(Vertical):
         # The IDE category's slice of the live config, read once: the window composes its face
         # from these values (Control Panel; defaults reproduce the old hardcoded face).
         self._settings = _ide_settings_of(desktop)
+        # FILEBAR-1: the configured tree-width cap (the live `ide` section is the carrier).
+        self._tree_width = max(
+            IDE_TREE_WIDTH_MIN, min(IDE_TREE_WIDTH_MAX, self._settings.tree_width)
+        )
         # The facts tests and the close path read (§1: the view owns UI state, never disk state).
         self.opens = 0
         self.saves: list[DocumentSave] = []
@@ -1223,6 +1244,8 @@ class IdeView(Vertical):
             if self._settings.show_file_tree
             else None
         )
+        if self.file_tree is not None:
+            self.file_tree.styles.max_width = self._tree_width
         self.status = Static(self._status_text(), id="ide-status")
         self.edit = Vertical(self.tabs, self.status, id="ide-edit")
         # IDE-AI-1: the ONE AI panel, docked RIGHT of the body (tree + editor). Composed always and
@@ -2714,6 +2737,49 @@ class IdeView(Vertical):
             return
         area.soft_wrap = not area.soft_wrap
         self._paint_status()
+
+    # -- tree width (FILEBAR-1) ----------------------------------------------------------
+
+    async def action_tree_narrow(self) -> None:
+        await self._nudge_tree_width(-IDE_TREE_WIDTH_STEP)
+
+    async def action_tree_widen(self) -> None:
+        await self._nudge_tree_width(IDE_TREE_WIDTH_STEP)
+
+    async def _nudge_tree_width(self, delta: int) -> None:
+        """`[` / `]` — move the cap by one step, clamped, then persist through the one door.
+
+        BashRC's save shape: mutate the live config section, `ConfigService.save()` in a thread
+        (it fsyncs), and report a refusal rather than silently losing the nudge (§9).
+        """
+        new = max(IDE_TREE_WIDTH_MIN, min(IDE_TREE_WIDTH_MAX, self._tree_width + delta))
+        self._tree_width = new
+        if self.file_tree is not None:
+            self.file_tree.styles.max_width = new
+        service = getattr(self._desktop, "config_service", None)
+        config = getattr(self._desktop, "config", None)
+        if service is None or config is None:
+            self._report(
+                _("Tree width {width} not saved — no config service on this desktop").format(width=new),
+                severity="warning",
+            )
+            return
+        section = getattr(config, "ide", None)
+        if section is None:
+            self._report(
+                _("Tree width {width} not saved — no ide config section").format(width=new),
+                severity="warning",
+            )
+            return
+        setattr(section, "tree_width", new)
+        saved = await asyncio.to_thread(service.save)
+        if self._torn_down:
+            return
+        if not saved:
+            self._report(
+                _("Tree width {width} not saved — the config file was not written").format(width=new),
+                severity="warning",
+            )
 
     # -- close (§1: every door runs through the window's own message) --------------------
 

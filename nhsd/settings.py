@@ -197,6 +197,9 @@ class FilesSettings:
     trash_dir: str = ""
     # §8: FileMonitor is a poller, watched directories only, 1–2 s.
     watch_seconds: float = 1.5
+    # The widest the Files sidebar tree may become, in cells; the tree reaches it only on a
+    # window wide enough to carry it (FILEBAR-1: 35% of the window, capped here).
+    tree_width: int = 48
 
 
 @dataclass
@@ -319,6 +322,9 @@ class IdeSettings:
     # When off, the IDE declares no language: buffers open plain text even where a grammar is
     # installed (`apps/ide/editing.py::apply_language` is the one door, asked with `None`).
     syntax_highlighting: bool = True
+    # The widest the IDE's file tree may become, in cells; the tree reaches it only on a window
+    # wide enough to carry it (FILEBAR-1: 35% of the window, capped here).
+    tree_width: int = 36
 
 
 #: §11 Phase B2 (folded Chunk A) bounds, declared before the section because the dataclass
@@ -960,6 +966,9 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     _bounded(config.files, "scan_batch", 50, 20000, 1000, warnings)
     _bounded(config.files, "page_rows", 10, 2000, 100, warnings)
     _positive(config.files.watch_seconds, "files.watch_seconds", 1.5, config, warnings)
+    # FILEBAR-1: the sidebar tree's ceiling. 14 is the CSS min-width floor, 64 keeps the table
+    # pane at least about half a maximised window.
+    _bounded(config.files, "tree_width", 14, 64, 48, warnings)
     _path_setting(config.files, "root", "files.root", warnings)
     _path_setting(config.files, "trash_dir", "files.trash_dir", warnings)
     # §11 P15: the search index is a bounded cache. Every ceiling is clamped rather than trusted —
@@ -1007,6 +1016,8 @@ def _sanitise(config: Config, warnings: list[str]) -> None:
     # the widget that paints it, the same split §6 draws for theme names (§6: degrade, never brick).
     _colour_setting(config.editor, "foreground", "editor.foreground", warnings)
     _colour_setting(config.editor, "background", "editor.background", warnings)
+    # FILEBAR-1: the IDE tree's ceiling. 18 is the CSS min-width floor, 64 the same table-pane cap.
+    _bounded(config.ide, "tree_width", 18, 64, 36, warnings)
     # §11 Phase A (re-homed with the settings move): the dictionary name is shape-checked only —
     # a dictionary that is not installed is the consumer's degrading question, never a boot
     # failure (§6's `theme.name` split, restated for hunspell files discovered at run time by

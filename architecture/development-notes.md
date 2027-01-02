@@ -7266,3 +7266,37 @@ threshold was moved and no test was edited, skipped or weakened; the in-run caus
 skip is `tests/test_version.py`'s designed one. Full log at `~/team/reports/SEARCHBOX-1-suite.log`;
 report `~/team/reports/SEARCHBOX-1.md`. What was **not** done: only the three named sites were
 audited/fixed; Terminal and `widgets/dialog.py:85` were left alone as the brief directed.
+
+## 2027-01-02 — FILEBAR-1: Files and IDE tree widths grow, capped by config (`[`/`]` nudges persist)
+
+Baseline `a0bdf50c` on `testing`, `git status --porcelain` empty before the first edit. Chunk
+**FILEBAR-1** makes the Files and IDE folder trees proportional on wide windows while keeping a
+scalar ceiling: `width: 35%` plus `min-width` (14 Files, 18 IDE), with the configured
+`files.tree_width` (default 48) / `ide.tree_width` (default 36) applied as a runtime `max-width`.
+The percent is the growth; the config value is the ceiling. Textual 8.2.8 CSS has no `min()`/`max()`
+function (measured: `Scalar.parse("min(36, 40%)")` raises `ScalarParseError`), so a scalar
+`max-width` is the only way to express "grow, but not past the user's ceiling". The owner's ruling
+abandoning mouse-drag adjust is permanent, verbatim: "we can just abandon drag adjust, no exist, no
+need to build it." No splitter, drag handle or resize-by-mouse affordance was built. Adjustability
+is the Control Panel rows plus the in-app `[` / `]` nudge keys (±2 cells, clamped 14–64 Files /
+18–64 IDE), persisted through the one save door (`ConfigService.save()` in `asyncio.to_thread`,
+live section mutated only with the already-clamped value, refusal reported not silent; save on
+every press — one thread-hop per keystroke, no new throttle). Files reads the cap from its
+FileService carrier (`service.settings`); IDE reads it from its live `ide` settings slice.
+`_IDE_TREE_COLS` stays 26 as the conservative floor basis (not a painted literal): the default
+76×22 IDE window now renders 25 (35% of content 74 floors to 25), so `IDE_AI_MIN_COLS` stays 70
+and over-provisions by one cell. Because the IDE's focused `TextArea` consumes literal brackets as
+text, the non-priority `[`/`]` bindings fire when focus is outside it (e.g. the tree); forcing
+priority would break typing brackets in code, so none was used. The Control Panel rows are
+`NEW_WINDOW` (`files.tree_width`, `ide.tree_width`); no live re-read was added. The wizard mirror
+grew to 67 fields / 62 offered knobs, `EXCLUDED` stayed five, and the per-field drift loop is
+untouched. Negative controls on the baseline tree: Files wide cap `AssertionError: 28 != 48`, IDE
+wide cap `AssertionError: 26 != 36`, Files `]` nudge `AssertionError: 28 != 30`. Targeted, alone
+and idle in tmux, env-stripped: first run **Ran 1092 tests in 2837.316s / FAILED (failures=1)**
+(the two extra IDE Shortcuts-sheet rows pushed the existing popup-height pin to 6 rows > 5; rows
+removed, affected module rerun green), final **Ran 1092 tests in 2892.000s / OK**. Full roster
+alone+idle+env-stripped in tmux (`filebar1-roster`): **Ran 3039 tests in 6950.712s / OK
+(skipped=1)**, exit 0; 3039 = 3027 + 12 new pins. Full log `~/team/reports/FILEBAR-1-suite.log`;
+report `~/team/reports/FILEBAR-1.md`. No `architecture/README.md` later-rulings row was added:
+no frozen mirror or topic file claimed the old 28/26 widths (the 26-cell line is the dated
+2026-10-19 development-notes entry, left append-only as history).

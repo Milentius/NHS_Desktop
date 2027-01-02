@@ -567,6 +567,7 @@ _APPLIES: dict[tuple[str, str], str] = {
     ("files", "max_read_bytes"): LIVE,
     ("files", "scan_batch"): NEW_WINDOW,  # an open Files window holds its own page size
     ("files", "page_rows"): NEW_WINDOW,
+    ("files", "tree_width"): NEW_WINDOW,  # read when the Files window builds its tree
     ("files", "root"): LIVE,  # the §9 boundary is computed at each guard()
     ("files", "trash_dir"): LIVE,
     ("files", "watch_seconds"): NEW_WINDOW,  # one FileMonitor per window, created at mount
@@ -593,6 +594,7 @@ _APPLIES: dict[tuple[str, str], str] = {
     ("ide", "show_line_numbers"): NEW_WINDOW,
     ("ide", "soft_wrap"): NEW_WINDOW,
     ("ide", "syntax_highlighting"): NEW_WINDOW,
+    ("ide", "tree_width"): NEW_WINDOW,  # read when the IDE window builds its tree
     # §11 Phase A (re-homed): spellcheck moved from `ai` to the `editor` section. Both spelling
     # fields are read live by `apps/editor/view.py` through its `config.changed` subscription —
     # an open window re-checks (or stops) on the spot, no restart — so the honest tag is LIVE,
